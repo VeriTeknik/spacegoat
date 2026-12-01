@@ -75,6 +75,40 @@ jobs:
       - name: Builds with the other compiler too
         run: make clean && make test CC=clang
 
+  board-cores3:
+    name: Board firmware (M5Stack CoreS3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The toolchain image is pinned by digest-free tag of an exact release; the build proves the firmware compiles
+    # and fits, nothing more. It is not a release build: the hub origin is a placeholder.
+    container: espressif/idf:v5.5.6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        working-directory: boards/m5stack-cores3
+        shell: bash
+        run: |
+          set -eu
+          . "$IDF_PATH/export.sh" >/dev/null
+          printf 'CONFIG_SG_HUB_URL="https://hub.example.invalid"\n' > sdkconfig.ci
+          idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci" build
+      - name: A build without a hub origin, or with a plain-HTTP one, is refused
+        working-directory: boards/m5stack-cores3
+        shell: bash
+        run: |
+          set -u
+          . "$IDF_PATH/export.sh" >/dev/null
+          for origin in "" "http://hub.example.invalid" "https://hub.example.invalid/path"; do
+            rm -rf build-refuse sdkconfig.refuse
+            printf 'CONFIG_SG_HUB_URL="%s"\n' "$origin" > sdkconfig.refuse
+            if idf.py -B build-refuse -D SDKCONFIG=build-refuse/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.refuse" reconfigure >/dev/null 2>&1; then
+              echo "accepted a hub origin it must refuse: '$origin'"; exit 1
+            fi
+            echo "refused '$origin'"
+          done
+
   hub:
     name: Hub agent
     runs-on: ubuntu-latest

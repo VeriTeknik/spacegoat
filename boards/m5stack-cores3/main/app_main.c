@@ -1,0 +1,309 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * SpaceGoat display device on the M5Stack CoreS3. This file is the board's loop: it gives the core a clock, random
+ * bytes, storage and a network, and does what the core says (spec/device.md). It decides nothing about pairing.
+ */
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "hub_client.h"
+#include "net.h"
+#include "sdkconfig.h"
+#include "setup_ap.h"
+#include "sg/core.h"
+#include "storage.h"
+#include "ui.h"
+
+static const char *TAG = "sg";
+#define JOIN_TIMEOUT_MS 45000u
+
+static uint8_t random_byte(void *ctx) {
+  uint8_t b;
+  (void)ctx;
+  esp_fill_random(&b, 1);
+  return b;
+}
+
+static void halt(sg_text reason) {
+  sg_ui_message(SG_T_STARTING, reason);
+  sg_ui_tone(SG_TONE_ERROR);
+  for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
+}
+
+/* The device key: loaded, or made once. The radio is on, so the hardware generator has entropy. */
+static void load_identity(sg_identity *id) {
+  uint8_t seed[33];
+  if (sg_store_get(SG_KEY_SEED, seed, sizeof seed) != 32) {
+    uint8_t check[33];
+    esp_fill_random(seed, 32);
+    if (sg_store_set(SG_KEY_SEED, seed, 32) != ESP_OK || sg_store_get(SG_KEY_SEED, check, sizeof check) != 32 ||
+        memcmp(seed, check, 32) != 0) {
+      sg_wipe(seed, sizeof seed);
+      sg_wipe(check, sizeof check);
+      halt(SG_T_STORAGE_FAULT);
+    }
+    sg_wipe(check, sizeof check);
+    ESP_LOGI(TAG, "a new device key was made");
+  }
+  sg_identity_from_seed(id, seed);
+  sg_wipe(seed, sizeof seed);
+}
+
+static bool join_saved_network(void) {
+  char ssid[33], password[65];
+  bool joined = false;
+  if (sg_store_get(SG_KEY_SSID, ssid, sizeof ssid) > 0) {
+    if (sg_store_get(SG_KEY_WIFI_PASS, password, sizeof password) < 0) password[0] = 0;
+    joined = sg_net_join(ssid, password, JOIN_TIMEOUT_MS);
+  }
+#if defined(CONFIG_SG_DEV_WIFI_SSID)
+  else if (CONFIG_SG_DEV_WIFI_SSID[0]) {
+    joined = sg_net_join(CONFIG_SG_DEV_WIFI_SSID, CONFIG_SG_DEV_WIFI_PASSWORD, JOIN_TIMEOUT_MS);
+  }
+#endif
+  sg_wipe(password, sizeof password);
+  return joined;
+}
+
+static bool have_saved_network(void) {
+  char ssid[33];
+  if (sg_store_get(SG_KEY_SSID, ssid, sizeof ssid) > 0) return true;
+#if defined(CONFIG_SG_DEV_WIFI_SSID)
+  if (CONFIG_SG_DEV_WIFI_SSID[0]) return true;
+#endif
+  return false;
+}
+
+/* The setup network's password: made once per device, from the pairing code alphabet, and kept. */
+static bool setup_password(char out[SG_SETUP_PASS_LEN + 1]) {
+  char a[SG_CODE_LEN + 1], b[SG_CODE_LEN + 1];
+  if (sg_store_get(SG_KEY_SETUP_PASS, out, SG_SETUP_PASS_LEN + 1) == SG_SETUP_PASS_LEN) return true;
+  if (sg_pairing_code(random_byte, NULL, a) != 0 || sg_pairing_code(random_byte, NULL, b) != 0) return false;
+  memcpy(out, a, SG_CODE_LEN);
+  memcpy(out + SG_CODE_LEN, b, SG_SETUP_PASS_LEN - SG_CODE_LEN);
+  out[SG_SETUP_PASS_LEN] = 0;
+  sg_wipe(a, sizeof a);
+  sg_wipe(b, sizeof b);
+  return sg_store_set(SG_KEY_SETUP_PASS, out, SG_SETUP_PASS_LEN) == ESP_OK;
+}
+
+static void reset_device(void) {
+  sg_store_wipe();
+  esp_restart();
+}
+
+/*
+ * The setup network, until a network was joined and saved or 15 minutes passed. While it is open the device is
+ * joined to nothing, so nothing reaches the hub service. Returns true when a network was joined.
+ */
+static bool run_setup(const char *fingerprint, sg_lang *lang) {
+  char name[32], password[SG_SETUP_PASS_LEN + 1];
+  uint64_t deadline = sg_uptime_s() + SG_SETUP_WINDOW_S;
+  bool failed = false, joined = false;
+
+  if (!setup_password(password)) halt(SG_T_RNG_FAULT);
+  /* "SpaceGoat-" and the last four digits of the fingerprint: tells two devices on one desk apart. */
+  snprintf(name, sizeof name, "SpaceGoat-%s", fingerprint + SG_FINGERPRINT_LEN - 4);
+
+  while (!joined && sg_uptime_s() < deadline) {
+    bool confirming = false, reopen = false;
+    sg_net_set_setup(true);
+    if (sg_setup_open(name, password, failed) != ESP_OK) {
+      sg_setup_close();
+      sg_net_set_setup(false);
+      break;
+    }
+    sg_ui_setup(name, password, failed);
+    while (!reopen && sg_uptime_s() < deadline) {
+      sg_setup_result entered;
+      sg_touch touch = sg_ui_poll();
+      if (confirming) {
+        if (touch == SG_TOUCH_PRIMARY) reset_device();
+        if (touch == SG_TOUCH_SECONDARY) { confirming = false; sg_ui_setup(name, password, failed); }
+      } else if (touch == SG_TOUCH_PRIMARY) {
+        confirming = true;
+        sg_ui_confirm_reset();
+      }
+      if (sg_setup_take(&entered)) {
+        /* Let the "saved" page reach the phone before its network goes away. */
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        sg_setup_close();
+        sg_net_set_setup(false);
+        sg_ui_message(SG_T_SETUP_TRYING, SG_T_COUNT);
+        if (sg_net_join(entered.ssid, entered.password, 30000)) {
+          /* Saved only now: a network that could not be joined leaves nothing behind. */
+          sg_store_set(SG_KEY_SSID, entered.ssid, strlen(entered.ssid));
+          sg_store_set(SG_KEY_WIFI_PASS, entered.password, strlen(entered.password));
+          sg_store_set(SG_KEY_LANG, entered.lang, 2);
+          *lang = strcmp(entered.lang, "en") == 0 ? SG_LANG_EN : SG_LANG_TR;
+          sg_ui_set_lang(*lang);
+          joined = true;
+        } else {
+          sg_net_leave();
+          failed = true;
+        }
+        sg_wipe(&entered, sizeof entered);
+        reopen = true;
+      }
+      vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (!reopen) {
+      sg_setup_close();
+      sg_net_set_setup(false);
+    }
+  }
+  sg_wipe(password, sizeof password);
+  return joined;
+}
+
+static sg_text status_text(sg_enroll_view view) {
+  switch (view) {
+    case SG_VIEW_NO_CLOCK: return SG_T_NO_CLOCK;
+    case SG_VIEW_NOT_OPEN: return SG_T_NOT_OPEN;
+    case SG_VIEW_BUSY: return SG_T_BUSY;
+    case SG_VIEW_UNREACHABLE: return SG_T_UNREACHABLE;
+    case SG_VIEW_TLS: return SG_T_TLS;
+    case SG_VIEW_REFUSED: return SG_T_REFUSED;
+    case SG_VIEW_UNEXPECTED: return SG_T_UNEXPECTED;
+    case SG_VIEW_STARTING: return SG_T_PAIR_WAITING;
+    default: return SG_T_COUNT;
+  }
+}
+
+void app_main(void) {
+  static char body_buf[SG_HUB_BODY_BUF];
+  sg_identity id;
+  sg_enroll enroll;
+  char code[SG_CODE_LEN + 2], device_id[38], fingerprint[SG_FINGERPRINT_LEN + 1], lang_text[4];
+  sg_lang lang = SG_LANG_TR;
+  bool dev_mode, storage_ok;
+  uint64_t clock_retry_at = 0;
+  uint32_t clock_backoff_s = 0;
+  /* What the screen last showed, so that it is redrawn only when something on it changes. */
+  int shown_view = -1, shown_status = -1;
+  int32_t shown_remaining = -2;
+  char shown_code[SG_CODE_LEN + 1] = "";
+
+  storage_ok = sg_store_init() == ESP_OK;
+  if (storage_ok && sg_store_get(SG_KEY_LANG, lang_text, sizeof lang_text) > 0 && strcmp(lang_text, "en") == 0) lang = SG_LANG_EN;
+  dev_mode = !sg_store_is_secure();
+#if defined(CONFIG_SG_DEV_EXTRA_CA) || defined(CONFIG_SG_DEV_WIFI_SSID)
+  dev_mode = true;
+#endif
+  sg_ui_init(dev_mode, lang);
+  if (dev_mode) ESP_LOGW(TAG, "development mode: stored secrets are not encrypted");
+  if (!storage_ok) halt(SG_T_STORAGE_FAULT);
+  sg_ui_message(SG_T_STARTING, SG_T_COUNT);
+
+  if (sg_net_init() != ESP_OK) halt(SG_T_STORAGE_FAULT);
+  load_identity(&id);
+  sg_fingerprint(id.public_key, fingerprint);
+
+  if (sg_store_get(SG_KEY_CODE, code, sizeof code) < 0) code[0] = 0;
+  if (sg_store_get(SG_KEY_DEVICE_ID, device_id, sizeof device_id) < 0) device_id[0] = 0;
+  sg_enroll_init(&enroll, code, device_id);
+  sg_wipe(code, sizeof code);
+
+  /* The setup network opens by itself only here: no saved network, or the saved one is not found at start. */
+  sg_ui_message(SG_T_JOINING, SG_T_COUNT);
+  while (!(have_saved_network() && join_saved_network())) {
+    if (run_setup(fingerprint, &lang)) break;
+    sg_ui_message(SG_T_JOINING, SG_T_COUNT);
+  }
+
+  for (;;) {
+    uint64_t now = sg_uptime_s();
+    sg_enroll_action action;
+    if (sg_ui_poll() == SG_TOUCH_HOLD) {
+      /* A person at the device asked for the setup screen (5 seconds on the glass). */
+      if (!run_setup(fingerprint, &lang)) join_saved_network();
+      shown_view = -1;
+      continue;
+    }
+
+    if (!sg_net_connected()) {
+      if (shown_view != -3) {
+        sg_ui_message(SG_T_NO_NETWORK, SG_T_NO_NETWORK_HINT);
+        shown_view = -3;
+      }
+      vTaskDelay(pdMS_TO_TICKS(200));
+      continue;
+    }
+
+    action = sg_enroll_next(&enroll, now, sg_net_clock_known());
+    switch (action) {
+      case SG_ENROLL_NEED_CODE: {
+        char fresh[SG_CODE_LEN + 1];
+        if (sg_pairing_code(random_byte, NULL, fresh) != 0) halt(SG_T_RNG_FAULT);
+        if (sg_store_set(SG_KEY_CODE, fresh, SG_CODE_LEN) != ESP_OK) halt(SG_T_STORAGE_FAULT);
+        sg_enroll_set_code(&enroll, fresh);
+        sg_wipe(fresh, sizeof fresh);
+        sg_ui_tone(SG_TONE_READY);
+        break;
+      }
+      case SG_ENROLL_NEED_CLOCK:
+        /* The core does not pace this: 15 seconds, doubling to 5 minutes, while the time service is silent. */
+        if (now >= clock_retry_at) {
+          if (sg_net_sync_clock(15000)) {
+            sg_enroll_clock_synced(&enroll);
+            clock_backoff_s = 0;
+          } else {
+            clock_backoff_s = clock_backoff_s ? (clock_backoff_s * 2 > 300 ? 300 : clock_backoff_s * 2) : 15;
+            clock_retry_at = sg_uptime_s() + clock_backoff_s;
+            enroll.view = SG_VIEW_NO_CLOCK;
+          }
+        }
+        break;
+      case SG_ENROLL_POLL: {
+        sg_enroll_reply reply;
+        sg_hub_enroll(&id, enroll.code, &reply, body_buf);
+        switch (sg_enroll_on_reply(&enroll, &reply, sg_uptime_s(), esp_random())) {
+          case SG_ENROLL_PAIRED:
+            if (sg_store_set(SG_KEY_DEVICE_ID, enroll.device_id, 36) != ESP_OK) halt(SG_T_STORAGE_FAULT);
+            sg_store_erase(SG_KEY_CODE);
+            sg_ui_tone(SG_TONE_PAIRED);
+            break;
+          case SG_ENROLL_NEW_CODE:
+            sg_store_erase(SG_KEY_CODE);
+            break;
+          case SG_ENROLL_KEEP:
+            break;
+        }
+        sg_wipe(body_buf, sizeof body_buf);
+        break;
+      }
+      case SG_ENROLL_WAIT:
+      case SG_ENROLL_DONE:
+        break;
+    }
+
+    if (enroll.view == SG_VIEW_PAIRED) {
+      if (shown_view != SG_VIEW_PAIRED) {
+        sg_ui_message(SG_T_PAIRED_TITLE, SG_T_PAIRED_BODY);
+        shown_view = SG_VIEW_PAIRED;
+      }
+    } else {
+      sg_text status = status_text(enroll.view);
+      int32_t remaining = -1;
+      if (enroll.view == SG_VIEW_PAIRING && enroll.expires_unix && sg_net_clock_known()) {
+        int64_t left = (int64_t)enroll.expires_unix - (int64_t)time(NULL);
+        remaining = left > 0 ? (int32_t)left : 0;
+      }
+      if (shown_view != (int)enroll.view || shown_status != (int)status || shown_remaining != remaining ||
+          strcmp(shown_code, enroll.code) != 0) {
+        sg_ui_pairing(enroll.code, fingerprint, remaining, status);
+        shown_view = (int)enroll.view;
+        shown_status = (int)status;
+        shown_remaining = remaining;
+        memcpy(shown_code, enroll.code, sizeof shown_code);
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
+}

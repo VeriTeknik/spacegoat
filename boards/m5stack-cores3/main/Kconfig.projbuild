@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+menu "SpaceGoat"
+
+config SG_HUB_URL
+    string "Hub service origin (https://host[:port], no path)"
+    default ""
+    help
+        The one origin this device talks to. There is no default: an official build sets it.
+        It must start with https://; the build refuses anything else.
+
+config SG_NTP_SERVER
+    string "Time server (SNTP)"
+    default "pool.ntp.org"
+    help
+        The only address the device contacts besides the hub service.
+
+config SG_SECURE_STORAGE
+    bool "Encrypt stored secrets (burns one eFuse key block; cannot be undone)"
+    default n
+    help
+        Encrypts NVS with a key derived from an HMAC key in eFuse. Turning this on writes that key to an eFuse
+        block on first start. That cannot be undone. Read boards/m5stack-cores3/README.md before enabling it.
+        Off, the device shows a development-mode banner on every screen: its key and the network password are
+        readable by anyone who can read its flash.
+
+config SG_DEV_EXTRA_CA
+    string "DEVELOPMENT: trust this CA file instead of the built-in roots (PEM path)"
+    default ""
+    depends on !SG_SECURE_STORAGE
+    help
+        For a test hub service on a developer's machine. Verification stays on; only the trusted root changes.
+        The device shows the development-mode banner.
+
+config SG_DEV_WIFI_SSID
+    string "DEVELOPMENT: network to join when none is saved"
+    default ""
+    depends on !SG_SECURE_STORAGE
+    help
+        Lets a developer skip the setup network. The values end up in the firmware image: never set them in a
+        build that leaves your desk.
+
+config SG_DEV_WIFI_PASSWORD
+    string "DEVELOPMENT: password of that network"
+    default ""
+    depends on !SG_SECURE_STORAGE
+
+endmenu

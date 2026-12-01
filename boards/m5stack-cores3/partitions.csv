@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# 16 MB. Two application slots from the start, so that software update needs no repartitioning later.
+# nvs_keys is reserved and empty: a product board that protects NVS keys with flash encryption needs it.
+# Name,     Type, SubType,  Offset,   Size
+nvs,        data, nvs,      0x9000,   0x6000
+nvs_keys,   data, nvs_keys, 0xf000,   0x1000
+otadata,    data, ota,      0x10000,  0x2000
+phy_init,   data, phy,      0x12000,  0x1000
+ota_0,      app,  ota_0,    0x20000,  0x600000
+ota_1,      app,  ota_1,    0x620000, 0x600000

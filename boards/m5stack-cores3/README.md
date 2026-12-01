@@ -1,0 +1,74 @@
+# M5Stack CoreS3
+
+The display device firmware for the M5Stack CoreS3 (ESP32-S3, 16 MB flash, 320x240 touch screen, speaker).
+It is the thin layer around [`core/`](../../core/): storage, network, clock, the HTTPS client, the screen and the setup network.
+The contract is [`spec/device.md`](../../spec/device.md).
+
+> **Status: development.**
+> It makes its key, joins a network through its setup network, asks to be paired and shows the code and the fingerprint.
+> It does not read a status yet, and it does not show which company it was paired with.
+> **Do not hand a device with this firmware to anyone:** see "Known limits".
+
+## Build
+
+ESP-IDF v5.5.6 (the version is pinned in `main/idf_component.yml`, with M5Unified and M5GFX 0.3.1).
+
+```sh
+. $IDF_PATH/export.sh
+printf 'CONFIG_SG_HUB_URL="https://hub.example"\n' > sdkconfig.local
+idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.local" build
+idf.py -p <port> flash monitor
+```
+
+`CONFIG_SG_HUB_URL` has no default: the build stops without it, and it stops for anything that is not `https://host[:port]`.
+The device talks to that one origin, verifies its certificate against the built-in root store, and follows no redirect.
+
+| Option | What it does |
+|---|---|
+| `SG_HUB_URL` | The hub service origin. Required |
+| `SG_NTP_SERVER` | The time server; default `pool.ntp.org`. The only other address the device contacts |
+| `SG_SECURE_STORAGE` | Encrypts stored secrets. **Burns an eFuse key block; cannot be undone.** Off by default; see below |
+| `SG_DEV_EXTRA_CA` | Development: trust one CA file instead of the built-in roots, for a test hub on your machine |
+| `SG_DEV_WIFI_SSID`, `SG_DEV_WIFI_PASSWORD` | Development: a network to join when none is saved. The values end up in the image |
+
+Any development option, and `SG_SECURE_STORAGE` being off, puts an orange banner on every screen: "Development mode: storage not encrypted".
+
+## What it stores
+
+One NVS namespace: the 32-byte key seed, the device id, the pairing code, the network name and password, the setup network's password and the language.
+The WiFi driver's own storage is turned off, so the network password exists once.
+None of it is written to the console.
+
+**With `SG_SECURE_STORAGE` off, all of it is plain text in flash**, and anyone with a USB cable can read it.
+
+## `SG_SECURE_STORAGE`
+
+It encrypts NVS with keys derived from an HMAC key held in an eFuse block (ESP-IDF's HMAC-based NVS encryption).
+Two things to know before turning it on:
+
+- **It is not reversible.** The first start writes a key to an eFuse block; the block is used up for good.
+- **Alone, it protects against reading the flash, not against reflashing.** Without Secure Boot, someone holding the device can load their own firmware, which can use the same eFuse key and read the data. Full protection is NVS encryption together with flash encryption and Secure Boot v2, with the download mode and JTAG disabled.
+
+This option has not been exercised on a board yet.
+In particular, where the HMAC key's randomness comes from when ESP-IDF generates it at first start has not been verified here; until it is, generate the key on a host and burn it with `idf.py efuse-burn-key`, or leave the option off.
+
+## Screens
+
+| When | What it shows |
+|---|---|
+| No saved network, or the saved one is not found at start | The setup network: its name, password and a QR code; a reset button |
+| Joined, not paired | The pairing code (two groups of four), the whole fingerprint, the time left |
+| The hub service is busy, unreachable, not offering pairing, or refuses | The code and fingerprint stay; a line says which, and that it will be tried again |
+| Paired | "Paired" |
+
+Holding the screen for 5 seconds opens the setup network again.
+Reset is a button on that screen, with a second confirmation: it erases the whole NVS partition and restarts as a new device with a new key.
+
+## Known limits
+
+- Storage is not encrypted on the development board (see above).
+- The device does not yet show the company it was paired with. Someone who sees the code on the screen can pair the device with their own company, and the device would not show it.
+- The clock comes from SNTP only: on a network that blocks outbound UDP 123 the device never reaches the hub service and says "The clock could not be set".
+- The setup network's password is on the screen. Someone who can see the screen and is in range during the 15 minutes can make the device join a network of their choosing. The device still talks only to its hub service, over verified TLS, and pairing still needs the fingerprint to be confirmed.
+- A 401 does not say why: a revoked key and a wrong clock look the same.
+- There is no software update yet. The partition table already has two application slots for it.
