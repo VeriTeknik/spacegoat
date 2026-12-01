@@ -32,7 +32,13 @@ void banner() {
 struct Button;
 void no_buttons();
 
+/* What the pairing screen last drew, so the countdown changes one line and not the whole screen. */
+bool pairing_drawn = false;
+char pairing_code[16], pairing_fp[32];
+int pairing_status = -1;
+
 void clear() {
+  pairing_drawn = false;
   no_buttons();
   M5.Display.fillScreen(TFT_BLACK);
   banner();
@@ -104,7 +110,26 @@ extern "C" void sg_ui_message(sg_text title, sg_text body) {
 extern "C" void sg_ui_pairing(const char *code, const char *fingerprint, int32_t remaining_s, sg_text status) {
   char shown[16];
   int y = top();
+  const bool same = pairing_drawn && pairing_status == (int)status && strncmp(pairing_code, code, sizeof pairing_code) == 0 &&
+                    strncmp(pairing_fp, fingerprint, sizeof pairing_fp) == 0;
+  if (same) {
+    /* Only the time left moved: redraw that line over itself, padded, with nothing cleared first. */
+    if (status == SG_T_COUNT) {
+      char line[64] = "";
+      if (remaining_s >= 0) snprintf(line, sizeof line, "%s: %d:%02d", sg_text_of(lang, SG_T_PAIR_REMAINING), (int)(remaining_s / 60), (int)(remaining_s % 60));
+      M5.Display.setFont(text_font());
+      M5.Display.setTextColor(0x8410, TFT_BLACK);
+      M5.Display.setTextPadding(W - 20);
+      M5.Display.drawString(line, 10, H - 20);
+      M5.Display.setTextPadding(0);
+    }
+    return;
+  }
   clear();
+  pairing_drawn = true;
+  pairing_status = (int)status;
+  snprintf(pairing_code, sizeof pairing_code, "%s", code);
+  snprintf(pairing_fp, sizeof pairing_fp, "%s", fingerprint);
   M5.Display.setFont(text_font());
   M5.Display.setTextColor(0xC618, TFT_BLACK);
   M5.Display.drawString(sg_text_of(lang, SG_T_PAIR_STEP1), 10, y + 2);

@@ -233,6 +233,8 @@ static esp_err_t redirect_get(httpd_req_t *req) {
   common_headers(req);
   httpd_resp_set_status(req, "302 Found");
   httpd_resp_set_hdr(req, "Location", "http://" AP_ADDR_TEXT "/");
+  /* A probe is one request; its connection is not kept, so the few sockets stay free for the form. */
+  httpd_resp_set_hdr(req, "Connection", "close");
   return httpd_resp_send(req, NULL, 0);
 }
 
@@ -261,6 +263,7 @@ static void dns_loop(void *arg) {
     socklen_t from_len = sizeof from;
     int n = recvfrom(sock, packet, 512, 0, (struct sockaddr *)&from, &from_len), q;
     static const uint8_t answer[16] = {0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 192, 168, 4, 1};
+    bool is_a;
     if (n < 17) continue;
     /* One question, a query: skip its name, keep the type and class, append one A record. */
     if ((packet[2] & 0x80) || packet[4] != 0 || packet[5] != 1) continue;
@@ -271,11 +274,14 @@ static void dns_loop(void *arg) {
     }
     if (q + 5 > n) continue;
     q += 5;
+    /* Only an address question gets the address. Any other type (IPv6 address, HTTPS record) gets an empty
+     * "no such record" answer at once: a phone left without one waits for it before it shows the form. */
+    is_a = packet[q - 4] == 0 && packet[q - 3] == 1 && packet[q - 2] == 0 && packet[q - 1] == 1;
     packet[2] = 0x81; packet[3] = 0x80;       /* response, recursion available, no error */
-    packet[6] = 0; packet[7] = 1;             /* one answer */
+    packet[6] = 0; packet[7] = is_a ? 1 : 0;  /* one answer, or none */
     packet[8] = packet[9] = packet[10] = packet[11] = 0;
-    memcpy(packet + q, answer, sizeof answer);
-    sendto(sock, packet, (size_t)q + sizeof answer, 0, (struct sockaddr *)&from, from_len);
+    if (is_a) memcpy(packet + q, answer, sizeof answer);
+    sendto(sock, packet, (size_t)q + (is_a ? sizeof answer : 0), 0, (struct sockaddr *)&from, from_len);
   }
   close(sock);
   dns_task = NULL;
@@ -326,6 +332,16 @@ esp_err_t sg_setup_open(const char *name, const char *password, bool failed) {
   ap.ap.pairwise_cipher = WIFI_CIPHER_TYPE_CCMP;
   ap.ap.max_connection = 2;
   ap.ap.channel = 6;
+  /* The address service names the form (DHCP option 114), so a phone opens it without probing first. */
+  {
+    static char portal[] = "http://" AP_ADDR_TEXT "/";
+    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (netif) {
+      esp_netif_dhcps_stop(netif);
+      esp_netif_dhcps_option(netif, ESP_NETIF_OP_SET, ESP_NETIF_CAPTIVEPORTAL_URI, portal, sizeof portal - 1);
+      esp_netif_dhcps_start(netif);
+    }
+  }
   if ((err = esp_wifi_set_mode(WIFI_MODE_AP)) != ESP_OK) return err;
   if ((err = esp_wifi_set_config(WIFI_IF_AP, &ap)) != ESP_OK) return err;
   sg_wipe(&ap, sizeof ap);
