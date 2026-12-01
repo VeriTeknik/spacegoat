@@ -1,3 +1,41 @@
 # core
 
-Not started. See the repository README for what belongs here.
+The portable core of a SpaceGoat display device, in plain C99.
+The contract it implements is [`spec/device.md`](../spec/device.md).
+
+It has no platform headers, no dynamic memory and no I/O.
+The network, the clock, randomness, storage and the screen belong to a board; the core decides what to do with what they report.
+That is what lets all of it run on a host, against the vectors published in [`spec/vectors/`](../spec/vectors/).
+
+| Part | What it does |
+|---|---|
+| `sg_sha256`, `sg_hex`, `sg_b64url`, `sg_wipe` | Hashing and encoding |
+| `sg_identity_from_seed`, `sg_sign_request` | The device key and the request signature |
+| `sg_pairing_code`, `sg_fingerprint` | The code a device shows and the fingerprint of its key |
+| `sg_enroll_*` | Asking to be paired: when to ask, what each answer means, what the screen should say |
+
+Everything is declared in [`include/sg/core.h`](include/sg/core.h).
+
+## Build and test
+
+```sh
+make test       # the tests
+make test-san   # the same under the address and undefined-behaviour sanitizers
+```
+
+A C99 compiler, `make` and `python3` are enough.
+`tests/gen_vectors.py` turns `spec/vectors/device-signing.json` into a header, so the tests need no JSON library.
+
+## What a board must provide
+
+- **Random bytes** from a hardware generator whose entropy source is running, for the key seed and the pairing code. The core notices a generator that is stuck on values it discards, not one stuck on a value it accepts: check the generator's health on the board.
+- **Storage** for the 32-byte seed, the device id and the code. The seed is the device's identity: store it encrypted where the hardware allows it, and never log it.
+- **Two clocks:** a monotonic one for scheduling (`now_s`) and the wall clock for the request timestamp. When the core asks for the clock to be set, the board paces its own retries of the time service.
+- **Wiping the key:** `sg_identity_wipe` when the identity is no longer needed, and on reset.
+- **An HTTPS client** that verifies the server certificate and follows no redirect.
+
+## Third-party code
+
+`third_party/monocypher/` is Monocypher 4.0.2, unmodified, under its own licence (`LICENCE.md` there).
+`SHA256SUMS` lists the digests of the files as released; CI also fetches the release archive, checks its pinned digest and compares the files with it byte for byte.
+Monocypher has no SHA-256, so `src/sg_sha256.c` is this project's own, checked against the examples of FIPS 180-4.
