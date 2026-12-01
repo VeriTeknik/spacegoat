@@ -43,6 +43,25 @@ jobs:
       - name: Reference verifier agrees with every export vector
         run: python3 spec/verify/spacegoat_verify.py --self-test spec/vectors/export
 
+  core:
+    name: Display device core
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The vendored library is the released one
+        run: sha256sum -c SHA256SUMS
+        working-directory: core/third_party/monocypher
+      - run: make test
+      - run: make test-san
+      - name: Builds with the other compiler too
+        run: make clean && make test CC=clang
+
   hub:
     name: Hub agent
     runs-on: ubuntu-latest
