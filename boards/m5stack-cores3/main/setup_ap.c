@@ -114,6 +114,20 @@ static bool same_bytes(const char *a, const char *b, size_t len) {
 
 /* ---- the page ---- */
 
+/* Development only: what a phone asks the setup network for, to find out why a form opens late. */
+#if CONFIG_SG_DEV_SETUP_TRACE
+#define SG_TRACE(...) ESP_LOGI(TAG, __VA_ARGS__)
+static void trace_request(httpd_req_t *req, const char *what) {
+  char host[48] = "", agent[40] = "";
+  httpd_req_get_hdr_value_str(req, "Host", host, sizeof host);
+  httpd_req_get_hdr_value_str(req, "User-Agent", agent, sizeof agent);
+  ESP_LOGI(TAG, "%s: %.60s host=%s agent=%s", what, req->uri, host, agent);
+}
+#else
+#define SG_TRACE(...) ((void)0)
+#define trace_request(req, what) ((void)0)
+#endif
+
 static void common_headers(httpd_req_t *req) {
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_hdr(req, "Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'");
@@ -131,6 +145,7 @@ static const char PAGE_HEAD[] =
 static esp_err_t page_get(httpd_req_t *req) {
   char escaped[SG_SETUP_SSID_MAX * 6];
   int i;
+  trace_request(req, "form");
   common_headers(req);
   httpd_resp_set_type(req, "text/html; charset=utf-8");
   httpd_resp_sendstr_chunk(req, PAGE_HEAD);
@@ -230,6 +245,7 @@ static esp_err_t save_post(httpd_req_t *req) {
 
 /* Anything else a phone asks for (its connectivity probes) is sent to the form. */
 static esp_err_t redirect_get(httpd_req_t *req) {
+  trace_request(req, "redirect");
   common_headers(req);
   httpd_resp_set_status(req, "302 Found");
   httpd_resp_set_hdr(req, "Location", "http://" AP_ADDR_TEXT "/");
@@ -276,6 +292,7 @@ static void dns_loop(void *arg) {
     q += 5;
     /* Only an address question gets the address. Any other type (IPv6 address, HTTPS record) gets an empty
      * "no such record" answer at once: a phone left without one waits for it before it shows the form. */
+    SG_TRACE("name question type %u, %d bytes", (unsigned)(packet[q - 4] << 8 | packet[q - 3]), n);
     is_a = packet[q - 4] == 0 && packet[q - 3] == 1 && packet[q - 2] == 0 && packet[q - 1] == 1;
     packet[2] = 0x81; packet[3] = 0x80;       /* response, recursion available, no error */
     packet[6] = 0; packet[7] = is_a ? 1 : 0;  /* one answer, or none */
@@ -332,16 +349,6 @@ esp_err_t sg_setup_open(const char *name, const char *password, bool failed) {
   ap.ap.pairwise_cipher = WIFI_CIPHER_TYPE_CCMP;
   ap.ap.max_connection = 2;
   ap.ap.channel = 6;
-  /* The address service names the form (DHCP option 114), so a phone opens it without probing first. */
-  {
-    static char portal[] = "http://" AP_ADDR_TEXT "/";
-    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
-    if (netif) {
-      esp_netif_dhcps_stop(netif);
-      esp_netif_dhcps_option(netif, ESP_NETIF_OP_SET, ESP_NETIF_CAPTIVEPORTAL_URI, portal, sizeof portal - 1);
-      esp_netif_dhcps_start(netif);
-    }
-  }
   if ((err = esp_wifi_set_mode(WIFI_MODE_AP)) != ESP_OK) return err;
   if ((err = esp_wifi_set_config(WIFI_IF_AP, &ap)) != ESP_OK) return err;
   sg_wipe(&ap, sizeof ap);

@@ -31,6 +31,15 @@ config SG_DEV_EXTRA_CA
         For a test hub service on a developer's machine. Verification stays on; only the trusted root changes.
         The device shows the development-mode banner.
 
+config SG_DEV_SETUP_TRACE
+    bool "DEVELOPMENT: log what phones ask the setup network for"
+    default n
+    depends on !SG_SECURE_STORAGE
+    help
+        Writes each name question and each page request on the setup network to the console, with the host name
+        and the start of the browser name. For finding out why a form opens late; never in a build that leaves
+        your desk.
+
 config SG_DEV_WIFI_SSID
     string "DEVELOPMENT: network to join when none is saved"
     default ""
