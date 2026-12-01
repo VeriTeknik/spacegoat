@@ -86,6 +86,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Every screen text has its letters in the screen fonts
+        working-directory: boards/m5stack-cores3
+        shell: bash
+        run: |
+          set -eu
+          (cd main/third_party/u8g2_fonts && sha256sum -c SHA256SUMS)
+          cc -Wall -Wextra -Werror -I main tests/font_coverage.c main/strings.c main/third_party/u8g2_fonts/sg_fonts.c -o /tmp/font_coverage
+          /tmp/font_coverage
       - name: Build
         working-directory: boards/m5stack-cores3
         shell: bash

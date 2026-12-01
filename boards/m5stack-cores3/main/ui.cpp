@@ -4,21 +4,25 @@
 #include <M5Unified.h>
 #include <string.h>
 
+#include "third_party/u8g2_fonts/sg_fonts.h"
+
 namespace {
 
-const int W = 320, H = 240, BANNER_H = 18;
+const int W = 320, H = 240, BANNER_H = 20;
 bool dev_mode = false;
 sg_lang lang = SG_LANG_TR;
 
-const lgfx::IFont *text_font() { return &fonts::efontCN_14; }
-const lgfx::IFont *title_font() { return &fonts::efontCN_24; }
+/* The display library's own fonts lack ğ, ı and İ; these two hold all of Latin Extended-A. */
+const lgfx::U8g2font font_text(sg_font_helvR10_te), font_title(sg_font_helvB18_te);
+const lgfx::IFont *text_font() { return &font_text; }
+const lgfx::IFont *title_font() { return &font_title; }
 
 int top() { return dev_mode ? BANNER_H + 4 : 6; }
 
 void banner() {
   if (!dev_mode) return;
   M5.Display.fillRect(0, 0, W, BANNER_H, TFT_ORANGE);
-  M5.Display.setFont(&fonts::efontCN_12);
+  M5.Display.setFont(text_font());
   M5.Display.setTextColor(TFT_BLACK, TFT_ORANGE);
   M5.Display.setTextDatum(middle_center);
   M5.Display.drawString(sg_text_of(lang, SG_T_DEV_MODE), W / 2, BANNER_H / 2);
