@@ -68,7 +68,9 @@ void sg_hub_enroll(const sg_identity *id, const char *code, sg_enroll_reply *rep
     /* A certificate that did not verify is told apart from "no route": the screen says which. */
     /* Only a failed verification counts: a reset or a timeout inside the handshake is the network's doing, and
      * the screen must not accuse a certificate for it. */
-    reply->transport = (tls_flags != 0 || tls_code == -0x2700 /* MBEDTLS_ERR_X509_CERT_VERIFY_FAILED */) ? SG_TRANSPORT_TLS : SG_TRANSPORT_NETWORK;
+    /* ESP-IDF hands the mbedTLS code over with its sign turned (0x2700 for a failed verification), and sets the
+     * flags only when the handshake got as far as keeping the certificate; both are looked at. */
+    reply->transport = (tls_flags != 0 || tls_code == 0x2700 || tls_code == -0x2700) ? SG_TRANSPORT_TLS : SG_TRANSPORT_NETWORK;
     ESP_LOGW(TAG, "enroll: connect failed (%s)", reply->transport == SG_TRANSPORT_TLS ? "tls" : "network");
     esp_http_client_cleanup(client);
     return;
@@ -92,6 +94,14 @@ void sg_hub_enroll(const sg_identity *id, const char *code, sg_enroll_reply *rep
     }
     if (n == 0) break;
     received += n;
+  }
+  /* A connection closed before the announced length arrived, short of the cap, is also not a reply. */
+  if (received <= SG_ENROLL_BODY_MAX && !esp_http_client_is_complete_data_received(client)) {
+    ESP_LOGW(TAG, "enroll: reply incomplete");
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+    body_buf[0] = 0;
+    return;
   }
   reply->transport = SG_TRANSPORT_OK;
   reply->http_status = esp_http_client_get_status_code(client);

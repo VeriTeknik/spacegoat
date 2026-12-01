@@ -35,7 +35,7 @@ Any development option, and `SG_SECURE_STORAGE` being off, puts an orange banner
 
 ## What it stores
 
-One NVS namespace: the 32-byte key seed, the device id, the pairing code, the network name and password, the setup network's password and the language.
+One NVS namespace: the 32-byte key seed, the device id, the pairing code, the network name and password, and the language. The setup network's password is never stored.
 The WiFi driver's own storage is turned off, so the network password exists once.
 None of it is written to the console: the radio driver, which would print the network's name, is held to warnings.
 
@@ -78,7 +78,8 @@ If the erase fails the device says so and does not restart.
 - When the network is changed through the setup form, the bytes of the old password stay in the flash page until the storage recycles it. Reset erases the whole partition and leaves nothing.
 - The setup network does not send DHCP option 114. It was tried: with a plain page address in it an iPhone (iOS 18) did not open the form at all, because that option must name an HTTPS service that answers in a set JSON form (RFC 8908), which a device without a certificate cannot offer. Phones find the form through their own connectivity probe, which is answered at once.
 - `SG_DEV_SETUP_TRACE` is a development option: it writes to the console what a phone asks the setup network for.
-- When the saved network does not answer at start, the device waits for it for five minutes and then opens the setup network for 15 minutes, during which the saved network is not tried. A router that takes longer than five minutes to come back leaves the device offline until that window closes.
+- When the saved network does not answer at start, the device tries it for 45 seconds, waits for it for five more minutes and then opens the setup network for 15 minutes, during which the saved network is not tried. A router that takes longer than five minutes to come back leaves the device offline until that window closes.
 - The clock comes from plain SNTP. Someone on the network path can set it, and with it defeat the expiry check on the hub's certificate (not its signature or its name).
 - One request to the hub has no overall deadline: each read waits up to 10 seconds, so a path that delays every packet can hold the screen, and the 5-second hold, for longer than that.
 - The setup form's two refusals that need a second client on the setup network (a save without the token, a body over 1 KiB) were reviewed in code and not exercised on a board.
+- The setup form answers only under the device's own address (`192.168.4.1`), and a save is refused when it names another site as its origin. A missing origin and the origin `null` are accepted: browsers and captive-portal sheets differ in what they send, and the per-session token is what guards the save.

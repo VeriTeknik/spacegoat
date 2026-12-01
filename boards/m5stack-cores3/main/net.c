@@ -92,10 +92,17 @@ bool sg_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
   esp_wifi_set_config(WIFI_IF_STA, &wc);
   memset(&wc, 0, sizeof wc);
   xEventGroupClearBits(events, GOT_IP);
+  /* A retry left over from an earlier network must not fire into this attempt. */
+  esp_timer_stop(reconnect_timer);
   reconnect_delay_ms = 0;
   want_station = true;
   mode = SG_NET_STATION;
-  esp_wifi_connect();
+  if (esp_wifi_connect() != ESP_OK) {
+    /* No event follows a connect that was not started, so nothing would retry it. */
+    want_station = false;
+    mode = SG_NET_IDLE;
+    return false;
+  }
   ok = (xEventGroupWaitBits(events, GOT_IP, pdFALSE, pdTRUE, pdMS_TO_TICKS(timeout_ms)) & GOT_IP) != 0;
   ESP_LOGI(TAG, "join: %s", ok ? "address received" : "no address in time");
   return ok;
@@ -105,6 +112,7 @@ bool sg_net_connected(void) { return mode == SG_NET_STATION && (xEventGroupGetBi
 
 void sg_net_leave(void) {
   want_station = false;
+  esp_timer_stop(reconnect_timer);
   esp_wifi_disconnect();
   xEventGroupClearBits(events, GOT_IP);
   mode = SG_NET_IDLE;
@@ -113,6 +121,7 @@ void sg_net_leave(void) {
 void sg_net_set_setup(bool open) {
   if (open) {
     want_station = false;
+    esp_timer_stop(reconnect_timer);
     esp_wifi_disconnect();
     xEventGroupClearBits(events, GOT_IP);
     mode = SG_NET_SETUP;

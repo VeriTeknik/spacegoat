@@ -135,8 +135,10 @@ static void common_headers(httpd_req_t *req) {
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_hdr(req, "Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
   httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
-  httpd_resp_set_hdr(req, "Referrer-Policy", "no-referrer");
 }
+
+/* Every answer but the form itself. */
+static void no_referrer(httpd_req_t *req) { httpd_resp_set_hdr(req, "Referrer-Policy", "no-referrer"); }
 
 /* The name service gives every name this device's address, so a page from anywhere else, open in the phone's
  * browser, could have its own name point here and then read the form as if it were its own (DNS rebinding). The
@@ -152,7 +154,10 @@ static bool own_origin(httpd_req_t *req) {
   size_t len = httpd_req_get_hdr_value_len(req, "Origin");
   if (len) {
     if (len >= sizeof value || httpd_req_get_hdr_value_str(req, "Origin", value, sizeof value) != ESP_OK) return false;
-    if (strcmp(value, "http://" AP_ADDR_TEXT) != 0) return false;
+    /* "null" is what a browser sends for a form posted from a page that asked for no referrer, and what some
+     * captive-portal sheets send. It is let through: the host check above already ties the request to this
+     * address, and a page from elsewhere cannot read the token. Another site's origin is refused. */
+    if (strcmp(value, "http://" AP_ADDR_TEXT) != 0 && strcmp(value, "null") != 0) return false;
   }
   len = httpd_req_get_hdr_value_len(req, "Sec-Fetch-Site");
   if (len) {
@@ -176,6 +181,8 @@ static esp_err_t page_get(httpd_req_t *req) {
   int i;
   trace_request(req, "form");
   if (!own_host(req) || req->content_len != 0) return redirect_get(req);
+  /* The form's own page lets the browser name this address as the origin of the save. */
+  httpd_resp_set_hdr(req, "Referrer-Policy", "same-origin");
   common_headers(req);
   httpd_resp_set_type(req, "text/html; charset=utf-8");
   httpd_resp_sendstr_chunk(req, PAGE_HEAD);
@@ -202,8 +209,10 @@ static esp_err_t page_get(httpd_req_t *req) {
 
 static esp_err_t refuse(httpd_req_t *req, const char *status, const char *text) {
   common_headers(req);
+  no_referrer(req);
   httpd_resp_set_status(req, status);
   httpd_resp_set_type(req, "text/plain; charset=utf-8");
+  httpd_resp_set_hdr(req, "Connection", "close");
   httpd_resp_sendstr(req, text);
   /* An error after the answer makes the server close the connection at once. Returning success would make it
    * read the rest of the declared body first, however large and however slowly it comes; one client could hold
@@ -218,18 +227,21 @@ static esp_err_t save_post(httpd_req_t *req) {
   int ssid_len, pass_len, i;
   esp_err_t result;
 
-  if (!own_host(req) || !own_origin(req)) return refuse(req, "403 Forbidden", "forbidden");
+  /* Too large is refused unread (the connection is then cut, which may cost the client the answer). Anything
+   * that fits is read first, so that every other refusal reaches the client as an answer and not as a reset. */
   if (req->content_len > BODY_MAX) return refuse(req, "413 Content Too Large", "too large");
-  if (httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof type) != ESP_OK ||
-      strncmp(type, "application/x-www-form-urlencoded", 33) != 0) {
-    return refuse(req, "415 Unsupported Media Type", "unsupported");
-  }
   while (got < req->content_len) {
     int n = httpd_req_recv(req, body + got, req->content_len - got);
     if (n <= 0) { sg_wipe(body, sizeof body); return ESP_FAIL; }
     got += (size_t)n;
   }
   body[got] = 0;
+  if (!own_host(req) || !own_origin(req)) { sg_wipe(body, sizeof body); return refuse(req, "403 Forbidden", "forbidden"); }
+  if (httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof type) != ESP_OK ||
+      strncmp(type, "application/x-www-form-urlencoded", 33) != 0) {
+    sg_wipe(body, sizeof body);
+    return refuse(req, "415 Unsupported Media Type", "unsupported");
+  }
   /* A NUL inside the body would hide what follows it from the parser. */
   if (strlen(body) != got) { sg_wipe(body, sizeof body); return refuse(req, "400 Bad Request", "bad request"); }
 
@@ -271,6 +283,7 @@ static esp_err_t save_post(httpd_req_t *req) {
   ESP_LOGI(TAG, "a network was submitted"); /* never its name or password */
 
   common_headers(req);
+  no_referrer(req);
   httpd_resp_set_type(req, "text/html; charset=utf-8");
   httpd_resp_sendstr_chunk(req, PAGE_HEAD);
   httpd_resp_sendstr_chunk(req, "<p>Kaydedildi. Cihaz şimdi ağa bağlanmayı deniyor; ekranına bakın.</p>"
@@ -282,8 +295,10 @@ static esp_err_t save_post(httpd_req_t *req) {
 static esp_err_t redirect_get(httpd_req_t *req) {
   trace_request(req, "redirect");
   common_headers(req);
+  no_referrer(req);
   httpd_resp_set_status(req, "302 Found");
   httpd_resp_set_hdr(req, "Location", "http://" AP_ADDR_TEXT "/");
+  httpd_resp_set_hdr(req, "Connection", "close");
   httpd_resp_send(req, NULL, 0);
   /* A probe is one request: its connection is closed, so the few sockets stay free for the form, and a body sent
    * with it is never read. */

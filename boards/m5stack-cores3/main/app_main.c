@@ -46,6 +46,9 @@ static void load_identity(sg_identity *id) {
   if (stored != 32 && stored != SG_STORE_ABSENT) halt(SG_T_STORAGE_FAULT);
   if (stored == SG_STORE_ABSENT) {
     uint8_t check[33];
+    /* A new key is a new device: what belonged to an earlier pairing goes first, so that a power cut between the
+     * steps cannot leave an old device id beside a new key. */
+    if (sg_store_erase(SG_KEY_DEVICE_ID) != ESP_OK || sg_store_erase(SG_KEY_CODE) != ESP_OK) halt(SG_T_STORAGE_FAULT);
     esp_fill_random(seed, 32);
     if (sg_store_set(SG_KEY_SEED, seed, 32) != ESP_OK || sg_store_get(SG_KEY_SEED, check, sizeof check) != 32 ||
         memcmp(seed, check, 32) != 0) {
@@ -54,8 +57,6 @@ static void load_identity(sg_identity *id) {
       halt(SG_T_STORAGE_FAULT);
     }
     sg_wipe(check, sizeof check);
-    /* A new key is a new device: nothing of an earlier pairing may stay beside it. */
-    if (sg_store_erase(SG_KEY_DEVICE_ID) != ESP_OK || sg_store_erase(SG_KEY_CODE) != ESP_OK) halt(SG_T_STORAGE_FAULT);
     ESP_LOGI(TAG, "a new device key was made");
   }
   sg_identity_from_seed(id, seed);
@@ -67,8 +68,10 @@ static bool join_saved_network(void) {
   bool joined = false;
   if (sg_store_get(SG_KEY_SSID, ssid, sizeof ssid) > 0) {
     int pass_len = sg_store_get(SG_KEY_WIFI_PASS, password, sizeof password);
-    /* A password that cannot be read is not an empty password: the network is not tried as an open one. */
-    if (pass_len >= 0) joined = sg_net_join(ssid, password, JOIN_TIMEOUT_MS);
+    /* A password that cannot be read is not an empty password: the network is not tried as an open one. A name
+     * without a password was never saved (the two are written together), so absent is a fault as well. */
+    if (pass_len < 0) halt(SG_T_STORAGE_FAULT);
+    joined = sg_net_join(ssid, password, JOIN_TIMEOUT_MS);
   }
 #if defined(CONFIG_SG_DEV_WIFI_SSID)
   else if (CONFIG_SG_DEV_WIFI_SSID[0]) {
@@ -81,7 +84,9 @@ static bool join_saved_network(void) {
 
 static bool have_saved_network(void) {
   char ssid[33];
-  if (sg_store_get(SG_KEY_SSID, ssid, sizeof ssid) > 0) return true;
+  int len = sg_store_get(SG_KEY_SSID, ssid, sizeof ssid);
+  if (len == SG_STORE_FAULT) halt(SG_T_STORAGE_FAULT);
+  if (len > 0) return true;
 #if defined(CONFIG_SG_DEV_WIFI_SSID)
   if (CONFIG_SG_DEV_WIFI_SSID[0]) return true;
 #endif
@@ -124,11 +129,17 @@ static bool run_setup(const char *fingerprint, sg_lang *lang) {
     bool confirming = false, reopen = false;
     sg_net_set_setup(true);
     if (sg_setup_open(name, password, failed) != ESP_OK) {
-      /* Without its setup network a device with no saved network can do nothing; say so instead of retrying. */
       sg_setup_close();
       sg_net_set_setup(false);
       sg_wipe(password, sizeof password);
-      halt(SG_T_RADIO_FAULT);
+      /* Without its setup network a device with no saved network can do nothing: it says so and stops, instead
+       * of retrying behind a "joining" screen. A device that has a network (setup was asked for with the hold)
+       * says so and goes back to it. */
+      if (!have_saved_network()) halt(SG_T_RADIO_FAULT);
+      sg_ui_message(SG_T_STARTING, SG_T_RADIO_FAULT);
+      sg_ui_tone(SG_TONE_ERROR);
+      vTaskDelay(pdMS_TO_TICKS(4000));
+      return false;
     }
     sg_ui_setup(name, password, failed);
     while (!reopen && sg_uptime_s() < deadline) {
@@ -223,8 +234,10 @@ void app_main(void) {
   load_identity(&id);
   sg_fingerprint(id.public_key, fingerprint);
 
-  if (sg_store_get(SG_KEY_CODE, code, sizeof code) < 0) code[0] = 0;
-  if (sg_store_get(SG_KEY_DEVICE_ID, device_id, sizeof device_id) < 0) device_id[0] = 0;
+  /* Absent is normal; unreadable is not, and is never taken for "not paired": the device would ask to be paired
+   * again under a key that already is. */
+  if (sg_store_get(SG_KEY_CODE, code, sizeof code) == SG_STORE_FAULT) halt(SG_T_STORAGE_FAULT);
+  if (sg_store_get(SG_KEY_DEVICE_ID, device_id, sizeof device_id) == SG_STORE_FAULT) halt(SG_T_STORAGE_FAULT);
   sg_enroll_init(&enroll, code, device_id);
   sg_wipe(code, sizeof code);
 
