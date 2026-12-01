@@ -1,5 +1,5 @@
 {
-  "_comment": "Request-signature vectors for a display device (spec/device.md). Made with the PUBLISHED TEST KEY of signing.json (private bytes 0, 1, 2, ... 31); never register it anywhere real. The two entries are pinned with the same values in the hub service's own test suite.",
+  "_comment": "Request-signature vectors for a display device (spec/device.md). Made with the PUBLISHED TEST KEY of signing.json (private bytes 0, 1, 2, ... 31); never register it anywhere real.",
   "publicKey": "ed25519:A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
   "keyId": "device-key-1",
   "machineDevice": {

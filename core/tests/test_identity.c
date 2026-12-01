@@ -63,6 +63,27 @@ void test_identity(void) {
     CHECK_INT(signature[0], 0); /* no stale signature is left to be sent */
   }
   {
+    /* A message that fits exactly is built; one byte less of room and it is refused. */
+    char message[SG_REQUEST_MESSAGE_MAX];
+    const size_t need = 14 + 13 + 1 + 4 + 1 + 2 + 1 + 10 + 1 + 64;
+    CHECK_INT(sg_request_message("device-enroll", "POST", "/a", "1792749600", (const uint8_t *)"", 0, message, need + 1), need);
+    CHECK_INT(message[need], 0);
+    CHECK_INT(sg_request_message("device-enroll", "POST", "/a", "1792749600", (const uint8_t *)"", 0, message, need), 0);
+    /* Bytes outside printable ASCII do not belong in a field. */
+    CHECK_INT(sg_request_message("device-enroll", "POST", "/\xc3\xa7", "1792749600", (const uint8_t *)"", 0, message, sizeof message), 0);
+    CHECK_INT(sg_request_message("device-enroll", "POST", "/a\x7f", "1792749600", (const uint8_t *)"", 0, message, sizeof message), 0);
+  }
+  {
+    sg_identity gone;
+    size_t i;
+    int clean = 1;
+    test_key(&gone);
+    sg_identity_wipe(&gone);
+    for (i = 0; i < sizeof gone.secret_key; i++) clean &= gone.secret_key[i] == 0;
+    for (i = 0; i < sizeof gone.public_key; i++) clean &= gone.public_key[i] == 0;
+    CHECK(clean);
+  }
+  {
     /* A line break in a field would forge the next line of the message. */
     char message[SG_REQUEST_MESSAGE_MAX];
     CHECK_INT(sg_request_message("device-enroll\nGET /x", "POST", "/a", "1792749600", (const uint8_t *)"", 0, message, sizeof message), 0);

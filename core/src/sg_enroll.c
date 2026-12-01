@@ -23,6 +23,8 @@ static int read_string(cursor *c, const char **start, size_t *len, int *plain) {
   *start = c->p;
   *plain = 1;
   while (c->p < c->end && *c->p != '"') {
+    /* JSON allows no raw control character in a string; a NUL would also cut the copied value short. */
+    if ((unsigned char)*c->p < 0x20) return 0;
     if (*c->p == '\\') {
       *plain = 0;
       c->p++;
@@ -36,8 +38,25 @@ static int read_string(cursor *c, const char **start, size_t *len, int *plain) {
   return 1;
 }
 
-/* Copies the plain string value of `key` at the top level into `out`. Returns 1 when found and it fits. */
-static int json_field(const char *body, size_t body_len, const char *key, char *out, size_t cap) {
+/* Skips a number, true, false or null. Returns 0 for anything else. */
+static int skip_literal(cursor *c) {
+  static const char *const words[] = {"true", "false", "null"};
+  const char *start = c->p;
+  size_t w;
+  for (w = 0; w < sizeof words / sizeof words[0]; w++) {
+    size_t len = strlen(words[w]);
+    if ((size_t)(c->end - c->p) >= len && memcmp(c->p, words[w], len) == 0) {
+      c->p += len;
+      return 1;
+    }
+  }
+  while (c->p < c->end && ((*c->p >= '0' && *c->p <= '9') || *c->p == '-' || *c->p == '+' || *c->p == '.' || *c->p == 'e' || *c->p == 'E')) c->p++;
+  return c->p > start;
+}
+
+/* Scans the whole body; copies the first plain string value of `key` into `out`. Returns 1 when the body is
+ * well-formed, the field was found and it fits. `out` may be written even when it returns 0. */
+static int json_scan(const char *body, size_t body_len, const char *key, char *out, size_t cap) {
   cursor c;
   size_t key_len = strlen(key);
   int found = 0;
@@ -70,8 +89,7 @@ static int json_field(const char *body, size_t body_len, const char *key, char *
     } else if (*c.p == '{' || *c.p == '[') {
       return 0; /* the answers this device reads are flat */
     } else {
-      /* a number, true, false or null */
-      while (c.p < c.end && *c.p != ',' && *c.p != '}') c.p++;
+      if (!skip_literal(&c)) return 0;
     }
     skip_space(&c);
     if (c.p >= c.end) return 0;
@@ -79,6 +97,14 @@ static int json_field(const char *body, size_t body_len, const char *key, char *
     if (*c.p != ',') return 0;
     c.p++;
   }
+}
+
+/* The plain string value of `key` at the top level of a well-formed flat object. On any failure `out` is empty:
+ * a field read before the body turned out to be malformed is not kept. */
+static int json_field(const char *body, size_t body_len, const char *key, char *out, size_t cap) {
+  if (json_scan(body, body_len, key, out, cap)) return 1;
+  out[0] = 0;
+  return 0;
 }
 
 /* A UUID as the hub writes it: lower-case hex, hyphens at 8, 13, 18 and 23. */
@@ -174,7 +200,9 @@ static int text_is(const char *got, const char *want) { return strcmp(got, want)
 
 sg_enroll_change sg_enroll_on_reply(sg_enroll *e, const sg_enroll_reply *reply, uint64_t now_s, uint32_t jitter) {
   char status[16] = "", error[32] = "", text[40] = "";
-  int readable = reply->transport == SG_TRANSPORT_OK && reply->body && reply->body_len <= SG_ENROLL_BODY_MAX;
+  int readable;
+
+  if (e->device_id[0]) return SG_ENROLL_KEEP; /* paired: no answer changes that */
 
   if (reply->transport == SG_TRANSPORT_NETWORK) { back_off(e, now_s, jitter, SG_VIEW_UNREACHABLE); return SG_ENROLL_KEEP; }
   if (reply->transport == SG_TRANSPORT_TLS) { back_off(e, now_s, jitter, SG_VIEW_TLS); return SG_ENROLL_KEEP; }
@@ -183,18 +211,22 @@ sg_enroll_change sg_enroll_on_reply(sg_enroll *e, const sg_enroll_reply *reply, 
   if (reply->http_status == 401) {
     /* A wrong clock and a refused key look the same from here. Sync once and try; a second 401 in a row is a
      * refusal, and from then on the device only slows down: it never loops on the clock. */
-    e->backoff_s = 0;
+    /* (The count is cleared by an accepted request only.) */
     if (e->unauthorized < 255) e->unauthorized++;
     if (e->unauthorized == 1) {
       e->resync = 1;
       e->next_at = now_s;
     } else {
-      e->view = SG_VIEW_REFUSED;
-      e->next_at = now_s + SG_ENROLL_BACKOFF_MAX_S;
+      e->backoff_s = SG_ENROLL_BACKOFF_MAX_S; /* back_off keeps it at the cap */
+      back_off(e, now_s, jitter, SG_VIEW_REFUSED);
     }
     return SG_ENROLL_KEEP;
   }
-  e->unauthorized = 0;
+  /* The 401 count and the back-off step are forgiven only by an accepted request (202, 200) below: a hub that
+   * mixes refusals with busy answers must not hold the device at the first step. */
+
+  if (reply->body_len > SG_ENROLL_BODY_MAX) { back_off(e, now_s, jitter, SG_VIEW_UNEXPECTED); return SG_ENROLL_KEEP; }
+  readable = reply->body != NULL;
 
   if (readable) {
     json_field(reply->body, reply->body_len, "status", status, sizeof status);
@@ -206,6 +238,7 @@ sg_enroll_change sg_enroll_on_reply(sg_enroll *e, const sg_enroll_reply *reply, 
     e->view = SG_VIEW_PAIRING;
     e->backoff_s = 0;
     e->conflicts = 0;
+    e->unauthorized = 0;
     e->next_at = now_s + SG_ENROLL_POLL_S;
     return SG_ENROLL_KEEP;
   }
@@ -222,9 +255,9 @@ sg_enroll_change sg_enroll_on_reply(sg_enroll *e, const sg_enroll_reply *reply, 
      * every new code spends the start budget of this network at the hub. */
     sg_wipe(e->code, sizeof e->code);
     e->expires_unix = 0;
+    e->view = SG_VIEW_STARTING;
     if (e->conflicts < 255) e->conflicts++;
     if (e->conflicts == 1) {
-      e->backoff_s = 0;
       e->next_at = now_s;
     } else {
       back_off(e, now_s, jitter, SG_VIEW_BUSY);

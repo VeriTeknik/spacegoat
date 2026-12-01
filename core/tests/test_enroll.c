@@ -236,7 +236,121 @@ static void test_iso(void) {
   CHECK_INT(sg_parse_utc(""), 0);
 }
 
+/* Review findings (01.12.2026), each pinned. */
+static void test_review(void) {
+  sg_enroll_reply no = http(401, "{\"error\":\"unauthorized\"}");
+  sg_enroll_reply busy = http(503, "{\"error\":\"unavailable\"}");
+  sg_enroll_reply ok = http(202, "{\"status\":\"pending\",\"expiresAt\":\"2026-12-01T10:15:00.000Z\"}");
+  sg_enroll_reply taken = http(409, "{\"error\":\"new_code_required\"}");
+  {
+    /* A hub that alternates 401 and 503 must not keep the device at the first step: one simulated hour. */
+    sg_enroll e = pending_at(0);
+    uint64_t now = 10;
+    unsigned polls = 0, syncs = 0, turn = 0;
+    while (now < 3610) {
+      sg_enroll_action a = sg_enroll_next(&e, now, 1);
+      if (a == SG_ENROLL_NEED_CLOCK) { syncs++; sg_enroll_clock_synced(&e); continue; }
+      if (a == SG_ENROLL_POLL) { polls++; sg_enroll_on_reply(&e, turn++ % 2 ? &busy : &no, now, 0); continue; }
+      now++;
+    }
+    CHECK(polls <= 20);
+    CHECK_INT(syncs, 1);
+  }
+  {
+    /* After the second 401 the wait has jitter too: devices refused together do not ask in step. */
+    sg_enroll e = pending_at(0);
+    sg_enroll_on_reply(&e, &no, 10, 0);
+    sg_enroll_clock_synced(&e);
+    sg_enroll_on_reply(&e, &no, 10, 0xffffffffu);
+    CHECK_INT(e.view, SG_VIEW_REFUSED);
+    CHECK_INT(sg_enroll_next(&e, 10 + 300, 1), SG_ENROLL_WAIT);
+    CHECK_INT(sg_enroll_next(&e, 10 + 300 + 75, 1), SG_ENROLL_POLL);
+  }
+  {
+    /* An accepted request forgives earlier conflicts: the next new code is tried at once again. */
+    sg_enroll e = pending_at(0);
+    CHECK_INT(sg_enroll_on_reply(&e, &taken, 10, 0), SG_ENROLL_NEW_CODE);
+    CHECK_INT(e.expires_unix, 0);
+    CHECK_INT(e.view, SG_VIEW_STARTING); /* no screen keeps showing a code that is gone */
+    sg_enroll_set_code(&e, "KLMNPQRT");
+    CHECK_INT(sg_enroll_on_reply(&e, &ok, 10, 0), SG_ENROLL_KEEP);
+    CHECK_INT(sg_enroll_on_reply(&e, &taken, 20, 0), SG_ENROLL_NEW_CODE);
+    sg_enroll_set_code(&e, "UVWXY346");
+    CHECK_INT(sg_enroll_next(&e, 20, 1), SG_ENROLL_POLL);
+  }
+  {
+    /* Nothing changes a paired device. */
+    sg_enroll e;
+    sg_enroll_init(&e, NULL, ID);
+    CHECK_INT(sg_enroll_on_reply(&e, &taken, 10, 0), SG_ENROLL_KEEP);
+    CHECK_INT(sg_enroll_on_reply(&e, &no, 10, 0), SG_ENROLL_KEEP);
+    CHECK_INT(sg_enroll_on_reply(&e, &busy, 10, 0), SG_ENROLL_KEEP);
+    CHECK_INT(e.view, SG_VIEW_PAIRED);
+    CHECK_STR(e.device_id, ID);
+    CHECK_INT(sg_enroll_next(&e, 10, 1), SG_ENROLL_DONE);
+  }
+  {
+    /* Bodies that are not well-formed JSON are not read as if they were. */
+    static const char nul_id[] = "{\"status\":\"enrolled\",\"deviceId\":\"" ID "\0zz\"}";
+    static const char nul_status[] = "{\"status\":\"pending\0x\",\"expiresAt\":\"2026-12-01T10:15:00.000Z\"}";
+    const char *bad202[] = {
+      "{\"status\":\"pending\",\"x\":}garbage",
+      "{\"status\":\"pending\",\"x\":tru\"e}",
+      "{\"status\":\"pending\",\"x\":nope}",
+      "{\"status\":\"pending\",\"x\":1 2}",
+      "{\"status\":\"pen\tding\"}",
+    };
+    size_t i;
+    sg_enroll e = pending_at(0);
+    sg_enroll_reply r;
+    r.transport = SG_TRANSPORT_OK; r.http_status = 200; r.body = nul_id; r.body_len = sizeof nul_id - 1;
+    CHECK_INT(sg_enroll_on_reply(&e, &r, 10, 0), SG_ENROLL_KEEP);
+    CHECK_STR(e.device_id, "");
+    r.http_status = 202; r.body = nul_status; r.body_len = sizeof nul_status - 1;
+    e = pending_at(0);
+    CHECK_INT(sg_enroll_on_reply(&e, &r, 10, 0), SG_ENROLL_KEEP);
+    CHECK_INT(e.view, SG_VIEW_UNEXPECTED);
+    for (i = 0; i < sizeof bad202 / sizeof bad202[0]; i++) {
+      sg_enroll_reply b = http(202, bad202[i]);
+      e = pending_at(0);
+      CHECK_INT(sg_enroll_on_reply(&e, &b, 10, 0), SG_ENROLL_KEEP);
+      CHECK_INT(e.view, SG_VIEW_UNEXPECTED);
+    }
+    {
+      /* Plain values of other fields are fine, and the first of two equal names is the one read. */
+      sg_enroll_reply fine = http(202, "{\"n\":-1.5e3,\"t\":true,\"f\":false,\"z\":null,\"status\":\"pending\",\"status\":\"enrolled\"}");
+      e = pending_at(0);
+      CHECK_INT(sg_enroll_on_reply(&e, &fine, 10, 0), SG_ENROLL_KEEP);
+      CHECK_INT(e.view, SG_VIEW_PAIRING);
+    }
+  }
+  {
+    /* A body over the limit is unexpected whatever the status says (a 401 is decided before the body). */
+    char big[SG_ENROLL_BODY_MAX + 1];
+    int statuses[] = {404, 429, 503, 409};
+    size_t i;
+    memset(big, ' ', sizeof big);
+    for (i = 0; i < sizeof statuses / sizeof statuses[0]; i++) {
+      sg_enroll e = pending_at(0);
+      sg_enroll_reply r;
+      r.transport = SG_TRANSPORT_OK; r.http_status = statuses[i]; r.body = big; r.body_len = sizeof big;
+      CHECK_INT(sg_enroll_on_reply(&e, &r, 10, 0), SG_ENROLL_KEEP);
+      CHECK_INT(e.view, SG_VIEW_UNEXPECTED);
+      CHECK_STR(e.code, "ACDEFGHJ");
+    }
+  }
+  CHECK_INT(sg_parse_utc("1969-12-31T23:59:59Z"), 0);
+  CHECK_INT(sg_parse_utc("2026-12-01T10:15:60Z"), 0);
+  CHECK_INT(sg_parse_utc("2026-12-01T24:00:00Z"), 0);
+  CHECK_INT(sg_parse_utc("2100-02-29T00:00:00Z"), 0);
+  CHECK_INT(sg_parse_utc("2000-02-29T00:00:00Z"), 951782400);
+  CHECK_INT(sg_parse_utc("2100-03-01T00:00:00Z"), 4107542400);
+  CHECK_INT(sg_parse_utc("2027-12-31T23:59:59Z"), 1830297599);
+  CHECK_INT(sg_parse_utc("2026-12-01T10:15:00.Z"), 0);
+}
+
 void test_enroll(void) {
+  test_review();
   test_body();
   test_start();
   test_pending();

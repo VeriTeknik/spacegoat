@@ -26,6 +26,7 @@ void sg_wipe(void *p, size_t len);
 
 /* ---- identity and request signature ---- */
 
+/* Holds the private key: keep one, for as long as it is needed, and call sg_identity_wipe before it goes away. */
 typedef struct {
   uint8_t secret_key[64];
   uint8_t public_key[32];
@@ -38,6 +39,7 @@ typedef struct {
 
 /* The Ed25519 key of a 32-byte seed. The seed is wiped by the call: keep it in storage, not in memory. */
 void sg_identity_from_seed(sg_identity *id, uint8_t seed[32]);
+void sg_identity_wipe(sg_identity *id);
 /* "ed25519:<base64url(32 bytes)>", 51 characters and a NUL. */
 void sg_public_key_string(const sg_identity *id, char out[52]);
 
@@ -61,13 +63,17 @@ int sg_sign_request(const sg_identity *id, const char *principal, const char *me
 /* No look-alikes: no I/1, O/0, S/5, B/8, Z/2. */
 #define SG_CODE_ALPHABET "ACDEFGHJKLMNPQRTUVWXY34679"
 #define SG_FINGERPRINT_LEN 19
+/* How many random bytes a code may throw away before the source is taken to be broken. */
+#define SG_CODE_MAX_DISCARDS 64
 
 /*
  * A pairing code from the board's random source. `next_byte` must return uniformly random bytes (a hardware
  * generator with its entropy source running). Bytes 234..255 are discarded so that every character is equally
  * likely; the rest pick `byte mod 26`. The code is a secret until it is claimed: do not log it.
+ * Returns 0, or -1 with an empty code when the source keeps returning discarded values (a dead generator). A source
+ * stuck on an accepted value cannot be told from a random one here: the board checks its generator's health.
  */
-void sg_pairing_code(uint8_t (*next_byte)(void *ctx), void *ctx, char out[SG_CODE_LEN + 1]);
+int sg_pairing_code(uint8_t (*next_byte)(void *ctx), void *ctx, char out[SG_CODE_LEN + 1]);
 /* Exactly SG_CODE_LEN characters of the alphabet. */
 int sg_is_pairing_code(const char *s);
 /*
@@ -88,7 +94,8 @@ typedef enum { SG_TRANSPORT_OK = 0, SG_TRANSPORT_NETWORK, SG_TRANSPORT_TLS } sg_
 /* What the board does next. */
 typedef enum {
   SG_ENROLL_NEED_CODE,  /* make a code (sg_pairing_code), store it, call sg_enroll_set_code */
-  SG_ENROLL_NEED_CLOCK, /* (re)synchronise the clock, then call sg_enroll_clock_synced */
+  SG_ENROLL_NEED_CLOCK, /* (re)synchronise the clock, then call sg_enroll_clock_synced. The core does not pace this:
+                           a board whose time service does not answer backs off its own retries */
   SG_ENROLL_WAIT,       /* nothing yet */
   SG_ENROLL_POLL,       /* send the request, then call sg_enroll_on_reply */
   SG_ENROLL_DONE        /* paired: device_id is set */
@@ -123,8 +130,8 @@ typedef struct {
   /* internal */
   uint64_t next_at;
   uint32_t backoff_s;
-  uint8_t unauthorized;
-  uint8_t conflicts;
+  uint8_t unauthorized; /* 401s since the hub last accepted a request */
+  uint8_t conflicts;    /* 409s since the hub last accepted a request */
   uint8_t resync;
 } sg_enroll;
 
@@ -141,6 +148,7 @@ void sg_enroll_init(sg_enroll *e, const char *stored_code, const char *stored_de
 sg_enroll_action sg_enroll_next(sg_enroll *e, uint64_t now_s, int clock_known);
 /* 0, or -1 when `code` is not a pairing code. */
 int sg_enroll_set_code(sg_enroll *e, const char *code);
+/* Call only after the clock was really set again: it lets the next request go out. */
 void sg_enroll_clock_synced(sg_enroll *e);
 /* `jitter` is a random number; it only ever lengthens a back-off, by at most a quarter. */
 sg_enroll_change sg_enroll_on_reply(sg_enroll *e, const sg_enroll_reply *reply, uint64_t now_s, uint32_t jitter);

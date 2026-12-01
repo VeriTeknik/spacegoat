@@ -72,6 +72,7 @@ Its fingerprint is `5647 5AA7 5463 474C`.
 
 The device sets its clock by SNTP before its first request.
 The server is a build setting; the time service is the only address a device contacts besides its hub service.
+A device whose time service does not answer waits longer between tries, as it does for a busy hub service.
 
 ## 5. Setup network
 

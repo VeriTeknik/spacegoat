@@ -10,6 +10,8 @@ void sg_identity_from_seed(sg_identity *id, uint8_t seed[32]) {
   sg_wipe(seed, 32);
 }
 
+void sg_identity_wipe(sg_identity *id) { sg_wipe(id, sizeof *id); }
+
 void sg_public_key_string(const sg_identity *id, char out[52]) {
   memcpy(out, "ed25519:", 8);
   sg_b64url(out + 8, id->public_key, 32);

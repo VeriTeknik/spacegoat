@@ -5,7 +5,7 @@ The contract it implements is [`spec/device.md`](../spec/device.md).
 
 It has no platform headers, no dynamic memory and no I/O.
 The network, the clock, randomness, storage and the screen belong to a board; the core decides what to do with what they report.
-That is what lets all of it run on a host, against the same vectors the hub service is tested with.
+That is what lets all of it run on a host, against the vectors published in [`spec/vectors/`](../spec/vectors/).
 
 | Part | What it does |
 |---|---|
@@ -28,13 +28,14 @@ A C99 compiler, `make` and `python3` are enough.
 
 ## What a board must provide
 
-- **Random bytes** from a hardware generator whose entropy source is running, for the key seed and the pairing code.
+- **Random bytes** from a hardware generator whose entropy source is running, for the key seed and the pairing code. The core notices a generator that is stuck on values it discards, not one stuck on a value it accepts: check the generator's health on the board.
 - **Storage** for the 32-byte seed, the device id and the code. The seed is the device's identity: store it encrypted where the hardware allows it, and never log it.
-- **Two clocks:** a monotonic one for scheduling (`now_s`) and the wall clock for the request timestamp.
+- **Two clocks:** a monotonic one for scheduling (`now_s`) and the wall clock for the request timestamp. When the core asks for the clock to be set, the board paces its own retries of the time service.
+- **Wiping the key:** `sg_identity_wipe` when the identity is no longer needed, and on reset.
 - **An HTTPS client** that verifies the server certificate and follows no redirect.
 
 ## Third-party code
 
 `third_party/monocypher/` is Monocypher 4.0.2, unmodified, under its own licence (`LICENCE.md` there).
-`SHA256SUMS` lists the digests of the files as released; `shasum -a 256 -c SHA256SUMS` checks them.
+`SHA256SUMS` lists the digests of the files as released; CI also fetches the release archive, checks its pinned digest and compares the files with it byte for byte.
 Monocypher has no SHA-256, so `src/sg_sha256.c` is this project's own, checked against the examples of FIPS 180-4.

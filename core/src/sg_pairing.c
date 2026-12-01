@@ -8,14 +8,22 @@ static const char alphabet[] = SG_CODE_ALPHABET;
 /* The largest multiple of the alphabet length that fits in a byte: bytes from here up are discarded. */
 #define UNBIASED_LIMIT (256u - 256u % ALPHABET_LEN)
 
-void sg_pairing_code(uint8_t (*next_byte)(void *ctx), void *ctx, char out[SG_CODE_LEN + 1]) {
-  size_t i = 0;
+int sg_pairing_code(uint8_t (*next_byte)(void *ctx), void *ctx, char out[SG_CODE_LEN + 1]) {
+  size_t i = 0, discarded = 0;
   while (i < SG_CODE_LEN) {
     unsigned b = next_byte(ctx);
-    if (b >= UNBIASED_LIMIT) continue;
+    if (b >= UNBIASED_LIMIT) {
+      /* About one byte in twelve is discarded by a working generator; this many in one code is a broken one. */
+      if (++discarded > SG_CODE_MAX_DISCARDS) {
+        sg_wipe(out, SG_CODE_LEN + 1);
+        return -1;
+      }
+      continue;
+    }
     out[i++] = alphabet[b % ALPHABET_LEN];
   }
   out[SG_CODE_LEN] = 0;
+  return 0;
 }
 
 int sg_is_pairing_code(const char *s) {

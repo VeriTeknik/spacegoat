@@ -24,7 +24,7 @@ void test_pairing(void) {
     /* byte mod 26 picks the character. */
     const uint8_t bytes[8] = {0, 1, 25, 26, 27, 51, 233, 130};
     feed f = {bytes, sizeof bytes, 0};
-    sg_pairing_code(next_byte, &f, code);
+    CHECK_INT(sg_pairing_code(next_byte, &f, code), 0);
     CHECK_STR(code, "AC9AC99A");
     CHECK_INT(f.at, 8);
   }
@@ -56,6 +56,15 @@ void test_pairing(void) {
     CHECK(only);
   }
 
+  {
+    /* A random source stuck on a discarded value ends in a failure, not in a loop. */
+    const uint8_t stuck = 255;
+    feed f = {&stuck, 1, 0};
+    memset(code, 'x', sizeof code);
+    CHECK_INT(sg_pairing_code(next_byte, &f, code), -1);
+    CHECK_STR(code, "");
+    CHECK(f.at <= SG_CODE_LEN + SG_CODE_MAX_DISCARDS);
+  }
   CHECK_INT(sg_is_pairing_code("ACDEFGHJ"), 1);
   CHECK_INT(sg_is_pairing_code("34679ACD"), 1);
   CHECK_INT(sg_is_pairing_code("ACDEFGH"), 0);    /* short */
