@@ -92,7 +92,7 @@ jobs:
         run: |
           set -eu
           (cd main/third_party/u8g2_fonts && sha256sum -c SHA256SUMS)
-          cc -Wall -Wextra -Werror -I main tests/font_coverage.c main/strings.c main/third_party/u8g2_fonts/sg_fonts.c -o /tmp/font_coverage
+          cc -Wall -Wextra -Werror -I main tests/font_coverage.c main/sg_strings.c main/third_party/u8g2_fonts/sg_fonts.c -o /tmp/font_coverage
           /tmp/font_coverage
       - name: Build
         working-directory: boards/m5stack-cores3

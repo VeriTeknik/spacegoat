@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Host check: every character of every screen text has a glyph in both screen fonts. A missing glyph is drawn as
  * an empty box, which is how the first build showed Turkish. Build: see the CI job, or
- *   cc -I main tests/font_coverage.c main/strings.c main/third_party/u8g2_fonts/sg_fonts.c -o /tmp/fc && /tmp/fc */
+ *   cc -I main tests/font_coverage.c main/sg_strings.c main/third_party/u8g2_fonts/sg_fonts.c -o /tmp/fc && /tmp/fc */
 #include <stdint.h>
 #include <stdio.h>
 
-#include "strings.h"
+#include "sg_strings.h"
 #include "third_party/u8g2_fonts/sg_fonts.h"
 
 /* The lookup the display library does for a u8g2 font. */

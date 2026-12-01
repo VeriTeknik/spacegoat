@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-#include "strings.h"
+#include "sg_strings.h"
 
 /* No long dashes; the polite form in Turkish. A text added to the enum and not to a table is a build error below. */
 static const char *const tr[] = {
@@ -35,7 +35,8 @@ static const char *const tr[] = {
   [SG_T_RESET_YES] = "Evet, sil",
   [SG_T_RESET_NO] = "Vazgeç",
   [SG_T_RNG_FAULT] = "Donanım arızası: rastgele sayı üreteci çalışmıyor.",
-  [SG_T_STORAGE_FAULT] = "Donanım arızası: saklama alanı açılamadı.",
+  [SG_T_STORAGE_FAULT] = "Donanım arızası: saklama alanı okunamadı ya da yazılamadı.",
+  [SG_T_RADIO_FAULT] = "Donanım arızası: kablosuz ağ başlatılamadı. Cihazı yeniden başlatın.",
 };
 static const char *const en[] = {
   [SG_T_DEV_MODE] = "Development mode: storage not encrypted",
@@ -70,7 +71,8 @@ static const char *const en[] = {
   [SG_T_RESET_YES] = "Yes, erase",
   [SG_T_RESET_NO] = "Cancel",
   [SG_T_RNG_FAULT] = "Hardware fault: the random number generator is not working.",
-  [SG_T_STORAGE_FAULT] = "Hardware fault: storage could not be opened.",
+  [SG_T_STORAGE_FAULT] = "Hardware fault: storage could not be read or written.",
+  [SG_T_RADIO_FAULT] = "Hardware fault: the wireless network could not be started. Restart the device.",
 };
 _Static_assert(sizeof tr / sizeof tr[0] == SG_T_COUNT, "a Turkish text is missing");
 _Static_assert(sizeof en / sizeof en[0] == SG_T_COUNT, "an English text is missing");

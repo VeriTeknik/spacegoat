@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "sg/core.h"
-#include "strings.h"
+#include "sg_strings.h"
 
 typedef enum { SG_TONE_READY, SG_TONE_PAIRED, SG_TONE_ERROR } sg_tone;
 

@@ -66,8 +66,11 @@ static int hex_value(char c) {
   return -1;
 }
 
-/* Finds `name` in a urlencoded body and decodes its value into `out`. Returns the decoded length, or -1 when the
- * field is absent, malformed or does not fit. */
+/* Finds `name` in a urlencoded body and decodes its value into `out`. Returns the decoded length, FIELD_ABSENT
+ * when there is no such field, FIELD_INVALID when it is malformed or does not fit. The two differ: a password that
+ * is not there means an open network, a password that cannot be read must never be taken for one. */
+#define FIELD_ABSENT (-1)
+#define FIELD_INVALID (-2)
 static int form_field(const char *body, const char *name, char *out, size_t cap) {
   size_t name_len = strlen(name);
   const char *p = body;
@@ -83,16 +86,16 @@ static int form_field(const char *body, const char *name, char *out, size_t cap)
           i++;
         } else if (ch == '%') {
           int hi, lo;
-          if (i + 2 >= len) return -1;
+          if (i + 2 >= len) return FIELD_INVALID;
           hi = hex_value(p[i + 1]);
           lo = hex_value(p[i + 2]);
-          if (hi < 0 || lo < 0) return -1;
+          if (hi < 0 || lo < 0) return FIELD_INVALID;
           ch = hi * 16 + lo;
           i += 3;
         } else {
           i++;
         }
-        if (ch == 0 || o + 1 >= cap) return -1;
+        if (ch == 0 || o + 1 >= cap) return FIELD_INVALID;
         out[o++] = (char)ch;
       }
       out[o] = 0;
@@ -101,7 +104,7 @@ static int form_field(const char *body, const char *name, char *out, size_t cap)
     if (!end) break;
     p = end + 1;
   }
-  return -1;
+  return FIELD_ABSENT;
 }
 
 static bool same_bytes(const char *a, const char *b, size_t len) {
@@ -130,10 +133,36 @@ static void trace_request(httpd_req_t *req, const char *what) {
 
 static void common_headers(httpd_req_t *req) {
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-  httpd_resp_set_hdr(req, "Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'");
+  httpd_resp_set_hdr(req, "Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
   httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
   httpd_resp_set_hdr(req, "Referrer-Policy", "no-referrer");
 }
+
+/* The name service gives every name this device's address, so a page from anywhere else, open in the phone's
+ * browser, could have its own name point here and then read the form as if it were its own (DNS rebinding). The
+ * form and its answer are therefore served under the device's address only, and a save must come from the form. */
+static bool own_host(httpd_req_t *req) {
+  char host[32] = "";
+  if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof host) != ESP_OK) return false;
+  return strcmp(host, AP_ADDR_TEXT) == 0 || strcmp(host, AP_ADDR_TEXT ":80") == 0;
+}
+
+static bool own_origin(httpd_req_t *req) {
+  char value[48] = "";
+  size_t len = httpd_req_get_hdr_value_len(req, "Origin");
+  if (len) {
+    if (len >= sizeof value || httpd_req_get_hdr_value_str(req, "Origin", value, sizeof value) != ESP_OK) return false;
+    if (strcmp(value, "http://" AP_ADDR_TEXT) != 0) return false;
+  }
+  len = httpd_req_get_hdr_value_len(req, "Sec-Fetch-Site");
+  if (len) {
+    if (len >= sizeof value || httpd_req_get_hdr_value_str(req, "Sec-Fetch-Site", value, sizeof value) != ESP_OK) return false;
+    if (strcmp(value, "same-origin") != 0 && strcmp(value, "none") != 0) return false;
+  }
+  return true;
+}
+
+static esp_err_t redirect_get(httpd_req_t *req);
 
 static const char PAGE_HEAD[] =
     "<!doctype html><html lang=\"tr\"><head><meta charset=\"utf-8\">"
@@ -146,6 +175,7 @@ static esp_err_t page_get(httpd_req_t *req) {
   char escaped[SG_SETUP_SSID_MAX * 6];
   int i;
   trace_request(req, "form");
+  if (!own_host(req) || req->content_len != 0) return redirect_get(req);
   common_headers(req);
   httpd_resp_set_type(req, "text/html; charset=utf-8");
   httpd_resp_sendstr_chunk(req, PAGE_HEAD);
@@ -174,7 +204,11 @@ static esp_err_t refuse(httpd_req_t *req, const char *status, const char *text) 
   common_headers(req);
   httpd_resp_set_status(req, status);
   httpd_resp_set_type(req, "text/plain; charset=utf-8");
-  return httpd_resp_sendstr(req, text);
+  httpd_resp_sendstr(req, text);
+  /* An error after the answer makes the server close the connection at once. Returning success would make it
+   * read the rest of the declared body first, however large and however slowly it comes; one client could hold
+   * the only server task for as long as it liked, and with it the closing of the setup network. */
+  return ESP_FAIL;
 }
 
 static esp_err_t save_post(httpd_req_t *req) {
@@ -184,6 +218,7 @@ static esp_err_t save_post(httpd_req_t *req) {
   int ssid_len, pass_len, i;
   esp_err_t result;
 
+  if (!own_host(req) || !own_origin(req)) return refuse(req, "403 Forbidden", "forbidden");
   if (req->content_len > BODY_MAX) return refuse(req, "413 Content Too Large", "too large");
   if (httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof type) != ESP_OK ||
       strncmp(type, "application/x-www-form-urlencoded", 33) != 0) {
@@ -191,7 +226,7 @@ static esp_err_t save_post(httpd_req_t *req) {
   }
   while (got < req->content_len) {
     int n = httpd_req_recv(req, body + got, req->content_len - got);
-    if (n <= 0) return ESP_FAIL;
+    if (n <= 0) { sg_wipe(body, sizeof body); return ESP_FAIL; }
     got += (size_t)n;
   }
   body[got] = 0;
@@ -207,9 +242,9 @@ static esp_err_t save_post(httpd_req_t *req) {
   pass_len = form_field(body, "pass", pass, sizeof pass);
   if (form_field(body, "lang", lang, sizeof lang) < 0) lang[0] = 0;
   sg_wipe(body, sizeof body);
-  if (pass_len < 0) { pass_len = 0; pass[0] = 0; }
-
   result = ESP_OK;
+  if (pass_len == FIELD_ABSENT) { pass_len = 0; pass[0] = 0; }
+  if (pass_len < 0) { pass_len = 0; pass[0] = 0; result = ESP_FAIL; }
   if (ssid_len < 1 || ssid_len > 32) result = ESP_FAIL;
   for (i = 0; result == ESP_OK && i < ssid_len; i++) {
     if ((unsigned char)ssid[i] < 0x20 || ssid[i] == 0x7f) result = ESP_FAIL;
@@ -249,9 +284,10 @@ static esp_err_t redirect_get(httpd_req_t *req) {
   common_headers(req);
   httpd_resp_set_status(req, "302 Found");
   httpd_resp_set_hdr(req, "Location", "http://" AP_ADDR_TEXT "/");
-  /* A probe is one request; its connection is not kept, so the few sockets stay free for the form. */
-  httpd_resp_set_hdr(req, "Connection", "close");
-  return httpd_resp_send(req, NULL, 0);
+  httpd_resp_send(req, NULL, 0);
+  /* A probe is one request: its connection is closed, so the few sockets stay free for the form, and a body sent
+   * with it is never read. */
+  return ESP_FAIL;
 }
 
 /* ---- name service: every name is this device, inside the setup network only ---- */
@@ -333,6 +369,7 @@ esp_err_t sg_setup_open(const char *name, const char *password, bool failed) {
   static const httpd_uri_t other = {.uri = "/*", .method = HTTP_GET, .handler = redirect_get};
 
   if (!lock) lock = xSemaphoreCreateMutex();
+  if (!lock) return ESP_ERR_NO_MEM;
   if (strlen(name) > 32 || strlen(password) < 8 || strlen(password) > 63) return ESP_ERR_INVALID_ARG;
   show_failed = failed;
   have_pending = false;
@@ -364,7 +401,11 @@ esp_err_t sg_setup_open(const char *name, const char *password, bool failed) {
   httpd_register_uri_handler(server, &other);
 
   dns_run = true;
-  xTaskCreate(dns_loop, "sg_dns", 4096, NULL, 4, &dns_task);
+  if (xTaskCreate(dns_loop, "sg_dns", 4096, NULL, 4, &dns_task) != pdPASS) {
+    dns_task = NULL;
+    dns_run = false;
+    return ESP_ERR_NO_MEM;
+  }
   ESP_LOGI(TAG, "setup network open");
   return ESP_OK;
 }

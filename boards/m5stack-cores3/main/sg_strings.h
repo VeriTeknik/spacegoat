@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Every text the screen shows, in Turkish and English. */
-#ifndef SG_STRINGS_H
-#define SG_STRINGS_H
+#ifndef SG_TEXTS_H
+#define SG_TEXTS_H
 
 typedef enum { SG_LANG_TR, SG_LANG_EN, SG_LANG_COUNT } sg_lang;
 
@@ -39,6 +39,7 @@ typedef enum {
   SG_T_RESET_NO,
   SG_T_RNG_FAULT,
   SG_T_STORAGE_FAULT,
+  SG_T_RADIO_FAULT,
   SG_T_COUNT
 } sg_text;
 

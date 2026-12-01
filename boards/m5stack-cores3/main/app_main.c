@@ -22,6 +22,7 @@
 
 static const char *TAG = "sg";
 #define JOIN_TIMEOUT_MS 45000u
+#define SAVED_NETWORK_WAIT_S 300u
 
 static uint8_t random_byte(void *ctx) {
   uint8_t b;
@@ -39,7 +40,11 @@ static void halt(sg_text reason) {
 /* The device key: loaded, or made once. The radio is on, so the hardware generator has entropy. */
 static void load_identity(sg_identity *id) {
   uint8_t seed[33];
-  if (sg_store_get(SG_KEY_SEED, seed, sizeof seed) != 32) {
+  int stored = sg_store_get(SG_KEY_SEED, seed, sizeof seed);
+  /* A key is made only when there is none. A key that cannot be read stops the device: making a new one over it
+   * would turn a passing storage error into a different device. */
+  if (stored != 32 && stored != SG_STORE_ABSENT) halt(SG_T_STORAGE_FAULT);
+  if (stored == SG_STORE_ABSENT) {
     uint8_t check[33];
     esp_fill_random(seed, 32);
     if (sg_store_set(SG_KEY_SEED, seed, 32) != ESP_OK || sg_store_get(SG_KEY_SEED, check, sizeof check) != 32 ||
@@ -49,6 +54,8 @@ static void load_identity(sg_identity *id) {
       halt(SG_T_STORAGE_FAULT);
     }
     sg_wipe(check, sizeof check);
+    /* A new key is a new device: nothing of an earlier pairing may stay beside it. */
+    if (sg_store_erase(SG_KEY_DEVICE_ID) != ESP_OK || sg_store_erase(SG_KEY_CODE) != ESP_OK) halt(SG_T_STORAGE_FAULT);
     ESP_LOGI(TAG, "a new device key was made");
   }
   sg_identity_from_seed(id, seed);
@@ -59,8 +66,9 @@ static bool join_saved_network(void) {
   char ssid[33], password[65];
   bool joined = false;
   if (sg_store_get(SG_KEY_SSID, ssid, sizeof ssid) > 0) {
-    if (sg_store_get(SG_KEY_WIFI_PASS, password, sizeof password) < 0) password[0] = 0;
-    joined = sg_net_join(ssid, password, JOIN_TIMEOUT_MS);
+    int pass_len = sg_store_get(SG_KEY_WIFI_PASS, password, sizeof password);
+    /* A password that cannot be read is not an empty password: the network is not tried as an open one. */
+    if (pass_len >= 0) joined = sg_net_join(ssid, password, JOIN_TIMEOUT_MS);
   }
 #if defined(CONFIG_SG_DEV_WIFI_SSID)
   else if (CONFIG_SG_DEV_WIFI_SSID[0]) {
@@ -80,21 +88,22 @@ static bool have_saved_network(void) {
   return false;
 }
 
-/* The setup network's password: made once per device, from the pairing code alphabet, and kept. */
+/* The setup network's password: a new one each time setup opens, from the pairing code alphabet, never stored.
+ * A photo of an earlier setup screen opens nothing later. */
 static bool setup_password(char out[SG_SETUP_PASS_LEN + 1]) {
   char a[SG_CODE_LEN + 1], b[SG_CODE_LEN + 1];
-  if (sg_store_get(SG_KEY_SETUP_PASS, out, SG_SETUP_PASS_LEN + 1) == SG_SETUP_PASS_LEN) return true;
   if (sg_pairing_code(random_byte, NULL, a) != 0 || sg_pairing_code(random_byte, NULL, b) != 0) return false;
   memcpy(out, a, SG_CODE_LEN);
   memcpy(out + SG_CODE_LEN, b, SG_SETUP_PASS_LEN - SG_CODE_LEN);
   out[SG_SETUP_PASS_LEN] = 0;
   sg_wipe(a, sizeof a);
   sg_wipe(b, sizeof b);
-  return sg_store_set(SG_KEY_SETUP_PASS, out, SG_SETUP_PASS_LEN) == ESP_OK;
+  return true;
 }
 
 static void reset_device(void) {
-  sg_store_wipe();
+  /* "Erased" is said only when it was: a failed erase stops here, with the old data still in place. */
+  if (sg_store_wipe() != ESP_OK) halt(SG_T_STORAGE_FAULT);
   esp_restart();
 }
 
@@ -115,17 +124,20 @@ static bool run_setup(const char *fingerprint, sg_lang *lang) {
     bool confirming = false, reopen = false;
     sg_net_set_setup(true);
     if (sg_setup_open(name, password, failed) != ESP_OK) {
+      /* Without its setup network a device with no saved network can do nothing; say so instead of retrying. */
       sg_setup_close();
       sg_net_set_setup(false);
-      break;
+      sg_wipe(password, sizeof password);
+      halt(SG_T_RADIO_FAULT);
     }
     sg_ui_setup(name, password, failed);
     while (!reopen && sg_uptime_s() < deadline) {
       sg_setup_result entered;
       sg_touch touch = sg_ui_poll();
       if (confirming) {
-        if (touch == SG_TOUCH_PRIMARY) reset_device();
-        if (touch == SG_TOUCH_SECONDARY) { confirming = false; sg_ui_setup(name, password, failed); }
+        /* "Erase" is the secondary button, on the other side of the screen from the button that led here. */
+        if (touch == SG_TOUCH_SECONDARY) reset_device();
+        if (touch == SG_TOUCH_PRIMARY) { confirming = false; sg_ui_setup(name, password, failed); }
       } else if (touch == SG_TOUCH_PRIMARY) {
         confirming = true;
         sg_ui_confirm_reset();
@@ -138,9 +150,15 @@ static bool run_setup(const char *fingerprint, sg_lang *lang) {
         sg_ui_message(SG_T_SETUP_TRYING, SG_T_COUNT);
         if (sg_net_join(entered.ssid, entered.password, 30000)) {
           /* Saved only now: a network that could not be joined leaves nothing behind. */
-          sg_store_set(SG_KEY_SSID, entered.ssid, strlen(entered.ssid));
-          sg_store_set(SG_KEY_WIFI_PASS, entered.password, strlen(entered.password));
-          sg_store_set(SG_KEY_LANG, entered.lang, 2);
+          if (sg_store_set(SG_KEY_SSID, entered.ssid, strlen(entered.ssid)) != ESP_OK ||
+              sg_store_set(SG_KEY_WIFI_PASS, entered.password, strlen(entered.password)) != ESP_OK ||
+              sg_store_set(SG_KEY_LANG, entered.lang, 2) != ESP_OK) {
+            /* Half a network (a new name with an old password) is worse than none. */
+            sg_store_erase(SG_KEY_SSID);
+            sg_store_erase(SG_KEY_WIFI_PASS);
+            sg_wipe(&entered, sizeof entered);
+            halt(SG_T_STORAGE_FAULT);
+          }
           *lang = strcmp(entered.lang, "en") == 0 ? SG_LANG_EN : SG_LANG_TR;
           sg_ui_set_lang(*lang);
           joined = true;
@@ -201,7 +219,7 @@ void app_main(void) {
   if (!storage_ok) halt(SG_T_STORAGE_FAULT);
   sg_ui_message(SG_T_STARTING, SG_T_COUNT);
 
-  if (sg_net_init() != ESP_OK) halt(SG_T_STORAGE_FAULT);
+  if (sg_net_init() != ESP_OK) halt(SG_T_RADIO_FAULT);
   load_identity(&id);
   sg_fingerprint(id.public_key, fingerprint);
 
@@ -213,6 +231,18 @@ void app_main(void) {
   /* The setup network opens by itself only here: no saved network, or the saved one is not found at start. */
   sg_ui_message(SG_T_JOINING, SG_T_COUNT);
   while (!(have_saved_network() && join_saved_network())) {
+    /* A saved network that does not answer yet (a router that starts slower than this device after a power cut)
+     * is waited for, five minutes, before the setup network is offered in its place. A person at the device can
+     * ask for setup at once with the 5-second hold. */
+    if (have_saved_network()) {
+      uint64_t until = sg_uptime_s() + SAVED_NETWORK_WAIT_S;
+      bool asked = false;
+      while (!sg_net_connected() && !asked && sg_uptime_s() < until) {
+        asked = sg_ui_poll() == SG_TOUCH_HOLD;
+        vTaskDelay(pdMS_TO_TICKS(100));
+      }
+      if (sg_net_connected()) break;
+    }
     if (run_setup(fingerprint, &lang)) break;
     sg_ui_message(SG_T_JOINING, SG_T_COUNT);
   }

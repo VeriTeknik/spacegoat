@@ -66,7 +66,9 @@ void sg_hub_enroll(const sg_identity *id, const char *code, sg_enroll_reply *rep
     int tls_code = 0, tls_flags = 0;
     esp_http_client_get_and_clear_last_tls_error(client, &tls_code, &tls_flags);
     /* A certificate that did not verify is told apart from "no route": the screen says which. */
-    reply->transport = (tls_code != 0 || tls_flags != 0) ? SG_TRANSPORT_TLS : SG_TRANSPORT_NETWORK;
+    /* Only a failed verification counts: a reset or a timeout inside the handshake is the network's doing, and
+     * the screen must not accuse a certificate for it. */
+    reply->transport = (tls_flags != 0 || tls_code == -0x2700 /* MBEDTLS_ERR_X509_CERT_VERIFY_FAILED */) ? SG_TRANSPORT_TLS : SG_TRANSPORT_NETWORK;
     ESP_LOGW(TAG, "enroll: connect failed (%s)", reply->transport == SG_TRANSPORT_TLS ? "tls" : "network");
     esp_http_client_cleanup(client);
     return;
@@ -80,7 +82,15 @@ void sg_hub_enroll(const sg_identity *id, const char *code, sg_enroll_reply *rep
   /* One byte more than the core accepts is read, so that a longer body is seen as longer and not as truncated. */
   while (received < SG_ENROLL_BODY_MAX + 1) {
     int n = esp_http_client_read(client, body_buf + received, SG_ENROLL_BODY_MAX + 1 - received);
-    if (n <= 0) break;
+    if (n < 0) {
+      /* A reply cut short is not a reply. */
+      ESP_LOGW(TAG, "enroll: reply not read");
+      esp_http_client_close(client);
+      esp_http_client_cleanup(client);
+      body_buf[0] = 0;
+      return;
+    }
+    if (n == 0) break;
     received += n;
   }
   reply->transport = SG_TRANSPORT_OK;

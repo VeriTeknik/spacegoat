@@ -34,6 +34,7 @@ void no_buttons();
 
 /* What the pairing screen last drew, so the countdown changes one line and not the whole screen. */
 bool pairing_drawn = false;
+uint32_t taps_from_ms = 0;
 char pairing_code[16], pairing_fp[32];
 int pairing_status = -1;
 
@@ -229,15 +230,18 @@ extern "C" void sg_ui_confirm_reset(void) {
   M5.Display.setFont(title_font());
   M5.Display.drawString(sg_text_of(lang, SG_T_RESET_TITLE), 10, top() + 4);
   paragraph(sg_text_of(lang, SG_T_RESET_BODY), 10, top() + 44, W - 20, text_font(), 0xC618);
-  button(primary, 10, H - 44, 140, 36, sg_text_of(lang, SG_T_RESET_YES), TFT_RED, TFT_WHITE);
-  button(secondary, 170, H - 44, 140, 36, sg_text_of(lang, SG_T_RESET_NO), 0x4208, TFT_WHITE);
+  /* "Cancel" sits where the button that led here was, and "erase" on the other side: a second tap on the same
+   * spot cancels. Taps are also ignored for a moment, so a bounce is not a confirmation. */
+  button(primary, 10, H - 44, 140, 36, sg_text_of(lang, SG_T_RESET_NO), 0x4208, TFT_WHITE);
+  button(secondary, 170, H - 44, 140, 36, sg_text_of(lang, SG_T_RESET_YES), TFT_RED, TFT_WHITE);
+  taps_from_ms = lgfx::millis() + 700;
 }
 
 extern "C" sg_touch sg_ui_poll(void) {
   M5.update();
   auto t = M5.Touch.getDetail();
   if (t.wasHold()) return SG_TOUCH_HOLD;
-  if (t.wasClicked()) {
+  if (t.wasClicked() && lgfx::millis() >= taps_from_ms) {
     if (inside(primary, t.x, t.y)) return SG_TOUCH_PRIMARY;
     if (inside(secondary, t.x, t.y)) return SG_TOUCH_SECONDARY;
   }

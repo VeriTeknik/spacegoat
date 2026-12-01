@@ -37,13 +37,15 @@ Any development option, and `SG_SECURE_STORAGE` being off, puts an orange banner
 
 One NVS namespace: the 32-byte key seed, the device id, the pairing code, the network name and password, the setup network's password and the language.
 The WiFi driver's own storage is turned off, so the network password exists once.
-None of it is written to the console.
+None of it is written to the console: the radio driver, which would print the network's name, is held to warnings.
 
 **With `SG_SECURE_STORAGE` off, all of it is plain text in flash**, and anyone with a USB cable can read it.
 
 ## `SG_SECURE_STORAGE`
 
-It encrypts NVS with keys derived from an HMAC key held in an eFuse block (ESP-IDF's HMAC-based NVS encryption).
+It stands for NVS encryption with keys derived from an HMAC key held in an eFuse block (ESP-IDF's HMAC-based NVS encryption).
+The option does not switch that on by itself: the build also needs `CONFIG_NVS_ENCRYPTION=y` and `CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y` (with its eFuse key id) in its sdkconfig, and refuses to compile without the first.
+The warning banner goes away only when both the project option and ESP-IDF's encryption are on.
 Two things to know before turning it on:
 
 - **It is not reversible.** The first start writes a key to an eFuse block; the block is used up for good.
@@ -62,16 +64,21 @@ In particular, where the HMAC key's randomness comes from when ESP-IDF generates
 | Paired | "Paired" |
 
 Holding the screen for 5 seconds opens the setup network again.
-Reset is a button on that screen, with a second confirmation: it erases the whole NVS partition and restarts as a new device with a new key.
+Reset is a button on that screen, with a second confirmation whose "erase" button is on the other side of the screen: it erases the whole NVS partition and restarts as a new device with a new key.
+If the erase fails the device says so and does not restart.
 
 ## Known limits
 
 - Storage is not encrypted on the development board (see above).
 - The device does not yet show the company it was paired with. Someone who sees the code on the screen can pair the device with their own company, and the device would not show it.
 - The clock comes from SNTP only: on a network that blocks outbound UDP 123 the device never reaches the hub service and says "The clock could not be set".
-- The setup network's password is on the screen. Someone who can see the screen and is in range during the 15 minutes can make the device join a network of their choosing. The device still talks only to its hub service, over verified TLS, and pairing still needs the fingerprint to be confirmed.
+- The setup network's password is on the screen, a new one each time setup opens. Someone who can see the screen and is in range during the 15 minutes can make the device join a network of their choosing. The device still talks only to its hub service, over verified TLS, and pairing still needs the fingerprint to be confirmed.
 - A 401 does not say why: a revoked key and a wrong clock look the same.
 - There is no software update yet. The partition table already has two application slots for it.
 - When the network is changed through the setup form, the bytes of the old password stay in the flash page until the storage recycles it. Reset erases the whole partition and leaves nothing.
 - The setup network does not send DHCP option 114. It was tried: with a plain page address in it an iPhone (iOS 18) did not open the form at all, because that option must name an HTTPS service that answers in a set JSON form (RFC 8908), which a device without a certificate cannot offer. Phones find the form through their own connectivity probe, which is answered at once.
 - `SG_DEV_SETUP_TRACE` is a development option: it writes to the console what a phone asks the setup network for.
+- When the saved network does not answer at start, the device waits for it for five minutes and then opens the setup network for 15 minutes, during which the saved network is not tried. A router that takes longer than five minutes to come back leaves the device offline until that window closes.
+- The clock comes from plain SNTP. Someone on the network path can set it, and with it defeat the expiry check on the hub's certificate (not its signature or its name).
+- One request to the hub has no overall deadline: each read waits up to 10 seconds, so a path that delays every packet can hold the screen, and the 5-second hold, for longer than that.
+- The setup form's two refusals that need a second client on the setup network (a save without the token, a body over 1 KiB) were reviewed in code and not exercised on a board.

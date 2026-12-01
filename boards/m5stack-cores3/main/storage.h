@@ -8,12 +8,17 @@
 
 #include "esp_err.h"
 
-typedef enum { SG_KEY_SEED, SG_KEY_DEVICE_ID, SG_KEY_CODE, SG_KEY_SSID, SG_KEY_WIFI_PASS, SG_KEY_SETUP_PASS, SG_KEY_LANG } sg_store_key;
+typedef enum { SG_KEY_SEED, SG_KEY_DEVICE_ID, SG_KEY_CODE, SG_KEY_SSID, SG_KEY_WIFI_PASS, SG_KEY_LANG } sg_store_key;
+
+#define SG_STORE_ABSENT (-1)
+#define SG_STORE_FAULT (-2)
 
 esp_err_t sg_store_init(void);
 /* True when stored secrets are encrypted at rest. False: development mode, said on every screen. */
 bool sg_store_is_secure(void);
-/* Reads a value into `out` (NUL-terminated for text). Returns its length, or -1 when absent or it does not fit. */
+/* Reads a value into `out` (NUL-terminated for text). Returns its length; SG_STORE_ABSENT when there is no such
+ * value; SG_STORE_FAULT when storage could not be read or the value does not fit. The two are told apart because
+ * "absent" lets the caller make a new value (a new device key) and a fault must never do that. */
 int sg_store_get(sg_store_key key, void *out, size_t cap);
 esp_err_t sg_store_set(sg_store_key key, const void *value, size_t len);
 esp_err_t sg_store_erase(sg_store_key key);

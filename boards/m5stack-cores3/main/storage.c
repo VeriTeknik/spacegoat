@@ -9,11 +9,16 @@
 
 #define NAMESPACE "sg"
 
-static const char *const names[] = {"seed", "device_id", "code", "ssid", "wifi_pass", "setup_pass", "lang"};
+static const char *const names[] = {"seed", "device_id", "code", "ssid", "wifi_pass", "lang"};
+
+/* The project option promises encryption; the ESP-IDF option is what provides it. One without the other would
+ * take the warning banner off a device whose secrets are still plain text. */
+#if defined(CONFIG_SG_SECURE_STORAGE) && !defined(CONFIG_NVS_ENCRYPTION)
+#error "CONFIG_SG_SECURE_STORAGE needs CONFIG_NVS_ENCRYPTION=y and a key protection scheme; see the board README"
+#endif
 
 esp_err_t sg_store_init(void) {
-  /* With CONFIG_SG_SECURE_STORAGE the same call opens the partition encrypted (CONFIG_NVS_ENCRYPTION and the HMAC
-   * key protection scheme are selected by that option in sdkconfig). */
+  /* With CONFIG_NVS_ENCRYPTION the same call opens the partition encrypted. */
   esp_err_t err = nvs_flash_init();
   if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
     /* A partition this firmware cannot read (other layout, or plain data under an encrypted build): start empty.
@@ -25,7 +30,7 @@ esp_err_t sg_store_init(void) {
 }
 
 bool sg_store_is_secure(void) {
-#ifdef CONFIG_SG_SECURE_STORAGE
+#if defined(CONFIG_SG_SECURE_STORAGE) && defined(CONFIG_NVS_ENCRYPTION)
   return true;
 #else
   return false;
@@ -35,13 +40,21 @@ bool sg_store_is_secure(void) {
 int sg_store_get(sg_store_key key, void *out, size_t cap) {
   nvs_handle_t h;
   size_t len = cap;
-  int result = -1;
-  if (cap == 0 || nvs_open(NAMESPACE, NVS_READONLY, &h) != ESP_OK) return -1;
-  if (nvs_get_blob(h, names[key], out, &len) == ESP_OK && len < cap) {
+  int result = SG_STORE_FAULT;
+  esp_err_t err;
+  if (cap == 0) return SG_STORE_FAULT;
+  memset(out, 0, cap);
+  err = nvs_open(NAMESPACE, NVS_READONLY, &h);
+  /* The namespace does not exist until the first value is written. */
+  if (err == ESP_ERR_NVS_NOT_FOUND) return SG_STORE_ABSENT;
+  if (err != ESP_OK) return SG_STORE_FAULT;
+  err = nvs_get_blob(h, names[key], out, &len);
+  if (err == ESP_OK && len < cap) {
     ((uint8_t *)out)[len] = 0;
     result = (int)len;
   } else {
     memset(out, 0, cap);
+    if (err == ESP_ERR_NVS_NOT_FOUND) result = SG_STORE_ABSENT;
   }
   nvs_close(h);
   return result;

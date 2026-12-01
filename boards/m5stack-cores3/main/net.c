@@ -19,8 +19,15 @@ static const char *TAG = "sg_net";
 
 static EventGroupHandle_t events;
 static sg_net_mode_t mode = SG_NET_IDLE;
-static bool want_station = false;
+static volatile bool want_station = false;
 static bool sntp_started = false;
+static esp_timer_handle_t reconnect_timer;
+static uint32_t reconnect_delay_ms = 0;
+
+static void reconnect(void *arg) {
+  (void)arg;
+  if (want_station) esp_wifi_connect();
+}
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
   (void)arg;
@@ -28,8 +35,15 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
   if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
     xEventGroupClearBits(events, GOT_IP);
     /* The saved network went away: keep trying it. The setup network is never opened from here. */
-    if (want_station) esp_wifi_connect();
+    /* Not at once and not at a fixed pace: a wrong or changed password must not hammer the access point.
+     * One second, doubling to thirty; an address resets it. */
+    if (want_station && reconnect_timer) {
+      reconnect_delay_ms = reconnect_delay_ms ? (reconnect_delay_ms * 2 > 30000 ? 30000 : reconnect_delay_ms * 2) : 1000;
+      esp_timer_stop(reconnect_timer);
+      esp_timer_start_once(reconnect_timer, (uint64_t)reconnect_delay_ms * 1000);
+    }
   } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+    reconnect_delay_ms = 0;
     xEventGroupSetBits(events, GOT_IP);
   }
 }
@@ -37,7 +51,14 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
 esp_err_t sg_net_init(void) {
   wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
   esp_err_t err;
+  const esp_timer_create_args_t timer = {.callback = reconnect, .name = "sg_reconnect"};
   events = xEventGroupCreate();
+  if (!events) return ESP_ERR_NO_MEM;
+  if ((err = esp_timer_create(&timer, &reconnect_timer)) != ESP_OK) return err;
+  /* The radio driver and the address handler print the network's name and the device's address at their
+   * information level. Stored data is not written to the console, so they are held to warnings. */
+  esp_log_level_set("wifi", ESP_LOG_WARN);
+  esp_log_level_set("esp_netif_handlers", ESP_LOG_WARN);
   if ((err = esp_netif_init()) != ESP_OK) return err;
   if ((err = esp_event_loop_create_default()) != ESP_OK) return err;
   esp_netif_create_default_wifi_sta();
@@ -71,6 +92,7 @@ bool sg_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
   esp_wifi_set_config(WIFI_IF_STA, &wc);
   memset(&wc, 0, sizeof wc);
   xEventGroupClearBits(events, GOT_IP);
+  reconnect_delay_ms = 0;
   want_station = true;
   mode = SG_NET_STATION;
   esp_wifi_connect();
