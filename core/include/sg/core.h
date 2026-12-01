@@ -55,6 +55,27 @@ size_t sg_request_message(const char *principal, const char *method, const char 
 int sg_sign_request(const sg_identity *id, const char *principal, const char *method, const char *path,
                     const char *timestamp, const uint8_t *body, size_t body_len, char sig_out[87]);
 
+/* ---- pairing code and key fingerprint ---- */
+
+#define SG_CODE_LEN 8
+/* No look-alikes: no I/1, O/0, S/5, B/8, Z/2. */
+#define SG_CODE_ALPHABET "ACDEFGHJKLMNPQRTUVWXY34679"
+#define SG_FINGERPRINT_LEN 19
+
+/*
+ * A pairing code from the board's random source. `next_byte` must return uniformly random bytes (a hardware
+ * generator with its entropy source running). Bytes 234..255 are discarded so that every character is equally
+ * likely; the rest pick `byte mod 26`. The code is a secret until it is claimed: do not log it.
+ */
+void sg_pairing_code(uint8_t (*next_byte)(void *ctx), void *ctx, char out[SG_CODE_LEN + 1]);
+/* Exactly SG_CODE_LEN characters of the alphabet. */
+int sg_is_pairing_code(const char *s);
+/*
+ * "XXXX XXXX XXXX XXXX": the first 16 hex digits (64 bits) of SHA-256 over the 32 key bytes, upper case.
+ * Show all of it, always: the person pairing the device compares it with what the panel shows.
+ */
+void sg_fingerprint(const uint8_t public_key[32], char out[SG_FINGERPRINT_LEN + 1]);
+
 #ifdef __cplusplus
 }
 #endif

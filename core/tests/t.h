@@ -16,4 +16,5 @@ extern int t_checked;
 
 void test_encode(void);
 void test_identity(void);
+void test_pairing(void);
 #endif
