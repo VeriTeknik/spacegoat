@@ -76,6 +76,80 @@ int sg_is_pairing_code(const char *s);
  */
 void sg_fingerprint(const uint8_t public_key[32], char out[SG_FINGERPRINT_LEN + 1]);
 
+/* ---- enrollment: asking to be paired ---- */
+
+/* The longest answer body the core reads. A longer one is an unexpected answer. */
+#define SG_ENROLL_BODY_MAX 512
+#define SG_ENROLL_POLL_S 10u
+#define SG_ENROLL_BACKOFF_MAX_S 300u
+
+typedef enum { SG_TRANSPORT_OK = 0, SG_TRANSPORT_NETWORK, SG_TRANSPORT_TLS } sg_transport;
+
+/* What the board does next. */
+typedef enum {
+  SG_ENROLL_NEED_CODE,  /* make a code (sg_pairing_code), store it, call sg_enroll_set_code */
+  SG_ENROLL_NEED_CLOCK, /* (re)synchronise the clock, then call sg_enroll_clock_synced */
+  SG_ENROLL_WAIT,       /* nothing yet */
+  SG_ENROLL_POLL,       /* send the request, then call sg_enroll_on_reply */
+  SG_ENROLL_DONE        /* paired: device_id is set */
+} sg_enroll_action;
+
+/* What the screen says. */
+typedef enum {
+  SG_VIEW_STARTING,
+  SG_VIEW_PAIRING,     /* code and fingerprint; the hub holds the request */
+  SG_VIEW_PAIRED,
+  SG_VIEW_NO_CLOCK,    /* the clock is not known yet */
+  SG_VIEW_NOT_OPEN,    /* 404: the hub does not offer this yet */
+  SG_VIEW_BUSY,        /* 429, 503 */
+  SG_VIEW_UNREACHABLE, /* no network path to the hub */
+  SG_VIEW_TLS,         /* the hub's certificate did not verify */
+  SG_VIEW_REFUSED,     /* 401 twice: the hub does not say why */
+  SG_VIEW_UNEXPECTED   /* any other answer */
+} sg_enroll_view;
+
+/* What sg_enroll_on_reply asks the board to store. */
+typedef enum {
+  SG_ENROLL_KEEP,     /* nothing to store */
+  SG_ENROLL_PAIRED,   /* store device_id, erase the stored code */
+  SG_ENROLL_NEW_CODE  /* erase the stored code: the next action is SG_ENROLL_NEED_CODE */
+} sg_enroll_change;
+
+typedef struct {
+  char code[SG_CODE_LEN + 1]; /* empty: none */
+  char device_id[37];         /* empty: not paired */
+  sg_enroll_view view;
+  uint64_t expires_unix;      /* when the hub drops the pending request; 0: unknown */
+  /* internal */
+  uint64_t next_at;
+  uint32_t backoff_s;
+  uint8_t unauthorized;
+  uint8_t conflicts;
+  uint8_t resync;
+} sg_enroll;
+
+typedef struct {
+  sg_transport transport;
+  int http_status;
+  const char *body; /* may be NULL when body_len is 0; need not be NUL-terminated */
+  size_t body_len;  /* the length received; more than SG_ENROLL_BODY_MAX is never parsed */
+} sg_enroll_reply;
+
+/* `stored_code` and `stored_device_id` are what storage holds, or NULL. Anything malformed is ignored. */
+void sg_enroll_init(sg_enroll *e, const char *stored_code, const char *stored_device_id);
+/* `now_s` is a monotonic clock in seconds (uptime), not the wall clock. `clock_known`: the wall clock is set. */
+sg_enroll_action sg_enroll_next(sg_enroll *e, uint64_t now_s, int clock_known);
+/* 0, or -1 when `code` is not a pairing code. */
+int sg_enroll_set_code(sg_enroll *e, const char *code);
+void sg_enroll_clock_synced(sg_enroll *e);
+/* `jitter` is a random number; it only ever lengthens a back-off, by at most a quarter. */
+sg_enroll_change sg_enroll_on_reply(sg_enroll *e, const sg_enroll_reply *reply, uint64_t now_s, uint32_t jitter);
+/* The request body: {"code":"...","publicKey":"..."}. Returns its length, or 0 when an input is malformed or it
+ * does not fit. */
+size_t sg_enroll_body(const char *public_key, const char *code, char *out, size_t cap);
+/* "YYYY-MM-DDTHH:MM:SS[.fff]Z" to Unix seconds; 0 for anything else. */
+uint64_t sg_parse_utc(const char *iso);
+
 #ifdef __cplusplus
 }
 #endif
