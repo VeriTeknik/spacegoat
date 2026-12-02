@@ -298,6 +298,133 @@ int sg_status_reminder_due(sg_status *s, uint64_t now_s);
 /* A touch: no more reminders until the headline stops being critical. */
 void sg_status_mute(sg_status *s);
 
+/* ---- screen flow: which screen, what a button means, what the board stores (spec/device.md, "Screen flow") ---- */
+
+/* A critical headline shows its items in turn; the frame of a fresh alert flashes for a while. */
+#define SG_FLOW_ITEM_TURN_MS 4000u
+#define SG_FLOW_FLASH_S 10u
+#define SG_FLOW_FLASH_HALF_MS 400u
+/* The board's clock retries while its time service is silent. */
+#define SG_FLOW_CLOCK_RETRY_MIN_S 15u
+#define SG_FLOW_CLOCK_RETRY_MAX_S 300u
+
+typedef enum {
+  SG_SCREEN_STARTING,
+  SG_SCREEN_NO_NETWORK,    /* not paired, and no network to pair over */
+  SG_SCREEN_PAIRING,       /* code, fingerprint, time left, `reason` as its status line */
+  SG_SCREEN_CONNECTING,    /* paired, nothing read yet */
+  SG_SCREEN_CONFIRM,       /* `company`, to be confirmed: primary "not my company", secondary "correct" */
+  SG_SCREEN_STATUS,        /* `status` */
+  SG_SCREEN_OFFLINE,       /* the hub cannot be read; `reason` says why */
+  SG_SCREEN_REFUSED,       /* primary: pair again */
+  SG_SCREEN_UPDATE_NEEDED,
+  SG_SCREEN_RESET_CONFIRM, /* primary: cancel, secondary: erase */
+  SG_SCREEN_HALT           /* the device stopped; `reason` says why. Nothing leaves this screen */
+} sg_screen;
+
+typedef enum {
+  SG_REASON_NONE,
+  SG_REASON_NO_NETWORK,
+  SG_REASON_NO_CLOCK,
+  SG_REASON_NOT_OPEN,
+  SG_REASON_BUSY,
+  SG_REASON_UNREACHABLE,
+  SG_REASON_TLS,
+  SG_REASON_UNEXPECTED,
+  SG_REASON_REFUSED,
+  SG_REASON_PAIR_WAITING, /* the first pairing request is on its way */
+  SG_REASON_STORAGE,
+  SG_REASON_RNG
+} sg_reason;
+
+/* One input model for a touch panel, a keyboard and a single button. PRIMARY is always the safe choice of a
+ * screen and where the focus starts; nothing is erased by PRIMARY, TAP or HOLD. */
+typedef enum { SG_IN_NONE, SG_IN_PRIMARY, SG_IN_SECONDARY, SG_IN_TAP, SG_IN_HOLD } sg_input;
+
+/* What the board is asked to do. One at a time: until sg_flow_done is called for it, no other job is given. */
+typedef enum {
+  SG_JOB_NONE,
+  SG_JOB_CLOCK,           /* make the wall clock known (again); ok: it is */
+  SG_JOB_ENROLL,          /* send the enrollment request with sg_flow_code; result.enroll */
+  SG_JOB_STATUS,          /* send the status request for sg_flow_device_id; result.status */
+  SG_JOB_STORE_CODE,      /* store sg_flow_code */
+  SG_JOB_STORE_DEVICE_ID, /* store sg_flow_device_id */
+  SG_JOB_ERASE_CODE,      /* erase the stored code; a failure is not fatal */
+  SG_JOB_STORE_CONFIRMED, /* store sg_flow_device_id as the device id whose company was confirmed */
+  SG_JOB_ERASE_PAIRING,   /* erase the stored confirmation FIRST, then the stored device id; the key stays */
+  SG_JOB_WIPE_ALL         /* erase everything, the key included, and start over; ok: erased */
+} sg_job;
+
+#define SG_FLOW_TONE_READY 1u
+#define SG_FLOW_TONE_PAIRED 2u
+#define SG_FLOW_TONE_CRITICAL 4u
+#define SG_FLOW_TONE_RECOVERED 8u
+#define SG_FLOW_TONE_REMINDER 16u
+#define SG_FLOW_TONE_ERROR 32u
+
+typedef struct {
+  uint64_t now_s;     /* monotonic seconds */
+  uint64_t mono_ms;   /* monotonic milliseconds, for what blinks and turns */
+  uint64_t wall_unix; /* the wall clock; read only when clock_known */
+  int clock_known;
+  int net_up;
+  sg_input input;     /* what the person did since the last step, on the screen the last step left */
+  uint32_t jitter;    /* a random number */
+} sg_flow_tick;
+
+typedef struct {
+  int ok;
+  const sg_enroll_reply *enroll; /* for SG_JOB_ENROLL; NULL: the request did not get through */
+  const sg_status_reply *status; /* for SG_JOB_STATUS; NULL: the request did not get through */
+} sg_flow_result;
+
+typedef struct {
+  sg_screen screen;
+  sg_reason reason;
+  const char *code;             /* SG_SCREEN_PAIRING only, else NULL */
+  int32_t remaining_s;          /* SG_SCREEN_PAIRING: seconds until the code is dropped; -1: unknown */
+  const char *company;          /* SG_SCREEN_CONFIRM only, else NULL */
+  const sg_status_body *status; /* SG_SCREEN_STATUS only, else NULL */
+  unsigned item_index;          /* which item of a critical headline is shown; take it modulo the item count */
+  int flash_on;
+  int has_primary, has_secondary;
+} sg_flow_view;
+
+typedef struct {
+  /* internal: a board reads sg_flow_view, never these */
+  sg_enroll enroll;
+  sg_status status;
+  char confirmed_id[37];
+  char fresh_code[SG_CODE_LEN + 1];
+  char shown_company[SG_COMPANY_NAME_POINTS * 4 + 1];
+  uint8_t (*random_byte)(void *ctx);
+  void *random_ctx;
+  uint64_t flash_until_s, clock_retry_at;
+  uint32_t clock_backoff_s;
+  unsigned tones;
+  sg_job out;
+  sg_screen shown;
+  sg_reason halt_reason;
+  uint8_t hold_resets, status_ready, asking_reset, halted, finished, net_up;
+  uint8_t want_store_id, want_erase_code, want_store_confirmed, want_erase_pairing, want_wipe;
+} sg_flow;
+
+/* `code`, `device_id`, `confirmed_id`: what storage holds, or NULL. `hold_resets`: SG_IN_HOLD asks "reset this
+ * device?" (a board that opens a setup network on a hold passes 0 and handles the hold itself). */
+void sg_flow_init(sg_flow *f, const char *code, const char *device_id, const char *confirmed_id,
+                  uint8_t (*random_byte)(void *ctx), void *random_ctx, int hold_resets);
+/* Call often (several times a second), with the input since the last call. Returns at most one job. */
+sg_job sg_flow_step(sg_flow *f, const sg_flow_tick *t);
+/* The job is finished. A result for a job that is not out is ignored. */
+void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow_tick *t);
+/* Everything a board may draw. Ages what it shows by itself: it never shows a status that is too old, even when
+ * sg_flow_step was not called in between. Pointers are valid until the next call into the flow. */
+void sg_flow_view_get(const sg_flow *f, const sg_flow_tick *t, sg_flow_view *out);
+/* SG_FLOW_TONE_* bits to play; reading clears them. */
+unsigned sg_flow_take_tones(sg_flow *f);
+const char *sg_flow_code(const sg_flow *f);
+const char *sg_flow_device_id(const sg_flow *f);
+
 #ifdef __cplusplus
 }
 #endif

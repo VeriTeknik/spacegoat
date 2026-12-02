@@ -20,4 +20,5 @@ void test_pairing(void);
 void test_enroll(void);
 void test_status_parse(void);
 void test_status(void);
+void test_flow(void);
 #endif
