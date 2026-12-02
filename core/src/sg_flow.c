@@ -329,6 +329,9 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       sg_enroll_init(&f->enroll, NULL, NULL);
       sg_wipe(&f->status, sizeof f->status);
       sg_wipe(f->confirmed_id, sizeof f->confirmed_id);
+      sg_wipe(f->shown_company, sizeof f->shown_company);
+      sg_wipe(f->pressed_company, sizeof f->pressed_company);
+      f->want_store_confirmed = 0;
       f->status_ready = 0;
       f->flash_until_s = 0;
       break;
@@ -342,6 +345,8 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       sg_wipe(&f->enroll, sizeof f->enroll);
       sg_wipe(f->confirmed_id, sizeof f->confirmed_id);
       sg_wipe(f->shown_company, sizeof f->shown_company);
+      sg_wipe(f->pressed_company, sizeof f->pressed_company);
+      f->want_erase_confirmed = f->want_store_id = f->want_erase_code = f->want_store_confirmed = f->want_erase_pairing = f->want_wipe = 0;
       f->status_ready = 0;
       f->asking_reset = 0;
       f->finished = 1;
@@ -381,7 +386,13 @@ void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
       break;
     default:
       break;
-  }  /* What the person is looking at when the next input comes. */
+  }  /* A "correct" that is still waiting was for the question as it stood. Once anything else has been drawn, even
+   * for a moment, it is not done later: the person has since seen a screen without that question. */
+  if (f->want_store_confirmed && (out->screen != SG_SCREEN_CONFIRM || strcmp(f->pressed_company, f->status.body.company) != 0)) {
+    f->want_store_confirmed = 0;
+    sg_wipe(f->pressed_company, sizeof f->pressed_company);
+  }
+  /* What the person is looking at when the next input comes. */
   f->shown = out->screen;
   if (out->screen == SG_SCREEN_CONFIRM) memcpy(f->shown_company, f->status.body.company, sizeof f->shown_company);
   else sg_wipe(f->shown_company, sizeof f->shown_company);
