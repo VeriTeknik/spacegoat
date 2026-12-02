@@ -773,6 +773,47 @@ static void test_a_waiting_correct_never_confirms_another_name(void) {
   CHECK_INT(step(&r), SG_JOB_STORE_CONFIRMED);
 }
 
+static void test_a_correct_whose_screen_went_and_came_back_is_not_done(void) {
+  rig r;
+  /* A board that cannot step while a request is out: "correct" is pressed, the name goes stale and is taken off
+   * the glass, and the answer that was on its way brings the same name back. The press was for a screen that is
+   * gone. */
+  rig_asking(&r);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  r.t.input = SG_IN_SECONDARY;
+  CHECK_INT(sg_flow_step(&r.f, &r.t), SG_JOB_NONE);
+  r.t.input = SG_IN_NONE;
+  pass(&r, 60);
+  CHECK_INT(view(&r).screen, SG_SCREEN_OFFLINE);
+  status_answer(&r, 200, CRIT);
+  CHECK_INT(view(&r).screen, SG_SCREEN_CONFIRM);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_CONFIRM);
+}
+
+static void test_no_name_is_left_behind_a_finished_flow(void) {
+  rig r;
+  size_t i;
+  int hit = 0;
+  rig_asking(&r);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  press(&r, SG_IN_HOLD);
+  /* "Erase" waits behind the request; the request comes back, the erase goes out. */
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_NONE);
+  status_answer(&r, 200, CRIT);
+  CHECK_INT(step(&r), SG_JOB_WIPE_ALL);
+  /* While it is out: cancel, and "correct" on the name. */
+  press(&r, SG_IN_PRIMARY);
+  CHECK_INT(view(&r).screen, SG_SCREEN_CONFIRM);
+  press(&r, SG_IN_SECONDARY);
+  done_ok(&r, SG_JOB_WIPE_ALL, 1);
+  for (i = 0; i + 4 <= sizeof r.f; i++) if (memcmp((const char *)&r.f + i, "Acme", 4) == 0) hit = 1;
+  CHECK(!hit);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+}
+
 static void test_shown_until_is_about_what_was_drawn(void) {
   rig r;
   rig_asking(&r);
@@ -1309,6 +1350,8 @@ void test_flow(void) {
   test_items_turn_within_their_count();
   test_nothing_is_kept_behind_a_stop();
   test_a_waiting_correct_never_confirms_another_name();
+  test_a_correct_whose_screen_went_and_came_back_is_not_done();
+  test_no_name_is_left_behind_a_finished_flow();
   test_shown_until_is_about_what_was_drawn();
   test_wipe_that_failed_halts();
   test_hold_opens_reset_only_when_the_board_says_so();
