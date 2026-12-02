@@ -25,10 +25,12 @@ typedef enum { SG_TOUCH_NONE, SG_TOUCH_HOLD, SG_TOUCH_PRIMARY, SG_TOUCH_SECONDAR
 /* The setup network screen: its name and password as text and as a QR code a phone can scan, and the reset button
  * (SG_TOUCH_PRIMARY). `failed`: the last network could not be joined. */
 void sg_ui_setup(const char *name, const char *password, bool failed);
-/* "Reset this device?" with yes (SG_TOUCH_PRIMARY) and cancel (SG_TOUCH_SECONDARY). */
+/* "Reset this device?" with cancel (SG_TOUCH_PRIMARY, left) and erase (SG_TOUCH_SECONDARY, right). Every button
+ * that leads here is on the left. */
 void sg_ui_confirm_reset(void);
-/* "This device was paired with <company>": the name whole, the fingerprint, "correct" (SG_TOUCH_PRIMARY) and "not
- * my company" (SG_TOUCH_SECONDARY). Nothing else of the company is on this screen. */
+/* "This device was paired with <company>": the name whole, the fingerprint, "not my company" (SG_TOUCH_PRIMARY,
+ * left) and "correct" (SG_TOUCH_SECONDARY, right). "Not my company" leads to sg_ui_confirm_reset, whose cancel
+ * button is in the same place: a second tap on the same spot cancels. Nothing else of the company is here. */
 void sg_ui_company_confirm(const char *company, const char *fingerprint);
 /* The status screen. `item_index` picks the item shown when the headline is critical; `now_unix` is the wall clock
  * the "for how long" is counted from; `flash_on` draws the frame of a fresh alert. Redraws only what changed. */

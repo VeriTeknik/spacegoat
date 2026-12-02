@@ -59,6 +59,9 @@ void clear() {
   pairing_drawn = false;
   status_drawn = false;
   status_flash = -1;
+  /* What the status screen said does not outlive it. */
+  memset(status_revision, 0, sizeof status_revision);
+  memset(status_lines, 0, sizeof status_lines);
   no_buttons();
   M5.Display.fillScreen(TFT_BLACK);
   banner();
@@ -418,16 +421,24 @@ extern "C" void sg_ui_company_confirm(const char *company, const char *fingerpri
   M5.Display.setTextColor(COLOR_DIM, TFT_BLACK);
   M5.Display.drawString(sg_text_of(lang, SG_T_CONFIRM_BODY), 10, y);
   y += 20;
-  /* The name whole: this is what the person is asked to confirm. */
+  /* The name whole: this is what the person is asked to confirm. A name too long for three lines of the large
+   * font is set in the small one, which holds the longest name the hub sends. */
   drawable(company, sg_font_helvB18_te, name, sizeof name);
-  y = name_block(name, 10, y, W - 20, title_font(), TFT_WHITE, 3);
+  M5.Display.setFont(title_font());
+  if (M5.Display.textWidth(name) <= 2 * (W - 20)) {
+    y = name_block(name, 10, y, W - 20, title_font(), TFT_WHITE, 3);
+  } else {
+    drawable(company, sg_font_helvR10_te, name, sizeof name);
+    y = name_block(name, 10, y, W - 20, text_font(), TFT_WHITE, 5);
+  }
   M5.Display.setFont(&fonts::FreeMonoBold9pt7b);
   M5.Display.setTextColor(TFT_CYAN, TFT_BLACK);
   M5.Display.setTextDatum(top_center);
   M5.Display.drawString(fingerprint, W / 2, H - 66);
   M5.Display.setTextDatum(top_left);
-  button(primary, 10, H - 44, 120, 36, sg_text_of(lang, SG_T_CONFIRM_YES), COLOR_CALM, TFT_WHITE);
-  button(secondary, 140, H - 44, 170, 36, sg_text_of(lang, SG_T_CONFIRM_NO), 0x4208, TFT_WHITE);
+  /* "Not my company" on the left, where the reset confirmation it leads to has "cancel". */
+  button(primary, 10, H - 44, 170, 36, sg_text_of(lang, SG_T_CONFIRM_NO), 0x4208, TFT_WHITE);
+  button(secondary, 190, H - 44, 120, 36, sg_text_of(lang, SG_T_CONFIRM_YES), COLOR_CALM, TFT_WHITE);
   taps_from_us = esp_timer_get_time() + 700000;
 }
 

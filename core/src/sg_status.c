@@ -24,6 +24,21 @@ static void forget_alert(sg_status *s) {
   s->muted = 0;
 }
 
+/* What was read too long ago is no longer known. Called wherever time is seen, not only where the board asks what
+ * to do next: an answer that took long to come, or to fail, must not leave the old status standing. */
+static void age(sg_status *s, uint64_t now_s) {
+  /* Unsigned on purpose: a clock that went backwards makes the difference huge, and the data stale. */
+  if (s->have && now_s - s->last_ok_at >= SG_STATUS_STALE_S) {
+    drop_data(s);
+    if (s->fault == SG_SVIEW_CONNECTING) s->fault = s->resync ? SG_SVIEW_NO_CLOCK : SG_SVIEW_UNREACHABLE;
+  }
+}
+
+/* Refused, or answered in a newer version: nothing short of an answer that is read changes that. */
+static int held(const sg_status *s) {
+  return !s->have && (s->fault == SG_SVIEW_REFUSED || s->fault == SG_SVIEW_UPDATE_NEEDED);
+}
+
 void sg_status_init(sg_status *s, int confirmed) {
   memset(s, 0, sizeof *s);
   s->confirmed = confirmed ? 1 : 0;
@@ -42,11 +57,7 @@ void sg_status_confirm(sg_status *s) {
 }
 
 sg_status_action sg_status_next(sg_status *s, uint64_t now_s, int clock_known) {
-  /* Unsigned on purpose: a clock that went backwards makes the difference huge, and the data stale. */
-  if (s->have && now_s - s->last_ok_at >= SG_STATUS_STALE_S) {
-    drop_data(s);
-    if (s->fault == SG_SVIEW_CONNECTING) s->fault = SG_SVIEW_UNREACHABLE;
-  }
+  age(s, now_s);
   /* No wait is longer than the longest one this file plans; one that is was planned on a clock that has since
    * run backwards, and is dropped. */
   if (s->next_at > now_s + SG_STATUS_BACKOFF_MAX_S + SG_STATUS_BACKOFF_MAX_S / 4u) s->next_at = now_s;
@@ -64,6 +75,11 @@ static void wait_for(sg_status *s, uint64_t now_s, uint32_t step, uint32_t jitte
 }
 
 static void back_off(sg_status *s, uint64_t now_s, uint32_t jitter, sg_status_view fault) {
+  if (held(s)) {
+    /* The screen and the slow pace stay: a busy hub or a lost connection says nothing new about this device. */
+    wait_for(s, now_s, SG_STATUS_REFUSED_POLL_S, jitter);
+    return;
+  }
   uint32_t step = s->backoff_s ? s->backoff_s * 2u : SG_STATUS_BACKOFF_MIN_S;
   if (step > SG_STATUS_BACKOFF_MAX_S) step = SG_STATUS_BACKOFF_MAX_S;
   s->backoff_s = step;
@@ -114,6 +130,7 @@ static unsigned accept(sg_status *s, const sg_status_body *parsed, uint64_t now_
 unsigned sg_status_on_reply(sg_status *s, const sg_status_reply *reply, uint64_t now_s, uint32_t jitter) {
   unsigned events = 0;
 
+  age(s, now_s);
   if (reply->transport != SG_TRANSPORT_OK) {
     back_off(s, now_s, jitter,
              reply->transport == SG_TRANSPORT_NETWORK ? SG_SVIEW_UNREACHABLE
@@ -149,7 +166,7 @@ unsigned sg_status_on_reply(sg_status *s, const sg_status_reply *reply, uint64_t
       back_off(s, now_s, jitter, SG_SVIEW_UNEXPECTED);
     }
     sg_wipe(&parsed, sizeof parsed);
-  } else if (reply->http_status == 429 && reply->retry_after_s > 0) {
+  } else if (reply->http_status == 429 && reply->retry_after_s > 0 && !held(s)) {
     uint32_t step = reply->retry_after_s > SG_STATUS_BACKOFF_MAX_S ? SG_STATUS_BACKOFF_MAX_S : reply->retry_after_s;
     if (step < SG_STATUS_POLL_MIN_S) step = SG_STATUS_POLL_MIN_S;
     s->fault = SG_SVIEW_BUSY;
@@ -165,7 +182,10 @@ unsigned sg_status_on_reply(sg_status *s, const sg_status_reply *reply, uint64_t
   return events;
 }
 
+uint64_t sg_status_shown_until(const sg_status *s) { return s->have ? s->last_ok_at + SG_STATUS_STALE_S : 0; }
+
 int sg_status_reminder_due(sg_status *s, uint64_t now_s) {
+  age(s, now_s);
   if (!s->confirmed || !s->have || !s->alert_critical || s->muted || now_s < s->reminder_at) return 0;
   s->reminder_at = now_s + SG_STATUS_REMINDER_S;
   return 1;

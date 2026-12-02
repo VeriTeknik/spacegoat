@@ -116,10 +116,12 @@ The device does not follow a redirect and does not relax certificate verificatio
 | `200` and anything else | Not a status | As for 503; nothing of the body is used |
 | `401 {"error":"unauthorized"}` | Refused; the service does not say why | Sets its clock again and asks once more. A second 401 with no answer read in between (a 503 or a lost connection in between does not count as one): it erases what it knew of the company, shows "refused" and asks again every 5 minutes |
 | `429` | Too many requests | Waits for `Retry-After` when it is a number of seconds (at least 5, at most 300), otherwise as for 503 |
-| `503`, `404`, anything else | Not now | Backs off: 10 seconds, doubling to 5 minutes, plus up to a quarter at random |
+| `503`, `404`, anything else | Not now | Backs off: 10 seconds, doubling to 5 minutes |
 | no answer, or a certificate that does not verify | | Backs off the same way and says which of the two it was |
 
+Every wait above is lengthened by up to a quarter, at random.
 An answer that was read (a `200` with a body of a known shape or a known-to-be-newer version) forgives the back-off and the 401 count.
+A refused device, and one that met a newer version, keeps its screen and its 5-minute pace through answers that say nothing new (a 503, a 429, a lost connection); only an answer that is read changes it.
 A 401 is the same for a revoked device, a wrong clock and a malformed request; the device does not guess.
 Pairing again never starts by itself: on the "refused" screen a person asks for it, the device keeps its key, forgets its device id and asks to be paired under a new code (section 3).
 
@@ -157,10 +159,11 @@ At most 2048 bytes, UTF-8, sent without white space:
 How a device reads it:
 
 - Every field above must be present once and of its type; a level, a label or a pair outside the table, or a calm headline over data that is not fresh, makes the body not a status.
-- A field it does not know is skipped, to any depth up to 8. The fields, levels and labels of a version change only with a new `v`.
+- A field it does not know is skipped, whatever it holds, as long as it is well-formed JSON nested at most 7 levels deep; the rules for names and numbers below are for the fields of this table. The fields, levels and labels of a version change only with a new `v`.
 - An item `kind` it does not know is drawn as a service: that list may grow within a version. The kinds of this version are `vps`, `server`, `domain` and `contract_item`.
+- A critical headline has a `count` of at least 1 and at least the number of items listed.
 - A critical headline with no items, and names that are all `null` although `showNames` is `true`, are valid: the service shortens a body that would not fit.
-- In names only the escapes `\"` and `\\` occur. Any other escape, a control character or a byte sequence that is not UTF-8 makes the body not a status.
+- In names only the escapes `\"` and `\\` occur. Any other escape in a name, a byte below 0x20 anywhere in a string, or a body that is not UTF-8 makes the body not a status. Other characters that draw nothing or move the line (DEL, U+0085, U+2028, direction marks) are the service's to strip; a device has no glyph for them and shows `?`.
 - Numbers are plain decimal integers that fit in 32 bits.
 
 ### 7.4 Confirming the company
@@ -181,7 +184,8 @@ A service cannot enforce this step; it is a duty of the device software, and the
 - The status is kept in memory only. After a restart the device shows nothing of the company until it has read a status again.
 - A refused device (two 401s) and a device that met a newer version keep nothing of the company in memory.
 - When the level is critical the items are shown in turn, each with its kind, its name if it has one, and for how long (from `since` to the device's clock). When `count` is larger than the items listed, the device says how many more there are.
-- A name is shown as sent. A character the device has no glyph for is shown as `?`; the name is not dropped.
+- A name is shown as sent. A character the device has no glyph for is shown as `?`; the name is not dropped. On the confirmation screen the company's name is whole; on the status screen a name too long for its line is cut and ends in `...`.
+- A device whose loop can be held up by a slow request still takes the status off its screen when the 60 seconds are over.
 
 ### 7.6 Sounds
 

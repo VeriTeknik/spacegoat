@@ -290,6 +290,9 @@ unsigned sg_status_on_reply(sg_status *s, const sg_status_reply *reply, uint64_t
 /* The person confirmed the company on the device (store that first). Nothing is shown from the answers read
  * before: the status is asked for again at once. */
 void sg_status_confirm(sg_status *s);
+/* Until when, on the monotonic clock, what is held may stand on a screen; 0 when nothing is held. For a board
+ * whose loop can be held up by a slow request: it takes the status off the screen at that moment by other means. */
+uint64_t sg_status_shown_until(const sg_status *s);
 /* 1 when a reminder sound is due; asking counts as making it. */
 int sg_status_reminder_due(sg_status *s, uint64_t now_s);
 /* A touch: no more reminders until the headline stops being critical. */

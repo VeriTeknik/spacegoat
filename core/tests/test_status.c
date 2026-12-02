@@ -216,6 +216,7 @@ static void test_stale(void) {
   sg_status_reply r = failed(SG_TRANSPORT_NETWORK);
   sg_status_init(&s, 1);
   reply(&s, 200, crit(1), 1000);
+  CHECK_INT(sg_status_shown_until(&s), 1000 + SG_STATUS_STALE_S);
   /* One missed request changes nothing on the screen. */
   sg_status_on_reply(&s, &r, 1015, 0);
   CHECK_INT(s.view, SG_SVIEW_STATUS);
@@ -228,6 +229,7 @@ static void test_stale(void) {
   CHECK_INT(s.have, 0);
   CHECK_INT(s.view, SG_SVIEW_UNREACHABLE);
   CHECK(body_is_empty(&s));
+  CHECK_INT(sg_status_shown_until(&s), 0);
   /* It says why when it knows. */
   sg_status_init(&s, 1);
   reply(&s, 200, CALM, 0);
@@ -278,14 +280,47 @@ static void test_refused(void) {
   reply(&s, 401, "", 500);
   CHECK_INT(sg_status_next(&s, 500, 1), SG_STATUS_WAIT);
   CHECK_INT(s.view, SG_SVIEW_REFUSED);
-  /* A busy hub in between is shown as busy; the next refusal is a refusal at once, without another clock round. */
+  /* A refused device stays refused, on its screen and in its pace, through answers that say nothing new: only
+   * an answer that is read lifts it. The person keeps the "pair again" button meanwhile. */
   reply(&s, 503, "", 900);
-  CHECK_INT(s.view, SG_SVIEW_BUSY);
-  reply(&s, 401, "", 1300);
   CHECK_INT(s.view, SG_SVIEW_REFUSED);
+  CHECK_INT(sg_status_next(&s, 900 + SG_STATUS_REFUSED_POLL_S - 1, 1), SG_STATUS_WAIT);
+  {
+    sg_status_reply lost = failed(SG_TRANSPORT_NETWORK);
+    sg_status_on_reply(&s, &lost, 1250, 0);
+    CHECK_INT(s.view, SG_SVIEW_REFUSED);
+  }
+  reply(&s, 401, "", 1600);
+  CHECK_INT(s.view, SG_SVIEW_REFUSED);
+  CHECK_INT(sg_status_next(&s, 1600, 1), SG_STATUS_WAIT); /* and no new clock round */
   /* It was the clock after all: an answer is an answer. */
   reply(&s, 200, CALM, 2000);
   CHECK_INT(s.view, SG_SVIEW_STATUS);
+
+  /* What sounded before a refusal is forgotten with the data: a critical headline after it is news again. */
+  sg_status_init(&s, 1);
+  CHECK_INT(reply(&s, 200, crit(1), 0), SG_EV_ALERT_CRITICAL);
+  reply(&s, 401, "", 15);
+  sg_status_clock_synced(&s);
+  reply(&s, 401, "", 16);
+  CHECK_INT(reply(&s, 200, crit(1), 400), SG_EV_ALERT_CRITICAL);
+
+  /* An answer that comes late does not put back on the screen what was already too old before it came. */
+  sg_status_init(&s, 1);
+  reply(&s, 200, CALM, 0);
+  reply(&s, 503, "", 70);
+  CHECK_INT(s.have, 0);
+  CHECK_INT(s.view, SG_SVIEW_BUSY);
+  sg_status_init(&s, 1);
+  reply(&s, 200, crit(1), 0);
+  CHECK_INT(sg_status_reminder_due(&s, 5 * SG_STATUS_REMINDER_S), 0); /* nor is a sound made for it */
+  CHECK_INT(s.have, 0);
+  /* A clock that will not be set is said, once there is nothing else to show. */
+  sg_status_init(&s, 1);
+  reply(&s, 200, CALM, 0);
+  reply(&s, 401, "", 15);
+  sg_status_next(&s, 80, 1);
+  CHECK_INT(s.view, SG_SVIEW_NO_CLOCK);
 
   /* An accepted request in between forgives the first 401. */
   sg_status_init(&s, 1);
@@ -309,6 +344,19 @@ static void test_version(void) {
   CHECK_INT(sg_status_next(&s, 15 + SG_STATUS_REFUSED_POLL_S - 1, 1), SG_STATUS_WAIT);
   CHECK_INT(sg_status_next(&s, 15 + SG_STATUS_REFUSED_POLL_S, 1), SG_STATUS_POLL);
   CHECK_INT(s.view, SG_SVIEW_UPDATE_NEEDED);
+  reply(&s, 503, "", 400);
+  CHECK_INT(s.view, SG_SVIEW_UPDATE_NEEDED);
+  CHECK_INT(sg_status_next(&s, 400 + SG_STATUS_REFUSED_POLL_S - 1, 1), SG_STATUS_WAIT);
+  /* It is an answer all the same: it forgives a 401 and a back-off, and what sounded before is forgotten. */
+  sg_status_init(&s, 1);
+  CHECK_INT(reply(&s, 200, crit(1), 0), SG_EV_ALERT_CRITICAL);
+  reply(&s, 401, "", 15);
+  sg_status_clock_synced(&s);
+  reply(&s, 200, "{\"v\":2}", 16);
+  reply(&s, 401, "", 400);
+  CHECK_INT(s.view, SG_SVIEW_UPDATE_NEEDED); /* a first 401 again, not a refusal */
+  sg_status_clock_synced(&s);
+  CHECK_INT(reply(&s, 200, crit(1), 401), SG_EV_ALERT_CRITICAL);
 }
 
 static void test_alerts(void) {
@@ -343,26 +391,33 @@ static void test_alerts(void) {
   CHECK_INT(reply(&s, 200, CALM, 500), SG_EV_ALERT_RECOVERED);
 }
 
+/* The hub keeps answering "critical, one service" every 15 seconds, up to and including `to`. */
+static void critical_until(sg_status *s, uint64_t from, uint64_t to) {
+  uint64_t t;
+  for (t = from + 15; t <= to; t += 15) CHECK_INT(reply(s, 200, crit(1), t), 0);
+}
+
 static void test_reminders(void) {
   sg_status s;
   sg_status_init(&s, 1);
   reply(&s, 200, CALM, 0);
   CHECK_INT(sg_status_reminder_due(&s, 5000), 0);
   reply(&s, 200, crit(1), 1000);
+  critical_until(&s, 1000, 1000 + SG_STATUS_REMINDER_S - 15);
   CHECK_INT(sg_status_reminder_due(&s, 1000 + SG_STATUS_REMINDER_S - 1), 0);
-  reply(&s, 200, crit(1), 1000 + SG_STATUS_REMINDER_S);
+  critical_until(&s, 1000 + SG_STATUS_REMINDER_S - 15, 1000 + SG_STATUS_REMINDER_S);
   CHECK_INT(sg_status_reminder_due(&s, 1000 + SG_STATUS_REMINDER_S), 1);
   CHECK_INT(sg_status_reminder_due(&s, 1000 + SG_STATUS_REMINDER_S), 0); /* once per interval */
-  reply(&s, 200, crit(1), 1000 + 2 * SG_STATUS_REMINDER_S);
+  critical_until(&s, 1000 + SG_STATUS_REMINDER_S, 1000 + 2 * SG_STATUS_REMINDER_S);
   CHECK_INT(sg_status_reminder_due(&s, 1000 + 2 * SG_STATUS_REMINDER_S), 1);
   /* A touch silences reminders until this outage ends. */
   sg_status_mute(&s);
-  reply(&s, 200, crit(1), 1000 + 3 * SG_STATUS_REMINDER_S);
+  critical_until(&s, 1000 + 2 * SG_STATUS_REMINDER_S, 1000 + 3 * SG_STATUS_REMINDER_S);
   CHECK_INT(sg_status_reminder_due(&s, 1000 + 3 * SG_STATUS_REMINDER_S), 0);
   /* The next outage is a new one. */
   reply(&s, 200, CALM, 4000);
   reply(&s, 200, crit(1), 4015);
-  reply(&s, 200, crit(1), 4015 + SG_STATUS_REMINDER_S);
+  critical_until(&s, 4015, 4015 + SG_STATUS_REMINDER_S);
   CHECK_INT(sg_status_reminder_due(&s, 4015 + SG_STATUS_REMINDER_S), 1);
   /* No reminder for data that is no longer shown. */
   sg_status_next(&s, 4015 + SG_STATUS_REMINDER_S + SG_STATUS_STALE_S, 1);
@@ -374,14 +429,14 @@ static void test_reminders(void) {
   CHECK_INT(s.have, 0);
   CHECK_INT(reply(&s, 200, crit(1), 5000), 0);
   CHECK_INT(sg_status_reminder_due(&s, 5000), 0);
-  reply(&s, 200, crit(1), 5000 + SG_STATUS_REMINDER_S);
+  critical_until(&s, 5000, 5000 + SG_STATUS_REMINDER_S);
   CHECK_INT(sg_status_reminder_due(&s, 5000 + SG_STATUS_REMINDER_S), 1);
   /* A touch while nothing is wrong silences nothing later. */
   sg_status_init(&s, 1);
   reply(&s, 200, CALM, 0);
   sg_status_mute(&s);
   reply(&s, 200, crit(1), 15);
-  reply(&s, 200, crit(1), 15 + SG_STATUS_REMINDER_S);
+  critical_until(&s, 15, 15 + SG_STATUS_REMINDER_S);
   CHECK_INT(sg_status_reminder_due(&s, 15 + SG_STATUS_REMINDER_S), 1);
 }
 

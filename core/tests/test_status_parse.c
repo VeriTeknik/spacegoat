@@ -123,6 +123,8 @@ static void test_shape(void) {
   /* ... but not without end: nesting deeper than the parser follows is refused. */
   CHECK_INT(parse("{" V1 ",\"later\":[[[[[[[[[1]]]]]]]]]," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
   CHECK_INT(parse("{" V1 ",\"later\":[[[[[[[1]]]]]]]," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_OK);
+  CHECK_INT(parse("{" V1 ",\"later\":[[[[[[[[1]]]]]]]]," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
+  CHECK_INT(parse("{" V1 ",\"later\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":1}}}}}}}," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_OK);
 
   /* A known field twice is not a body to choose from. */
   CHECK_INT(parse("{" V1 "," CO "," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
@@ -220,6 +222,12 @@ static void test_items(void) {
   CHECK_INT(parse(item("\"kind\":\"vps\",\"name\":null,\"since\":\"2026-12-01T09:12:00.000Z\"")), SG_PARSE_OK);
   CHECK_STR(out.items[0].name, "");
   CHECK_INT(parse(item("\"kind\":\"vps\",\"name\":\"\",\"since\":\"2026-12-01T09:12:00.000Z\"")), SG_PARSE_MALFORMED);
+
+  /* A count smaller than the items listed is a headline that contradicts itself. */
+  CHECK_INT(parse(headline("critical", "unreachable", "0", ITEM)), SG_PARSE_MALFORMED);
+  CHECK_INT(parse(headline("critical", "unreachable", "1", ITEM "," ITEM)), SG_PARSE_MALFORMED);
+  CHECK_INT(parse(headline("critical", "unreachable", "2", ITEM "," ITEM)), SG_PARSE_OK);
+  CHECK_INT(parse(headline("critical", "unreachable", "0", "")), SG_PARSE_MALFORMED);
 
   /* "Show service names" off: no name is kept, whatever the body carries. */
   CHECK_INT(parse("{" V1 "," CO "," CRIT "," MON "," FRESH ",\"showNames\":false," GEN "," POLL "}"), SG_PARSE_OK);

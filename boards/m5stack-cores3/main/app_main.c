@@ -13,6 +13,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "hub_client.h"
 #include "net.h"
@@ -29,6 +30,34 @@ static const char *TAG = "sg";
 #define ITEM_TURN_MS 4000
 #define FLASH_S 10u
 #define FLASH_HALF_MS 400
+
+/*
+ * A request to the hub, or a clock sync, can hold the loop for longer than a status may stand on the screen. The
+ * loop owns the screen except while it waits in one of those; a small task takes the screen then, and only to take
+ * a status off it once it is too old.
+ */
+static SemaphoreHandle_t screen_lock;
+static volatile int64_t screen_until_us; /* when what is on the screen is too old to stand; 0: nothing that ages */
+static volatile bool screen_blanked;
+
+static void screen_guard(void *arg) {
+  (void)arg;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(250));
+    if (screen_until_us && esp_timer_get_time() >= screen_until_us && xSemaphoreTake(screen_lock, 0) == pdTRUE) {
+      if (screen_until_us && esp_timer_get_time() >= screen_until_us) {
+        sg_ui_offline(SG_T_UNREACHABLE);
+        screen_until_us = 0;
+        screen_blanked = true;
+      }
+      xSemaphoreGive(screen_lock);
+    }
+  }
+}
+
+/* Around a call that may wait on the network. */
+static void screen_release(void) { xSemaphoreGive(screen_lock); }
+static void screen_take(void) { xSemaphoreTake(screen_lock, portMAX_DELAY); }
 
 static uint8_t random_byte(void *ctx) {
   uint8_t b;
@@ -54,7 +83,8 @@ static void load_identity(sg_identity *id) {
     uint8_t check[33];
     /* A new key is a new device: what belonged to an earlier pairing goes first, so that a power cut between the
      * steps cannot leave an old device id beside a new key. */
-    if (sg_store_erase(SG_KEY_DEVICE_ID) != ESP_OK || sg_store_erase(SG_KEY_CODE) != ESP_OK) halt(SG_T_STORAGE_FAULT);
+    if (sg_store_erase(SG_KEY_CONFIRMED) != ESP_OK || sg_store_erase(SG_KEY_DEVICE_ID) != ESP_OK ||
+        sg_store_erase(SG_KEY_CODE) != ESP_OK) halt(SG_T_STORAGE_FAULT);
     esp_fill_random(seed, 32);
     if (sg_store_set(SG_KEY_SEED, seed, 32) != ESP_OK || sg_store_get(SG_KEY_SEED, check, sizeof check) != 32 ||
         memcmp(seed, check, 32) != 0) {
@@ -255,6 +285,10 @@ void app_main(void) {
   if (!storage_ok) halt(SG_T_STORAGE_FAULT);
   sg_ui_message(SG_T_STARTING, SG_T_COUNT);
 
+  screen_lock = xSemaphoreCreateMutex();
+  if (!screen_lock || xSemaphoreTake(screen_lock, portMAX_DELAY) != pdTRUE ||
+      xTaskCreate(screen_guard, "sg_screen", 6144, NULL, 5, NULL) != pdPASS) halt(SG_T_RADIO_FAULT);
+
   if (sg_net_init() != ESP_OK) halt(SG_T_RADIO_FAULT);
   load_identity(&id);
   sg_fingerprint(id.public_key, fingerprint);
@@ -312,10 +346,17 @@ void app_main(void) {
         status_shown = -1;
         asking_reset = false;
       }
+      /* What is on the screen ages even while the loop waits below. */
+      screen_until_us = (status_shown == SG_SVIEW_STATUS || status_shown == SG_SVIEW_CONFIRM) && !asking_reset
+                            ? (int64_t)sg_status_shown_until(&status) * 1000000 : 0;
       switch (sg_status_next(&status, now, sg_net_clock_known())) {
         case SG_STATUS_NEED_CLOCK:
           if (now >= clock_retry_at) {
-            if (sg_net_sync_clock(15000)) {
+            bool synced;
+            screen_release();
+            synced = sg_net_sync_clock(15000);
+            screen_take();
+            if (synced) {
               sg_status_clock_synced(&status);
               clock_backoff_s = 0;
             } else {
@@ -327,7 +368,9 @@ void app_main(void) {
         case SG_STATUS_POLL: {
           sg_status_reply reply;
           unsigned events;
+          screen_release();
           sg_hub_status(&id, enroll.device_id, &reply, status_buf);
+          screen_take();
           events = sg_status_on_reply(&status, &reply, sg_uptime_s(), esp_random());
           sg_wipe(status_buf, sizeof status_buf);
           if (events & SG_EV_ALERT_CRITICAL) {
@@ -341,6 +384,13 @@ void app_main(void) {
           break;
       }
       if (sg_status_reminder_due(&status, sg_uptime_s())) sg_ui_tone(SG_TONE_REMINDER);
+      if (screen_blanked) {
+        /* The guard took an old status off the screen while the loop waited: draw whatever is true now. */
+        screen_blanked = false;
+        status_shown = -1;
+      }
+      /* The name asked about is kept only while it is asked about. */
+      if (status.view != SG_SVIEW_CONFIRM) sg_wipe(shown_company, sizeof shown_company);
 
       if (asking_reset) {
         /* "Not my company" led here. "Erase" is the secondary button, "cancel" the primary. */
@@ -353,12 +403,13 @@ void app_main(void) {
               sg_ui_company_confirm(status.body.company, fingerprint);
               memcpy(shown_company, status.body.company, sizeof shown_company);
               status_shown = SG_SVIEW_CONFIRM;
-            } else if (touch == SG_TOUCH_PRIMARY) {
-              /* Stored first: a confirmation that could not be kept is not acted on. */
+            } else if (touch == SG_TOUCH_SECONDARY) {
+              /* "Correct". Stored first: a confirmation that could not be kept is not acted on. */
               if (sg_store_set(SG_KEY_CONFIRMED, enroll.device_id, 36) != ESP_OK) halt(SG_T_STORAGE_FAULT);
               sg_status_confirm(&status);
               sg_wipe(shown_company, sizeof shown_company);
-            } else if (touch == SG_TOUCH_SECONDARY) {
+            } else if (touch == SG_TOUCH_PRIMARY) {
+              /* "Not my company": the reset confirmation, whose cancel is under the same finger. */
               asking_reset = true;
               sg_ui_confirm_reset();
             }
