@@ -1,8 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"/Users/cem/spacegoat/boards/linux/build-sdl/cmake_install.cmake",
-		"/Users/cem/spacegoat/boards/linux/build-sdl/lvgl/cmake_install.cmake"
-	],
-	"Parallel" : false
-}

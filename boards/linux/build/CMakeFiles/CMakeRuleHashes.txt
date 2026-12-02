@@ -1,2 +1,0 @@
-# Hashes of file build rules.
-f9412df4135d85c5014ae23f5a574973 sg_font_ttf.c
