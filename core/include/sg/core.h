@@ -222,6 +222,78 @@ typedef enum {
  */
 sg_parse_result sg_status_parse(const char *body, size_t len, sg_status_body *out);
 
+#define SG_STATUS_POLL_MIN_S 5u
+#define SG_STATUS_POLL_MAX_S 300u
+#define SG_STATUS_BACKOFF_MIN_S 10u
+#define SG_STATUS_BACKOFF_MAX_S 300u
+/* Without an answer for this long, what the device knew is no longer shown. */
+#define SG_STATUS_STALE_S 60u
+/* How often a refused device, or one that needs newer software, asks again. */
+#define SG_STATUS_REFUSED_POLL_S 300u
+/* How often a critical headline that goes on is recalled by a sound. */
+#define SG_STATUS_REMINDER_S 600u
+
+typedef enum {
+  SG_STATUS_NEED_CLOCK, /* (re)synchronise the clock, then call sg_status_clock_synced */
+  SG_STATUS_WAIT,
+  SG_STATUS_POLL        /* send the request, then call sg_status_on_reply */
+} sg_status_action;
+
+/* What the screen says. Only SG_SVIEW_CONFIRM and SG_SVIEW_STATUS show anything of the company. */
+typedef enum {
+  SG_SVIEW_CONNECTING,
+  SG_SVIEW_CONFIRM,      /* body.company only: the person has not confirmed the company on the device yet */
+  SG_SVIEW_STATUS,       /* body */
+  SG_SVIEW_NO_CLOCK,
+  SG_SVIEW_NOT_OPEN,     /* 404 */
+  SG_SVIEW_BUSY,         /* 429, 503 */
+  SG_SVIEW_UNREACHABLE,
+  SG_SVIEW_TLS,
+  SG_SVIEW_REFUSED,      /* 401 twice: revoked, or a clock that cannot be set right. The hub does not say */
+  SG_SVIEW_UNEXPECTED,
+  SG_SVIEW_UPDATE_NEEDED /* the hub answers in a version this software does not know */
+} sg_status_view;
+
+/* What sg_status_on_reply returns: sounds to make, each at most once per change. */
+#define SG_EV_ALERT_CRITICAL 1u  /* became critical, or more services are down than before */
+#define SG_EV_ALERT_RECOVERED 2u /* was critical; the hub now says calm or decision pending */
+
+typedef struct {
+  sg_transport transport;
+  int http_status;
+  const char *body;       /* may be NULL when body_len is 0; need not be NUL-terminated */
+  size_t body_len;        /* the length received; more than SG_STATUS_BODY_MAX is never parsed */
+  uint32_t retry_after_s; /* the Retry-After header in seconds; 0: none */
+} sg_status_reply;
+
+typedef struct {
+  sg_status_body body; /* all zero unless `have`; before confirmation only `company` is ever set */
+  uint8_t have;
+  uint8_t confirmed;
+  sg_status_view view;
+  /* internal */
+  uint64_t next_at, last_ok_at, reminder_at;
+  uint32_t backoff_s, alert_count;
+  sg_status_view fault; /* what the last failure looked like; SG_SVIEW_CONNECTING: none */
+  uint8_t unauthorized, resync, alert_critical, muted;
+} sg_status;
+
+/* `confirmed`: storage says the person confirmed the company for the stored device id. */
+void sg_status_init(sg_status *s, int confirmed);
+/* `now_s` is a monotonic clock in seconds, not the wall clock. Also ages the data: call it at least once a second
+ * and draw `view` after it. */
+sg_status_action sg_status_next(sg_status *s, uint64_t now_s, int clock_known);
+void sg_status_clock_synced(sg_status *s);
+/* Returns SG_EV_* bits. `jitter` is a random number; it only ever lengthens a wait, by at most a quarter. */
+unsigned sg_status_on_reply(sg_status *s, const sg_status_reply *reply, uint64_t now_s, uint32_t jitter);
+/* The person confirmed the company on the device (store that first). Nothing is shown from the answers read
+ * before: the status is asked for again at once. */
+void sg_status_confirm(sg_status *s);
+/* 1 when a reminder sound is due; asking counts as making it. */
+int sg_status_reminder_due(sg_status *s, uint64_t now_s);
+/* A touch: no more reminders until the headline stops being critical. */
+void sg_status_mute(sg_status *s);
+
 #ifdef __cplusplus
 }
 #endif
