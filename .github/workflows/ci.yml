@@ -129,13 +129,16 @@ jobs:
         working-directory: boards/linux/third_party/fonts
         run: sha256sum -c SHA256SUMS
       # LVGL is fetched at the commit pinned in CMakeLists.txt; a git commit id is its own digest.
-      - name: Every screen fits at every size and in every language
+      - name: Every screen fits at every size and in every language; the file store keeps its promises
+        # libcurl's headers are needed to build the board's loop.
         working-directory: boards/linux
         run: |
           set -eu
+          sudo apt-get update -qq && sudo apt-get install -y -qq libcurl4-openssl-dev
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j"$(nproc)"
           ./build/shots
+          ./build/store_test
 
   hub:
     name: Hub agent

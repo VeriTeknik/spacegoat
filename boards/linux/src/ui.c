@@ -392,6 +392,7 @@ static void build(const model *m, int density) {
   ui.primary = ui.secondary = NULL;
   ui.cut = 0;
   plain(root);
+  lv_obj_set_clickable(root, true); /* a pointer device reports where the screen was touched */
   lv_obj_set_style_bg_color(root, lv_color_hex(COLOR_BG), 0);
   lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
   /* The frame of a fresh alert takes its room whether it is lit or not: lighting it moves nothing. */

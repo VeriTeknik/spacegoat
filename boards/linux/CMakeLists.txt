@@ -38,3 +38,31 @@ target_compile_definitions(sg_ui PUBLIC SG_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR
 add_executable(shots tools/shots.c)
 target_link_libraries(shots sg_ui)
 target_compile_options(shots PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+find_package(CURL REQUIRED)
+find_package(Threads REQUIRED)
+add_library(sg_board STATIC src/store.c src/hub.c src/app.c)
+target_include_directories(sg_board PUBLIC src)
+target_compile_options(sg_board PRIVATE -Wall -Wextra -Werror -Wshadow)
+target_link_libraries(sg_board PUBLIC sg_core sg_ui CURL::libcurl Threads::Threads)
+
+add_executable(store_test tests/store_test.c)
+target_link_libraries(store_test sg_board)
+target_compile_options(store_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+add_executable(sg-display-headless src/main_headless.c)
+target_link_libraries(sg-display-headless sg_board)
+target_compile_options(sg-display-headless PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+if(SG_BACKEND STREQUAL "sdl")
+  find_package(SDL2 REQUIRED)
+  # LVGL's SDL driver includes <SDL2/SDL.h>: the directory above SDL's own.
+  get_target_property(SG_SDL_INC SDL2::SDL2 INTERFACE_INCLUDE_DIRECTORIES)
+  foreach(dir ${SG_SDL_INC})
+    target_include_directories(lvgl PUBLIC ${dir} ${dir}/..)
+  endforeach()
+  target_link_libraries(lvgl PUBLIC SDL2::SDL2)
+  add_executable(sg-display-sdl src/main_sdl.c)
+  target_link_libraries(sg-display-sdl sg_board SDL2::SDL2)
+  target_compile_options(sg-display-sdl PRIVATE -Wall -Wextra -Werror -Wshadow)
+endif()

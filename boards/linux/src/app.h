@@ -1,0 +1,41 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * The board's loop, without its display and its input devices: it gives the core's screen flow a clock, random
+ * bytes, storage and the hub, does the one job it is handed, and draws what it is told (spec/device.md, section 8).
+ * It decides nothing about pairing, about when the status is asked for, or about what of it may be shown.
+ */
+#ifndef SG_APP_H
+#define SG_APP_H
+#include <stdint.h>
+
+#include "hub.h"
+#include "sg_strings.h"
+
+/* What an input device saw. The loop turns it into one of the flow's four inputs. */
+typedef enum {
+  SG_RAW_NONE,
+  SG_RAW_FOCUS_NEXT,   /* a keyboard's arrows or Tab */
+  SG_RAW_SELECT,       /* Enter */
+  SG_RAW_TAP,          /* the space bar */
+  SG_RAW_HOLD,         /* five seconds, on any device */
+  SG_RAW_TOUCH,        /* a touch or a click at x, y */
+  SG_RAW_BUTTON_SHORT, /* a single button: move the focus, or a tap where there is nothing to choose */
+  SG_RAW_BUTTON_LONG   /* a single button held for a second: choose */
+} sg_raw_kind;
+typedef struct { sg_raw_kind kind; int32_t x, y; } sg_raw_input;
+
+typedef struct {
+  char state_dir[256];
+  sg_hub_config hub;
+  sg_lang lang;
+  int dev_mode;
+  void (*tone)(unsigned tones); /* SG_FLOW_TONE_* bits; may be NULL */
+} sg_app_config;
+
+/* After the display exists (sg_ui_create). Never fails: what cannot start is said on the screen. */
+void sg_app_start(const sg_app_config *config);
+/* One turn of the loop; call it some thirty times a second. Never waits for the network. */
+void sg_app_turn(const sg_raw_input *input);
+/* 1 after the device was erased: the program ends, and starts again as a new device. */
+int sg_app_finished(void);
+#endif

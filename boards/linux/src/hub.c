@@ -1,0 +1,165 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+#include "hub.h"
+
+#include <ctype.h>
+#include <curl/curl.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+
+#define ENROLL_PATH "/api/ops/devices/enroll"
+
+typedef struct {
+  char *buf;
+  size_t cap, received; /* at most cap + 1 bytes are kept: one more than the core reads, so longer is seen as longer */
+  uint32_t retry_after_s;
+} answer;
+
+int sg_hub_origin_ok(const char *origin) {
+  const char *p = origin;
+  size_t host = 0;
+  if (!origin || strlen(origin) >= SG_HUB_URL_MAX || strncmp(p, "https://", 8) != 0) return -1;
+  for (p += 8; isalnum((unsigned char)*p) || *p == '.' || *p == '-'; p++) host++;
+  if (!host) return -1;
+  if (*p == ':') {
+    size_t digits = 0;
+    for (p++; isdigit((unsigned char)*p); p++) digits++;
+    if (!digits || digits > 5) return -1;
+  }
+  return *p == 0 ? 0 : -1;
+}
+
+int sg_hub_global_init(void) { return curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK ? 0 : -1; }
+
+static size_t on_body(char *data, size_t size, size_t count, void *ctx) {
+  answer *a = ctx;
+  size_t n = size * count, room = a->cap + 1 - a->received, keep = n < room ? n : room;
+  memcpy(a->buf + a->received, data, keep);
+  a->received += keep;
+  /* The rest of a body that is too long is read and dropped: the request still ends as a request. */
+  return n;
+}
+
+/* Retry-After as a number of seconds; a date, or anything else, is no instruction (0). */
+static size_t on_header(char *data, size_t size, size_t count, void *ctx) {
+  answer *a = ctx;
+  size_t n = size * count, i = 12;
+  uint32_t seconds = 0;
+  int digits = 0;
+  if (n < 13 || strncasecmp(data, "Retry-After:", 12) != 0) return n;
+  while (i < n && (data[i] == ' ' || data[i] == '\t')) i++;
+  for (; i < n && data[i] != '\r' && data[i] != '\n'; i++) {
+    if (data[i] < '0' || data[i] > '9' || seconds > 100000u) return n;
+    seconds = seconds * 10u + (uint32_t)(data[i] - '0');
+    digits++;
+  }
+  if (digits) a->retry_after_s = seconds;
+  return n;
+}
+
+/* One signed request. `body` NULL: a request without one, sent without a Content-Length. */
+static sg_transport exchange(const sg_hub_config *cfg, const sg_identity *id, const char *method, const char *path,
+                             const char *principal, const char *body, size_t body_len, answer *a, long *status) {
+  char url[SG_HUB_URL_MAX + 64], timestamp[24], signature[87], header[160];
+  struct curl_slist *headers = NULL;
+  sg_transport result = SG_TRANSPORT_NETWORK;
+  CURL *curl;
+  CURLcode code;
+  a->received = 0;
+  a->retry_after_s = 0;
+  a->buf[0] = 0;
+  *status = 0;
+  if (sg_hub_origin_ok(cfg->origin) != 0) return result;
+  snprintf(timestamp, sizeof timestamp, "%010lld", (long long)time(NULL));
+  if (sg_sign_request(id, principal, method, path, timestamp, (const uint8_t *)(body ? body : ""), body_len, signature) != 0) return result;
+  curl = curl_easy_init();
+  if (!curl) return result;
+  snprintf(url, sizeof url, "%s%s", cfg->origin, path);
+  snprintf(header, sizeof header, "X-VT-Principal: %s", principal);
+  headers = curl_slist_append(headers, header);
+  headers = curl_slist_append(headers, "X-VT-Key-Id: " SG_KEY_ID);
+  snprintf(header, sizeof header, "X-VT-Timestamp: %s", timestamp);
+  headers = curl_slist_append(headers, header);
+  snprintf(header, sizeof header, "X-VT-Signature: %s", signature);
+  headers = curl_slist_append(headers, header);
+  headers = curl_slist_append(headers, "Accept:");
+  headers = curl_slist_append(headers, "Expect:");
+  if (body) headers = curl_slist_append(headers, "Content-Type: application/json");
+  curl_easy_setopt(curl, CURLOPT_URL, url);
+  curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+  curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L); /* the signed headers would go with a redirect */
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 20000L);
+  curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
+  curl_easy_setopt(curl, CURLOPT_USERAGENT, "");
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+  if (cfg->ca_file[0]) curl_easy_setopt(curl, CURLOPT_CAINFO, cfg->ca_file);
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, on_body);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, a);
+  curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, on_header);
+  curl_easy_setopt(curl, CURLOPT_HEADERDATA, a);
+  if (body) {
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)body_len);
+  }
+  code = curl_easy_perform(curl);
+  if (code == CURLE_OK) {
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, status);
+    result = SG_TRANSPORT_OK;
+  } else {
+    /* A certificate that did not verify is told apart from "no route": the screen says which. A reset or a timeout
+     * inside the handshake is the network's doing, and the screen must not accuse a certificate for it. A reply
+     * cut short is not a reply. */
+    result = (code == CURLE_PEER_FAILED_VERIFICATION || code == CURLE_SSL_CACERT_BADFILE || code == CURLE_SSL_ISSUER_ERROR ||
+              code == CURLE_SSL_PINNEDPUBKEYNOTMATCH || code == CURLE_SSL_INVALIDCERTSTATUS)
+                 ? SG_TRANSPORT_TLS : SG_TRANSPORT_NETWORK;
+    sg_wipe(a->buf, a->cap + 2);
+    a->received = 0;
+    a->retry_after_s = 0;
+  }
+  /* The status code only: a body can carry the device id or the company's data, a request the pairing code. */
+  fprintf(stderr, "sg: %s %s: %s %ld\n", method, path, result == SG_TRANSPORT_OK ? "status" : result == SG_TRANSPORT_TLS ? "tls" : "network", *status);
+  curl_slist_free_all(headers);
+  curl_easy_cleanup(curl);
+  sg_wipe(signature, sizeof signature);
+  return result;
+}
+
+void sg_hub_enroll(const sg_hub_config *cfg, const sg_identity *id, const char *code, sg_enroll_reply *reply, char *body_buf) {
+  char public_key[52], body[160];
+  answer a = {body_buf, SG_ENROLL_BODY_MAX, 0, 0};
+  size_t body_len;
+  long status = 0;
+  memset(reply, 0, sizeof *reply);
+  reply->transport = SG_TRANSPORT_NETWORK;
+  body_buf[0] = 0;
+  sg_public_key_string(id, public_key);
+  body_len = sg_enroll_body(public_key, code, body, sizeof body);
+  if (body_len == 0) return;
+  reply->transport = exchange(cfg, id, "POST", ENROLL_PATH, "device-enroll", body, body_len, &a, &status);
+  sg_wipe(body, sizeof body);
+  if (reply->transport != SG_TRANSPORT_OK) return;
+  reply->http_status = (int)status;
+  reply->body = body_buf;
+  reply->body_len = a.received;
+}
+
+void sg_hub_status(const sg_hub_config *cfg, const sg_identity *id, const char *device_id, sg_status_reply *reply, char *body_buf) {
+  char principal[SG_DEVICE_PRINCIPAL_LEN + 1];
+  answer a = {body_buf, SG_STATUS_BODY_MAX, 0, 0};
+  long status = 0;
+  memset(reply, 0, sizeof *reply);
+  reply->transport = SG_TRANSPORT_NETWORK;
+  body_buf[0] = 0;
+  if (sg_device_principal(device_id, principal) != 0) return;
+  reply->transport = exchange(cfg, id, "GET", SG_STATUS_PATH, principal, NULL, 0, &a, &status);
+  if (reply->transport != SG_TRANSPORT_OK) return;
+  reply->http_status = (int)status;
+  reply->body = body_buf;
+  reply->body_len = a.received;
+  reply->retry_after_s = a.retry_after_s;
+}
