@@ -1176,7 +1176,15 @@ static void test_random_campaign(void) {
         if (view(&r).screen != before.screen) violations++;
       }
       if (before.screen == SG_SCREEN_HALT) halts++;
-      rig_init(&r, rnd() % 2u ? "ACDEFGHJ" : NULL, rnd() % 2u ? ID : NULL, rnd() % 3u ? NULL : ID, (int)(rnd() % 2u));
+      {
+        /* One at a time: the order in which a compiler evaluates arguments is its own, and the walk must be the
+         * same walk everywhere. */
+        const char *code = rnd() % 2u ? "ACDEFGHJ" : NULL;
+        const char *device = rnd() % 2u ? ID : NULL;
+        const char *confirmed = rnd() % 3u ? NULL : ID;
+        int hold = (int)(rnd() % 2u);
+        rig_init(&r, code, device, confirmed, hold);
+      }
       r.t.now_s = 1000 + rnd() % 100000u;
       out = SG_JOB_NONE;
       confirmed_once = r.f.confirmed_id[0] != 0 && r.f.enroll.device_id[0] != 0;

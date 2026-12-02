@@ -1,0 +1,2 @@
+/usr/bin/ar qc libsg_board.a CMakeFiles/sg_board.dir/src/store.c.o CMakeFiles/sg_board.dir/src/hub.c.o CMakeFiles/sg_board.dir/src/app.c.o
+/usr/bin/ranlib libsg_board.a
