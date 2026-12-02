@@ -119,7 +119,7 @@ The device does not follow a redirect and does not relax certificate verificatio
 | `503`, `404`, anything else | Not now | Backs off: 10 seconds, doubling to 5 minutes |
 | no answer, or a certificate that does not verify | | Backs off the same way and says which of the two it was |
 
-Every wait above is lengthened by up to a quarter, at random.
+Every back-off and every fixed wait above (5 minutes, `Retry-After`) is lengthened by up to a quarter, at random; the pace of a status that was read is not.
 An answer that was read (a `200` with a body of a known shape or a known-to-be-newer version) forgives the back-off and the 401 count.
 A refused device, and one that met a newer version, keeps its screen and its 5-minute pace through answers that say nothing new (a 503, a 429, a lost connection); only an answer that is read changes it.
 A 401 is the same for a revoked device, a wrong clock and a malformed request; the device does not guess.
@@ -159,7 +159,7 @@ At most 2048 bytes, UTF-8, sent without white space:
 How a device reads it:
 
 - Every field above must be present once and of its type; a level, a label or a pair outside the table, or a calm headline over data that is not fresh, makes the body not a status.
-- A field it does not know is skipped, whatever it holds, as long as it is well-formed JSON nested at most 7 levels deep; the rules for names and numbers below are for the fields of this table. The fields, levels and labels of a version change only with a new `v`.
+- A field it does not know is skipped, whatever it holds, as long as it is well-formed JSON nested at most 7 levels deep, wherever the field sits; the rules for names and numbers below are for the fields of this table. The fields, levels and labels of a version change only with a new `v`.
 - An item `kind` it does not know is drawn as a service: that list may grow within a version. The kinds of this version are `vps`, `server`, `domain` and `contract_item`.
 - A critical headline has a `count` of at least 1 and at least the number of items listed.
 - A critical headline with no items, and names that are all `null` although `showNames` is `true`, are valid: the service shortens a body that would not fit.

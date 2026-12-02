@@ -251,6 +251,16 @@ static void test_stale(void) {
   /* An answer brings it back. */
   reply(&s, 200, CALM, 4001);
   CHECK_INT(s.view, SG_SVIEW_STATUS);
+  /* The longest wait the device plans itself (five minutes and a quarter) is not mistaken for one. */
+  sg_status_init(&s, 1);
+  {
+    sg_status_reply busy = http(503, "");
+    int i;
+    for (i = 0; i < 8; i++) sg_status_on_reply(&s, &busy, 0, 74);
+  }
+  CHECK_INT(sg_status_next(&s, 0, 1), SG_STATUS_WAIT);
+  CHECK_INT(sg_status_next(&s, 373, 1), SG_STATUS_WAIT);
+  CHECK_INT(sg_status_next(&s, 374, 1), SG_STATUS_POLL);
   /* A wait planned on the clock before it ran backwards does not hold the device for hours. */
   sg_status_init(&s, 1);
   reply(&s, 503, "", 100000);
@@ -293,6 +303,16 @@ static void test_refused(void) {
   reply(&s, 401, "", 1600);
   CHECK_INT(s.view, SG_SVIEW_REFUSED);
   CHECK_INT(sg_status_next(&s, 1600, 1), SG_STATUS_WAIT); /* and no new clock round */
+  {
+    sg_status_reply limited = http(429, "");
+    limited.retry_after_s = 5;
+    sg_status_on_reply(&s, &limited, 1900, 0);
+    CHECK_INT(s.view, SG_SVIEW_REFUSED);
+    CHECK_INT(sg_status_next(&s, 1900 + SG_STATUS_REFUSED_POLL_S - 1, 1), SG_STATUS_WAIT);
+  }
+  /* A refused device does not blame the clock on its screen. */
+  sg_status_next(&s, 1950, 0);
+  CHECK_INT(s.view, SG_SVIEW_REFUSED);
   /* It was the clock after all: an answer is an answer. */
   reply(&s, 200, CALM, 2000);
   CHECK_INT(s.view, SG_SVIEW_STATUS);
@@ -315,6 +335,18 @@ static void test_refused(void) {
   reply(&s, 200, crit(1), 0);
   CHECK_INT(sg_status_reminder_due(&s, 5 * SG_STATUS_REMINDER_S), 0); /* nor is a sound made for it */
   CHECK_INT(s.have, 0);
+  /* Whoever notices that the data is too old, the screen is told in the same breath: a view that says "status"
+   * over data that is gone would be drawn as an empty, calm screen. */
+  sg_status_init(&s, 1);
+  reply(&s, 200, crit(1), 0);
+  sg_status_next(&s, 59, 1);
+  sg_status_reminder_due(&s, 60);
+  CHECK_INT(s.have, 0);
+  CHECK_INT(s.view, SG_SVIEW_UNREACHABLE);
+  sg_status_init(&s, 0);
+  reply(&s, 200, CALM, 0);
+  sg_status_reminder_due(&s, 60);
+  CHECK_INT(s.view, SG_SVIEW_UNREACHABLE);
   /* A clock that will not be set is said, once there is nothing else to show. */
   sg_status_init(&s, 1);
   reply(&s, 200, CALM, 0);

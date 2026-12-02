@@ -126,6 +126,10 @@ static void test_shape(void) {
   CHECK_INT(parse("{" V1 ",\"later\":[[[[[[[[1]]]]]]]]," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
   CHECK_INT(parse("{" V1 ",\"later\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":1}}}}}}}," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_OK);
 
+  /* The same depth is allowed wherever the unknown field sits. */
+  CHECK_INT(parse("{" V1 "," CO ",\"headline\":{\"later\":[[[[[[[1]]]]]]],\"level\":\"calm\",\"label\":\"all_calm\",\"count\":7," REV ",\"items\":[]}," MON "," TAIL "}"), SG_PARSE_OK);
+  CHECK_INT(parse("{" V1 "," CO ",\"headline\":{\"later\":[[[[[[[[1]]]]]]]],\"level\":\"calm\",\"label\":\"all_calm\",\"count\":7," REV ",\"items\":[]}," MON "," TAIL "}"), SG_PARSE_MALFORMED);
+
   /* A known field twice is not a body to choose from. */
   CHECK_INT(parse("{" V1 "," CO "," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
   CHECK_INT(parse("{" V1 "," CO "," CALM "," MON "," TAIL "," FRESH "}"), SG_PARSE_MALFORMED);

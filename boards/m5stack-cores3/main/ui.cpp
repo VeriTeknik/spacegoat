@@ -154,14 +154,15 @@ void fit(char *text, int width) {
 
 /* A name in full, over as many lines as it takes: breaks at spaces, and inside a word that is wider than the
  * line. Returns the y after the last line. */
-int name_block(const char *text, int x, int y, int width, const lgfx::IFont *font, uint16_t color, int max_lines) {
+/* With `draw` false nothing is drawn. `*whole` says whether all of the text fits in `max_lines`. */
+int name_block(const char *text, int x, int y, int width, const lgfx::IFont *font, uint16_t color, int max_lines,
+               int line_h, bool draw, bool *whole) {
   char line[200];
   size_t len = 0;
   const unsigned char *p = (const unsigned char *)text;
   int lines = 0;
   M5.Display.setFont(font);
   M5.Display.setTextColor(color, TFT_BLACK);
-  const int line_h = M5.Display.fontHeight() + 4;
   while (*p && lines < max_lines) {
     unsigned cp = 0;
     int used = decode(p, &cp);
@@ -176,7 +177,7 @@ int name_block(const char *text, int x, int y, int width, const lgfx::IFont *fon
       else p -= (len - cut);
       line[cut] = 0;
       while (cut > 0 && line[cut - 1] == ' ') line[--cut] = 0;
-      M5.Display.drawString(line, x, y);
+      if (draw) M5.Display.drawString(line, x, y);
       y += line_h;
       lines++;
       len = 0;
@@ -188,9 +189,11 @@ int name_block(const char *text, int x, int y, int width, const lgfx::IFont *fon
   }
   if (len && lines < max_lines) {
     line[len] = 0;
-    M5.Display.drawString(line, x, y);
+    if (draw) M5.Display.drawString(line, x, y);
     y += line_h;
+    len = 0;
   }
+  *whole = *p == 0 && len == 0;
   return y;
 }
 
@@ -405,8 +408,9 @@ extern "C" void sg_ui_confirm_reset(void) {
   paragraph(sg_text_of(lang, SG_T_RESET_BODY), 10, top() + 44, W - 20, text_font(), 0xC618);
   /* "Cancel" sits where the button that led here was, and "erase" on the other side: a second tap on the same
    * spot cancels. Taps are also ignored for a moment, so a bounce is not a confirmation. */
-  button(primary, 10, H - 44, 140, 36, sg_text_of(lang, SG_T_RESET_NO), 0x4208, TFT_WHITE);
-  button(secondary, 170, H - 44, 140, 36, sg_text_of(lang, SG_T_RESET_YES), TFT_RED, TFT_WHITE);
+  /* "Cancel" covers every button that leads here (the widest ends at x 180); "erase" starts clear of them. */
+  button(primary, 10, H - 44, 170, 36, sg_text_of(lang, SG_T_RESET_NO), 0x4208, TFT_WHITE);
+  button(secondary, 190, H - 44, 120, 36, sg_text_of(lang, SG_T_RESET_YES), TFT_RED, TFT_WHITE);
   taps_from_us = esp_timer_get_time() + 700000;
 }
 
@@ -423,13 +427,15 @@ extern "C" void sg_ui_company_confirm(const char *company, const char *fingerpri
   y += 20;
   /* The name whole: this is what the person is asked to confirm. A name too long for three lines of the large
    * font is set in the small one, which holds the longest name the hub sends. */
+  bool whole = false;
   drawable(company, sg_font_helvB18_te, name, sizeof name);
-  M5.Display.setFont(title_font());
-  if (M5.Display.textWidth(name) <= 2 * (W - 20)) {
-    y = name_block(name, 10, y, W - 20, title_font(), TFT_WHITE, 3);
+  name_block(name, 10, y, W - 20, title_font(), TFT_WHITE, 3, 28, false, &whole);
+  if (whole) {
+    name_block(name, 10, y, W - 20, title_font(), TFT_WHITE, 3, 28, true, &whole);
   } else {
+    /* Five lines of the small font hold 64 of its widest letters, and end above the fingerprint. */
     drawable(company, sg_font_helvR10_te, name, sizeof name);
-    y = name_block(name, 10, y, W - 20, text_font(), TFT_WHITE, 5);
+    name_block(name, 10, y, W - 20, text_font(), TFT_WHITE, 5, 17, true, &whole);
   }
   M5.Display.setFont(&fonts::FreeMonoBold9pt7b);
   M5.Display.setTextColor(TFT_CYAN, TFT_BLACK);

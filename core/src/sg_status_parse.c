@@ -9,6 +9,10 @@
 
 /* How deep a value this version does not know may nest before the body is refused. */
 #define SKIP_DEPTH_MAX 8
+/* How deep the fields this version knows sit at most (headline, items, an item). The pass that only looks for the
+ * version skips them too, and gives them that much more room, so that an unknown field is allowed the same depth
+ * wherever it is. */
+#define KNOWN_DEPTH 3
 
 typedef struct { const char *p, *end; } cursor;
 
@@ -225,7 +229,7 @@ static int find_version(const char *body, size_t len, uint32_t *version) {
     if (is_word(key, key_len, "v")) {
       ONCE(1u);
       if (!read_uint(&c, version)) return 0;
-    } else if (!skip_value(&c, 1)) {
+    } else if (!skip_value(&c, 1 - KNOWN_DEPTH)) {
       return 0;
     }
     more = object_next(&c);

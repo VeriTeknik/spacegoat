@@ -31,6 +31,8 @@ static void age(sg_status *s, uint64_t now_s) {
   if (s->have && now_s - s->last_ok_at >= SG_STATUS_STALE_S) {
     drop_data(s);
     if (s->fault == SG_SVIEW_CONNECTING) s->fault = s->resync ? SG_SVIEW_NO_CLOCK : SG_SVIEW_UNREACHABLE;
+    /* The view goes with the data, here: a caller that draws `view` next must not find "status" over nothing. */
+    set_view(s);
   }
 }
 
@@ -63,7 +65,7 @@ sg_status_action sg_status_next(sg_status *s, uint64_t now_s, int clock_known) {
   if (s->next_at > now_s + SG_STATUS_BACKOFF_MAX_S + SG_STATUS_BACKOFF_MAX_S / 4u) s->next_at = now_s;
   set_view(s);
   if (!clock_known) {
-    if (!s->have) s->view = SG_SVIEW_NO_CLOCK;
+    if (!s->have && !held(s)) s->view = SG_SVIEW_NO_CLOCK;
     return SG_STATUS_NEED_CLOCK;
   }
   if (s->resync) return SG_STATUS_NEED_CLOCK;
