@@ -4,4 +4,4 @@ One directory per board: the thin layer that gives [`core/`](../core/) a screen,
 
 | Board | State |
 |---|---|
-| [`m5stack-cores3/`](m5stack-cores3/) | Development: pairs, does not read a status yet |
+| [`m5stack-cores3/`](m5stack-cores3/) | Development: pairs, asks for the company's name to be confirmed, shows the status |

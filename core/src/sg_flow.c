@@ -1,0 +1,402 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * The screen flow (spec/device.md, "Screen flow"): which screen stands for which state, what an input means on it,
+ * and what a board stores and in which order. A pure state machine over the enrollment and status machines, so
+ * that every board draws the same thing for the same state and a rule about what may be shown lives in one place.
+ * A board gives it time and inputs, does the one job it is handed, and draws sg_flow_view.
+ */
+#include <string.h>
+
+#include "sg/core.h"
+
+static void halt(sg_flow *f, sg_reason reason) {
+  if (f->halted) return;
+  f->halted = 1;
+  f->halt_reason = reason;
+  f->tones |= SG_FLOW_TONE_ERROR;
+  /* Nothing of the company is kept behind a screen that never leaves. */
+  sg_wipe(&f->status, sizeof f->status);
+  sg_wipe(f->shown_company, sizeof f->shown_company);
+  sg_wipe(f->pressed_company, sizeof f->pressed_company);
+  f->status_ready = 0;
+  f->want_erase_confirmed = f->want_store_id = f->want_erase_code = f->want_store_confirmed = f->want_erase_pairing = f->want_wipe = 0;
+}
+
+/* The id the hub gave is stored before any request is made with it: storing it is the next job handed out, and
+ * no other job is given while one is out. */
+static int paired(const sg_flow *f) { return f->enroll.device_id[0] != 0; }
+
+/* Whether what the status machine holds may still stand on a screen at `now_s`. */
+static int fresh(const sg_flow *f, uint64_t now_s) {
+  return f->status_ready && f->status.have && now_s < sg_status_shown_until(&f->status);
+}
+
+static sg_reason enroll_reason(sg_enroll_view view) {
+  switch (view) {
+    case SG_VIEW_NO_CLOCK: return SG_REASON_NO_CLOCK;
+    case SG_VIEW_NOT_OPEN: return SG_REASON_NOT_OPEN;
+    case SG_VIEW_BUSY: return SG_REASON_BUSY;
+    case SG_VIEW_UNREACHABLE: return SG_REASON_UNREACHABLE;
+    case SG_VIEW_TLS: return SG_REASON_TLS;
+    case SG_VIEW_REFUSED: return SG_REASON_REFUSED;
+    case SG_VIEW_UNEXPECTED: return SG_REASON_UNEXPECTED;
+    case SG_VIEW_STARTING: return SG_REASON_PAIR_WAITING;
+    default: return SG_REASON_NONE;
+  }
+}
+
+static sg_reason offline_reason(int net_up, sg_status_view view) {
+  if (!net_up) return SG_REASON_NO_NETWORK;
+  switch (view) {
+    case SG_SVIEW_NO_CLOCK: return SG_REASON_NO_CLOCK;
+    case SG_SVIEW_NOT_OPEN: return SG_REASON_NOT_OPEN;
+    case SG_SVIEW_BUSY: return SG_REASON_BUSY;
+    case SG_SVIEW_TLS: return SG_REASON_TLS;
+    case SG_SVIEW_UNEXPECTED: return SG_REASON_UNEXPECTED;
+    default: return SG_REASON_UNREACHABLE;
+  }
+}
+
+/* The one place that says which screen stands for the state. `reason` may be NULL. */
+static sg_screen screen_of(const sg_flow *f, uint64_t now_s, int net_up, sg_reason *reason) {
+  sg_reason none;
+  if (!reason) reason = &none;
+  *reason = SG_REASON_NONE;
+  if (f->halted) {
+    *reason = f->halt_reason;
+    return SG_SCREEN_HALT;
+  }
+  if (f->finished) return SG_SCREEN_STARTING;
+  if (f->asking_reset) return SG_SCREEN_RESET_CONFIRM;
+  if (!paired(f)) {
+    if (!net_up) {
+      *reason = SG_REASON_NO_NETWORK;
+      return SG_SCREEN_NO_NETWORK;
+    }
+    if (!f->enroll.code[0]) return SG_SCREEN_STARTING;
+    *reason = enroll_reason(f->enroll.view);
+    return SG_SCREEN_PAIRING;
+  }
+  if (!f->status_ready) return SG_SCREEN_CONNECTING;
+  switch (f->status.view) {
+    case SG_SVIEW_CONFIRM:
+    case SG_SVIEW_STATUS:
+      /* Never over data that is gone or too old, whatever the view says. */
+      if (!fresh(f, now_s)) {
+        *reason = offline_reason(net_up, SG_SVIEW_UNREACHABLE);
+        return SG_SCREEN_OFFLINE;
+      }
+      return f->status.view == SG_SVIEW_CONFIRM ? SG_SCREEN_CONFIRM : SG_SCREEN_STATUS;
+    case SG_SVIEW_REFUSED: return SG_SCREEN_REFUSED;
+    case SG_SVIEW_UPDATE_NEEDED: return SG_SCREEN_UPDATE_NEEDED;
+    case SG_SVIEW_CONNECTING: return SG_SCREEN_CONNECTING;
+    default:
+      *reason = offline_reason(net_up, f->status.view);
+      return SG_SCREEN_OFFLINE;
+  }
+}
+
+void sg_flow_init(sg_flow *f, const char *code, const char *device_id, const char *confirmed_id,
+                  uint8_t (*random_byte)(void *ctx), void *random_ctx, int hold_resets) {
+  memset(f, 0, sizeof *f);
+  sg_enroll_init(&f->enroll, code, device_id);
+  if (confirmed_id && sg_is_device_id(confirmed_id)) memcpy(f->confirmed_id, confirmed_id, 36);
+  f->random_byte = random_byte;
+  f->random_ctx = random_ctx;
+  f->hold_resets = hold_resets ? 1 : 0;
+  f->shown = SG_SCREEN_STARTING;
+}
+
+const char *sg_flow_code(const sg_flow *f) { return f->fresh_code[0] ? f->fresh_code : f->enroll.code; }
+const char *sg_flow_device_id(const sg_flow *f) { return f->enroll.device_id; }
+
+unsigned sg_flow_take_tones(sg_flow *f) {
+  unsigned tones = f->tones;
+  f->tones = 0;
+  return tones;
+}
+
+static void clock_failed(sg_flow *f, uint64_t now_s) {
+  uint32_t step = f->clock_backoff_s ? f->clock_backoff_s * 2u : SG_FLOW_CLOCK_RETRY_MIN_S;
+  if (step > SG_FLOW_CLOCK_RETRY_MAX_S) step = SG_FLOW_CLOCK_RETRY_MAX_S;
+  f->clock_backoff_s = step;
+  f->clock_retry_at = now_s + step;
+}
+
+/* What the input means on the screen the person was looking at. Acts only if that screen still stands. */
+/* What a person asked for can wait behind a request that is out. It waits only as long as the screen it was asked
+ * on stands as it stood: an "erase" whose question was cancelled, a "correct" whose name changed or went or was
+ * covered by the reset question, a "pair again" that is no longer offered, are not done later. */
+static void lapse(sg_flow *f, const sg_flow_tick *t) {
+  sg_screen now_screen = screen_of(f, t->now_s, t->net_up, NULL);
+  if (now_screen != SG_SCREEN_RESET_CONFIRM) f->want_wipe = 0;
+  /* Against the name that was pressed on, not the one drawn last: a board may draw a new name before it steps. */
+  if (now_screen != SG_SCREEN_CONFIRM || strcmp(f->pressed_company, f->status.body.company) != 0) f->want_store_confirmed = 0;
+  if (!f->want_store_confirmed) sg_wipe(f->pressed_company, sizeof f->pressed_company);
+  if (now_screen != SG_SCREEN_REFUSED) f->want_erase_pairing = 0;
+}
+
+static void take_input(sg_flow *f, const sg_flow_tick *t) {
+  sg_screen now_screen = screen_of(f, t->now_s, t->net_up, NULL);
+  if (t->input == SG_IN_NONE || f->halted || f->finished) return;
+  if (t->input == SG_IN_HOLD) {
+    if (f->hold_resets) f->asking_reset = 1;
+    return;
+  }
+  if (f->shown != now_screen) return;
+  switch (now_screen) {
+    case SG_SCREEN_RESET_CONFIRM:
+      if (t->input == SG_IN_SECONDARY) f->want_wipe = 1;
+      if (t->input == SG_IN_PRIMARY) f->asking_reset = f->want_wipe = 0;
+      break;
+    case SG_SCREEN_CONFIRM:
+      /* "Correct" is about the name that was on the screen, not one that came in since. */
+      if (t->input == SG_IN_SECONDARY && strcmp(f->shown_company, f->status.body.company) == 0) {
+        f->want_store_confirmed = 1;
+        memcpy(f->pressed_company, f->shown_company, sizeof f->pressed_company);
+      }
+      if (t->input == SG_IN_PRIMARY) {
+        f->asking_reset = 1;
+        f->want_store_confirmed = 0;
+      }
+      break;
+    case SG_SCREEN_STATUS:
+      /* A touch silences the reminders of this outage; nothing is sent anywhere. */
+      if (t->input == SG_IN_TAP) sg_status_mute(&f->status);
+      break;
+    case SG_SCREEN_REFUSED:
+      if (t->input == SG_IN_PRIMARY) f->want_erase_pairing = 1;
+      break;
+    default:
+      break;
+  }
+}
+
+static sg_job give(sg_flow *f, sg_job job) {
+  f->out = job;
+  return job;
+}
+
+/* What the board should do next, when nothing is out. */
+static sg_job next_job(sg_flow *f, const sg_flow_tick *t) {
+  /* What a person asked for, and what must be stored before anything else is done, come first. */
+  if (f->want_wipe) { f->want_wipe = 0; return give(f, SG_JOB_WIPE_ALL); }
+  if (f->want_erase_confirmed) { f->want_erase_confirmed = 0; return give(f, SG_JOB_ERASE_CONFIRMED); }
+  if (f->want_store_id) { f->want_store_id = 0; return give(f, SG_JOB_STORE_DEVICE_ID); }
+  if (f->want_erase_code) { f->want_erase_code = 0; return give(f, SG_JOB_ERASE_CODE); }
+  if (f->want_erase_pairing) { f->want_erase_pairing = 0; return give(f, SG_JOB_ERASE_PAIRING); }
+  if (f->want_store_confirmed) { f->want_store_confirmed = 0; return give(f, SG_JOB_STORE_CONFIRMED); }
+
+  if (paired(f) && f->status_ready) {
+    switch (sg_status_next(&f->status, t->now_s, t->clock_known)) {
+      case SG_STATUS_NEED_CLOCK: return t->now_s >= f->clock_retry_at ? give(f, SG_JOB_CLOCK) : SG_JOB_NONE;
+      case SG_STATUS_POLL: return give(f, SG_JOB_STATUS);
+      default: return SG_JOB_NONE;
+    }
+  }
+  if (paired(f) || !t->net_up) return SG_JOB_NONE;
+  switch (sg_enroll_next(&f->enroll, t->now_s, t->clock_known)) {
+    case SG_ENROLL_NEED_CODE:
+      if (!f->random_byte || sg_pairing_code(f->random_byte, f->random_ctx, f->fresh_code) != 0) {
+        sg_wipe(f->fresh_code, sizeof f->fresh_code);
+        halt(f, SG_REASON_RNG);
+        return SG_JOB_NONE;
+      }
+      return give(f, SG_JOB_STORE_CODE);
+    case SG_ENROLL_NEED_CLOCK: return t->now_s >= f->clock_retry_at ? give(f, SG_JOB_CLOCK) : SG_JOB_NONE;
+    case SG_ENROLL_POLL: return give(f, SG_JOB_ENROLL);
+    default: return SG_JOB_NONE;
+  }
+}
+
+sg_job sg_flow_step(sg_flow *f, const sg_flow_tick *t) {
+  sg_job job = SG_JOB_NONE;
+  if (f->halted || f->finished) return SG_JOB_NONE;
+
+  if (paired(f) && !f->status_ready) {
+    /* The confirmation holds the device id it was given for: a new pairing is asked about again. */
+    sg_status_init(&f->status, f->confirmed_id[0] && strcmp(f->confirmed_id, f->enroll.device_id) == 0);
+    f->status_ready = 1;
+  }
+  take_input(f, t);
+  /* After the input: a hold or a "not my company" in this very step takes back what was waiting. */
+  lapse(f, t);
+
+  /* Asked on every step, whether or not a request is out: it also drops what is held once it is too old. */
+  if (f->status_ready && sg_status_reminder_due(&f->status, t->now_s)) f->tones |= SG_FLOW_TONE_REMINDER;
+  if (f->out == SG_JOB_NONE) job = next_job(f, t);
+
+  return job;
+}
+
+void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow_tick *t) {
+  static const sg_flow_result failed = {0, NULL, NULL};
+  if (job == SG_JOB_NONE || job != f->out || f->halted || f->finished) return;
+  if (!r) r = &failed;
+  f->out = SG_JOB_NONE;
+  switch (job) {
+    case SG_JOB_CLOCK:
+      if (r->ok) {
+        f->clock_backoff_s = 0;
+        f->clock_retry_at = 0;
+        if (paired(f) && f->status_ready) sg_status_clock_synced(&f->status);
+        else sg_enroll_clock_synced(&f->enroll);
+      } else {
+        clock_failed(f, t->now_s);
+        if (!paired(f)) f->enroll.view = SG_VIEW_NO_CLOCK;
+      }
+      break;
+    case SG_JOB_STORE_CODE:
+      if (!r->ok || sg_enroll_set_code(&f->enroll, f->fresh_code) != 0) {
+        sg_wipe(f->fresh_code, sizeof f->fresh_code);
+        halt(f, SG_REASON_STORAGE);
+        break;
+      }
+      sg_wipe(f->fresh_code, sizeof f->fresh_code);
+      f->tones |= SG_FLOW_TONE_READY;
+      break;
+    case SG_JOB_ENROLL: {
+      sg_enroll_reply lost = {0};
+      lost.transport = SG_TRANSPORT_NETWORK;
+      switch (sg_enroll_on_reply(&f->enroll, r->ok && r->enroll ? r->enroll : &lost, t->now_s, t->jitter)) {
+        case SG_ENROLL_PAIRED:
+          /* Not confirmed from this moment, in memory as well as in storage. */
+          sg_wipe(f->confirmed_id, sizeof f->confirmed_id);
+          f->status_ready = 0;
+          f->want_erase_confirmed = f->want_store_id = 1;
+          break;
+        case SG_ENROLL_NEW_CODE: f->want_erase_code = 1; break;
+        case SG_ENROLL_KEEP: break;
+      }
+      break;
+    }
+    case SG_JOB_ERASE_CONFIRMED:
+      /* A new pairing is never taken as confirmed, now or after a restart: what storage held goes before the
+       * new id is stored, and the id is not stored if that failed. */
+      if (!r->ok) {
+        halt(f, SG_REASON_STORAGE);
+        break;
+      }
+      sg_wipe(f->confirmed_id, sizeof f->confirmed_id);
+      break;
+    case SG_JOB_STORE_DEVICE_ID:
+      if (!r->ok) {
+        halt(f, SG_REASON_STORAGE);
+        break;
+      }
+      f->status_ready = 0;
+      f->want_erase_code = 1;
+      f->tones |= SG_FLOW_TONE_PAIRED;
+      break;
+    case SG_JOB_ERASE_CODE:
+      break;
+    case SG_JOB_STATUS: {
+      sg_status_reply lost = {0};
+      unsigned events;
+      lost.transport = SG_TRANSPORT_NETWORK;
+      if (!f->status_ready) break;
+      events = sg_status_on_reply(&f->status, r->ok && r->status ? r->status : &lost, t->now_s, t->jitter);
+      if (events & SG_EV_ALERT_CRITICAL) {
+        f->tones |= SG_FLOW_TONE_CRITICAL;
+        f->flash_until_s = t->now_s + SG_FLOW_FLASH_S;
+      }
+      if (events & SG_EV_ALERT_RECOVERED) f->tones |= SG_FLOW_TONE_RECOVERED;
+      if (!f->status.have || f->status.body.level != SG_LEVEL_CRITICAL) f->flash_until_s = 0;
+      break;
+    }
+    case SG_JOB_STORE_CONFIRMED:
+      if (!r->ok) {
+        halt(f, SG_REASON_STORAGE);
+        break;
+      }
+      memcpy(f->confirmed_id, f->enroll.device_id, sizeof f->confirmed_id);
+      if (f->status_ready && f->status.have && !f->status.confirmed) {
+        sg_status_confirm(&f->status);
+      } else {
+        /* The name went while the confirmation was being stored. Storage says confirmed, so the device is:
+         * the status machine starts over as a confirmed one. */
+        sg_status_init(&f->status, 1);
+        f->status_ready = 1;
+      }
+      sg_wipe(f->shown_company, sizeof f->shown_company);
+      break;
+    case SG_JOB_ERASE_PAIRING:
+      if (!r->ok) {
+        halt(f, SG_REASON_STORAGE);
+        break;
+      }
+      /* Pair again, by the person's hand: the key stays, the pairing goes. */
+      sg_enroll_init(&f->enroll, NULL, NULL);
+      sg_wipe(&f->status, sizeof f->status);
+      sg_wipe(f->confirmed_id, sizeof f->confirmed_id);
+      sg_wipe(f->shown_company, sizeof f->shown_company);
+      sg_wipe(f->pressed_company, sizeof f->pressed_company);
+      f->want_store_confirmed = 0;
+      f->status_ready = 0;
+      f->flash_until_s = 0;
+      break;
+    case SG_JOB_WIPE_ALL:
+      if (!r->ok) {
+        /* "Erased" is said only when it was. */
+        halt(f, SG_REASON_STORAGE);
+        break;
+      }
+      sg_wipe(&f->status, sizeof f->status);
+      sg_wipe(&f->enroll, sizeof f->enroll);
+      sg_wipe(f->confirmed_id, sizeof f->confirmed_id);
+      sg_wipe(f->shown_company, sizeof f->shown_company);
+      sg_wipe(f->pressed_company, sizeof f->pressed_company);
+      f->want_erase_confirmed = f->want_store_id = f->want_erase_code = f->want_store_confirmed = f->want_erase_pairing = f->want_wipe = 0;
+      f->status_ready = 0;
+      f->asking_reset = 0;
+      f->finished = 1;
+      break;
+    case SG_JOB_NONE:
+      break;
+  }
+}
+
+void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
+  memset(out, 0, sizeof *out);
+  out->remaining_s = -1;
+  out->screen = screen_of(f, t->now_s, t->net_up, &out->reason);
+  switch (out->screen) {
+    case SG_SCREEN_PAIRING:
+      out->code = f->enroll.code;
+      if (f->enroll.view == SG_VIEW_PAIRING && f->enroll.expires_unix && t->clock_known) {
+        out->remaining_s = f->enroll.expires_unix > t->wall_unix
+                               ? (f->enroll.expires_unix - t->wall_unix > 0x7fffffffu ? 0x7fffffff : (int32_t)(f->enroll.expires_unix - t->wall_unix))
+                               : 0;
+      }
+      break;
+    case SG_SCREEN_CONFIRM:
+      out->company = f->status.body.company;
+      out->has_primary = out->has_secondary = 1;
+      break;
+    case SG_SCREEN_STATUS:
+      out->status = &f->status.body;
+      out->item_index = f->status.body.item_count ? (unsigned)((t->mono_ms / SG_FLOW_ITEM_TURN_MS) % f->status.body.item_count) : 0;
+      out->flash_on = t->now_s < f->flash_until_s && (t->mono_ms / SG_FLOW_FLASH_HALF_MS) % 2u == 0;
+      break;
+    case SG_SCREEN_REFUSED:
+      out->has_primary = 1;
+      break;
+    case SG_SCREEN_RESET_CONFIRM:
+      out->has_primary = out->has_secondary = 1;
+      break;
+    default:
+      break;
+  }  /* A "correct" that is still waiting was for the question as it stood. Once anything else has been drawn, even
+   * for a moment, it is not done later: the person has since seen a screen without that question. */
+  if (f->want_store_confirmed && (out->screen != SG_SCREEN_CONFIRM || strcmp(f->pressed_company, f->status.body.company) != 0)) {
+    f->want_store_confirmed = 0;
+    sg_wipe(f->pressed_company, sizeof f->pressed_company);
+  }
+  /* What the person is looking at when the next input comes. */
+  f->shown = out->screen;
+  if (out->screen == SG_SCREEN_CONFIRM) memcpy(f->shown_company, f->status.body.company, sizeof f->shown_company);
+  else sg_wipe(f->shown_company, sizeof f->shown_company);
+  f->shown_until_s = (out->screen == SG_SCREEN_STATUS || out->screen == SG_SCREEN_CONFIRM) ? sg_status_shown_until(&f->status) : 0;
+}
+
+uint64_t sg_flow_shown_until(const sg_flow *f) { return f->shown_until_s; }
