@@ -52,6 +52,19 @@ void test_identity(void) {
   }
 
   {
+    /* The principal of a paired device: the id exactly as the hub wrote it, or nothing. */
+    char principal[SG_DEVICE_PRINCIPAL_LEN + 1];
+    CHECK_INT(sg_device_principal("00000000-0000-4000-8000-000000000001", principal), 0);
+    CHECK_STR(principal, SG_REQUEST_VECTORS[2].principal);
+    CHECK_STR(SG_STATUS_PATH, SG_REQUEST_VECTORS[2].path);
+    CHECK_INT(sg_device_principal("00000000-0000-4000-8000-00000000000A", principal), -1);
+    CHECK_INT(principal[0], 0);
+    CHECK_INT(sg_device_principal("00000000-0000-4000-8000-00000000001", principal), -1);
+    CHECK_INT(sg_device_principal("00000000-0000-4000-8000-0000000000011", principal), -1);
+    CHECK_INT(sg_device_principal("00000000_0000-4000-8000-000000000001", principal), -1);
+    CHECK_INT(sg_device_principal("", principal), -1);
+  }
+  {
     /* A message that does not fit is refused, not truncated. */
     char path[SG_REQUEST_MESSAGE_MAX + 8], message[SG_REQUEST_MESSAGE_MAX], signature[87];
     memset(path, 'a', sizeof path - 1);

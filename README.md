@@ -9,7 +9,7 @@ The principle is simple: you cannot fix what you cannot see.
 > Nothing here is ready for production use.
 > This repository holds the protocol, its test vectors, a first hub agent (`hub/`) and the portable core of a display device (`core/`).
 > The agent signs, queues and delivers events, but it observes a simulated network only: it has no real network observer and no display yet, and it has not run on a real board or against a real hub service.
-> The display device core makes a device key, signs requests and decides how to ask to be paired; it is tested on a host only. The firmware that runs it on a board is not here yet, and reading a status is not written.
+> The display device core makes a device key, signs requests, decides how to ask to be paired, reads a company's status and decides what of it may be shown; it is tested on a host. A first firmware runs it on one development board (`boards/m5stack-cores3/`), against a test service only: it has not run against a real hub service.
 
 ## Why open source
 

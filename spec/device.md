@@ -6,7 +6,7 @@ The request signature and the key format are those of [`protocol.md`](protocol.m
 A display device is not an evidence source.
 It reads; it reports nothing about the network it sits on.
 
-Reading the status after pairing is not specified here yet.
+Section 7 is what a paired device reads and how it shows it.
 
 ## 1. Identity
 
@@ -65,7 +65,7 @@ The device does not change its code then: its next request starts the request ag
 A 401 is the same for a wrong clock, a malformed request and a key the service will not pair again (one reported lost or stolen).
 A device cannot tell these apart and must not guess on its screen.
 
-Vectors: [`vectors/device-signing.json`](vectors/device-signing.json) holds the signed message and the signature of this request (`machineDeviceEnroll`) and of a request by a paired device (`machineDevice`), made with the published test key of `signing.json`.
+Vectors: [`vectors/device-signing.json`](vectors/device-signing.json) holds the signed message and the signature of this request (`machineDeviceEnroll`), of the status request of a paired device (`machineDeviceStatus`) and of a request with a query string that only exercises the principal grammar (`machineDevice`; the status endpoint refuses a query string), made with the published test key of `signing.json`.
 Its fingerprint is `5647 5AA7 5463 474C`.
 
 ## 4. The clock
@@ -93,3 +93,103 @@ This is the one case in which a SpaceGoat device accepts a connection, and it is
 
 A person at the device can erase its key, its code and its saved network; it then starts as a new device with a new key.
 A device that was revoked or changes hands is cleared this way.
+
+## 7. Status
+
+A paired device reads its company's status headline and shows it.
+It reads only: the request has no body and nothing in it names a company.
+The company is the one the device was paired with.
+
+### 7.1 Request
+
+`GET /api/ops/devices/status`, with no query string and no body (no `Content-Length` other than `0`, no `Transfer-Encoding`).
+The four signature headers of section 3, with the principal `device:<id>`, where `<id>` is the `deviceId` of the `enrolled` answer.
+The signed message ends in the SHA-256 of the empty body: `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
+The device does not follow a redirect and does not relax certificate verification.
+
+### 7.2 Answers
+
+| Answer | Meaning | The device |
+|---|---|---|
+| `200` and a version 1 body (7.3) | The status | Shows it; asks again after `nextPollSeconds`, kept between 5 and 30 seconds (half of the 60 seconds a status is shown for, 7.5) |
+| `200` and a well-formed body whose `v` it does not know (nested no deeper than a version 1 body may be) | A newer contract | Shows no status and says that its software needs an update; asks again every 5 minutes |
+| `200` and anything else | Not a status | As for 503; nothing of the body is used |
+| `401 {"error":"unauthorized"}` | Refused; the service does not say why | Sets its clock again and asks once more. A second 401 with no answer read in between (a 503 or a lost connection in between does not count as one): it erases what it knew of the company, shows "refused" and asks again every 5 minutes |
+| `429` | Too many requests | Waits for `Retry-After` when it is a number of seconds (at least 5, at most 300), otherwise as for 503 |
+| `503`, `404`, anything else | Not now | Backs off: 10 seconds, doubling to 5 minutes |
+| no answer, or a certificate that does not verify | | Backs off the same way and says which of the two it was |
+
+Every back-off and every fixed wait above (5 minutes, `Retry-After`) is lengthened by up to a quarter, at random; the pace of a status that was read is not.
+An answer that was read (a `200` with a body of a known shape or a known-to-be-newer version) forgives the back-off and the 401 count.
+A refused device, and one that met a newer version, keeps its screen and its 5-minute pace through answers that say nothing new (a 503, a 429, a lost connection); only an answer that is read changes it.
+A 401 is the same for a revoked device, a wrong clock and a malformed request; the device does not guess.
+Pairing again never starts by itself: on the "refused" screen a person asks for it, the device keeps its key, forgets its device id and asks to be paired under a new code (section 3).
+
+### 7.3 Body, version 1
+
+At most 2048 bytes, UTF-8, sent without white space:
+
+```json
+{"v":1,"company":{"name":"Example Ltd"},"headline":{"level":"critical","label":"unreachable","count":1,"revision":"3f9a0c51d2e47b86","items":[{"kind":"vps","name":"web-1","since":"2026-12-01T09:12:00.000Z"}]},"monitored":{"total":7,"reachable":6,"notLive":0},"fresh":true,"showNames":true,"generatedAt":"2026-12-01T09:15:30.123Z","nextPollSeconds":15}
+```
+
+| Field | Value |
+|---|---|
+| `v` | `1` |
+| `company.name` | 1 to 64 code points, one line |
+| `headline.level` and `headline.label` | One of the pairs below |
+| `headline.count` | A non-negative integer; its meaning follows the label |
+| `headline.revision` | 16 lower-case hex digits: equal revisions are equal screens. Compared for equality only |
+| `headline.items` | At most 5, filled only when the level is `critical`: `kind`, `name` (1 to 48 code points, or `null`), `since` |
+| `monitored` | `total`, `reachable`, `notLive`: non-negative integers |
+| `fresh` | Whether the monitoring data is current. Never `false` with the level `calm` |
+| `showNames` | The device's "show service names" setting; `false` means every item name is `null`, and a device keeps no name then even if one is sent |
+| `generatedAt`, `items[].since` | Exactly `YYYY-MM-DDTHH:MM:SS.fffZ` |
+| `nextPollSeconds` | A non-negative integer |
+
+| `level` | `label` | `count` |
+|---|---|---|
+| `calm` | `all_calm` | Services that are reachable |
+| `decision_pending` | `decisions_pending` | Decisions waiting for a person |
+| `critical` | `unreachable` | Services with an open outage; may be more than the items listed |
+| `unknown` | `no_monitoring` | 0 |
+| `unknown` | `monitoring_paused` | Services whose monitoring is not live |
+| `unknown` | `monitoring_stale` | 0 |
+
+How a device reads it:
+
+- Every field above must be present once and of its type; a level, a label or a pair outside the table, or a calm headline over data that is not fresh, makes the body not a status.
+- A field it does not know is skipped, whatever it holds, as long as it is well-formed JSON. Seven levels of nesting are always accepted and nine are always refused, wherever the field sits; the rules for names and numbers below are for the fields of this table. The fields, levels and labels of a version change only with a new `v`.
+- An item `kind` it does not know is drawn as a service: that list may grow within a version. The kinds of this version are `vps`, `server`, `domain` and `contract_item`.
+- A critical headline has a `count` of at least 1 and at least the number of items listed.
+- A critical headline with no items, and names that are all `null` although `showNames` is `true`, are valid: the service shortens a body that would not fit.
+- In names only the escapes `\"` and `\\` occur. Any other escape in a name, a byte below 0x20 anywhere in a string, or a body that is not UTF-8 makes the body not a status. Other characters that draw nothing or move the line (DEL, U+0085, U+2028, direction marks) are the service's to strip; a device has no glyph for them and shows `?`.
+- Numbers are plain decimal integers that fit in 32 bits.
+
+### 7.4 Confirming the company
+
+The enrollment answer names no company, so the first status answer is where a device learns which company it was paired with.
+Until a person has confirmed that name on the device, the device shows the name, its fingerprint and two choices, and nothing else of any answer: no level, no count, no item, no colour, no sound.
+It keeps asking at the service's pace meanwhile, and shows the name of the latest answer.
+
+- "Correct": the device stores the confirmation together with the device id it was given for, and asks for the status again before it shows anything.
+- "Not my company": the device goes to its reset (section 6).
+
+A new pairing is a new device id, and is asked about again.
+A service cannot enforce this step; it is a duty of the device software, and the reason a device that skips it must not be handed to anyone.
+
+### 7.5 What is shown, and for how long
+
+- What a device shows is the last status it read, for at most 60 seconds after reading it. After that it shows "the hub cannot be read" and why, never the old status and never something that looks like calm. The 60 seconds are counted on a clock that only runs forward.
+- The status is kept in memory only. After a restart the device shows nothing of the company until it has read a status again.
+- A refused device (two 401s) and a device that met a newer version keep nothing of the company in memory.
+- When the level is critical the items are shown in turn, each with its kind, its name if it has one, and for how long (from `since` to the device's clock). When `count` is larger than the items listed, the device says how many more there are.
+- A name is shown as sent. A character the device has no glyph for is shown as `?`; the name is not dropped. On the confirmation screen the company's name is whole, or visibly marked as cut when it is too long even for the small letters; on the status screen a name too long for its line is cut and ends in `...`.
+- A device whose loop can be held up by a slow request still takes the status off its screen when the 60 seconds are over.
+
+### 7.6 Sounds
+
+- One sound when the level becomes critical, and again when `count` grows while it is critical.
+- One sound when a critical level gives way to `calm` or `decision_pending`. A change to `unknown` is not a recovery and makes no sound.
+- While the level stays critical, a short reminder every 10 minutes; after a time the hub could not be read, the 10 minutes start over. A touch on the screen silences the reminders until the level stops being critical. Nothing is sent to the service.
+- No sound for a pending decision, for unknown, for a hub that cannot be read, for a refusal, or before the company is confirmed.

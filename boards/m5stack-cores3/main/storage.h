@@ -8,7 +8,8 @@
 
 #include "esp_err.h"
 
-typedef enum { SG_KEY_SEED, SG_KEY_DEVICE_ID, SG_KEY_CODE, SG_KEY_SSID, SG_KEY_WIFI_PASS, SG_KEY_LANG } sg_store_key;
+typedef enum { SG_KEY_SEED, SG_KEY_DEVICE_ID, SG_KEY_CODE, SG_KEY_SSID, SG_KEY_WIFI_PASS, SG_KEY_LANG,
+               SG_KEY_CONFIRMED /* the device id whose company the person confirmed on the device */ } sg_store_key;
 
 #define SG_STORE_ABSENT (-1)
 #define SG_STORE_FAULT (-2)
