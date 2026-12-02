@@ -66,6 +66,9 @@ typedef enum {
   SG_T_REPAIR_BUTTON,
   SG_T_UPDATE_TITLE,
   SG_T_UPDATE_BODY,
+  SG_T_NO_NETWORK_HOST_HINT, /* a device whose network the operating system sets up */
+  SG_T_RESET_BODY_HOST,
+  SG_T_STOPPED,
   SG_T_COUNT
 } sg_text;
 

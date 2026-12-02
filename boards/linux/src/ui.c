@@ -1,0 +1,493 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * The screens (spec/device.md, sections 7.5 and 8.2). One column on any display from 320x240 up; sizes follow the
+ * display. A screen is described first as plain text and numbers (`model`), and built again only when that changes,
+ * so that nothing of an earlier screen can stay behind: every build starts from an empty root.
+ */
+#include "ui.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* Placeholders until the panel's palette is published; the same values as the first board. */
+#define COLOR_BG 0x000000
+#define COLOR_TEXT 0xFFFFFF
+#define COLOR_DIM 0xC6C3C6
+#define COLOR_CALM 0x2EA06E
+#define COLOR_WARN 0xE6A01E
+#define COLOR_CRITICAL 0xDC3C32
+#define COLOR_CLOSED 0x787D87
+#define COLOR_BUTTON 0x39414D
+
+#define LINES 8
+#define TEXT_MAX 320
+
+typedef enum { FACE_NONE, FACE_CALM, FACE_ATTENTIVE, FACE_SAD, FACE_NEUTRAL, FACE_OFFLINE } face_kind;
+
+/* Everything that is on a screen. Two equal models are two equal screens. */
+typedef struct {
+  int screen;
+  int face;
+  uint32_t face_color;
+  int frame_on;
+  int focus_secondary;
+  int dev_mode;
+  uint32_t secondary_color;
+  char banner[TEXT_MAX];
+  char top[TEXT_MAX];      /* small and dim, one line */
+  char title[TEXT_MAX];
+  char big[TEXT_MAX];      /* the pairing code, or the company to confirm */
+  int big_is_name;         /* a name is never shortened unless it cannot fit at all */
+  char body[LINES][TEXT_MAX];
+  int body_dim[LINES];
+  char primary[TEXT_MAX], secondary[TEXT_MAX];
+  /* An item of a critical headline, in parts: when the line is too long its name gives way, never its kind or
+   * its time. */
+  char item_head[64], item_name[SG_ITEM_NAME_POINTS * 4 + 1], item_tail[64];
+} model;
+
+static struct {
+  lv_display_t *disp;
+  lv_obj_t *root;
+  int32_t w, h;
+  lv_font_t *font[2][4]; /* [density][small, text, title, big] */
+  model shown;
+  int have_shown;
+  int cut; /* the name on the screen had to be cut */
+  lv_obj_t *primary, *secondary;
+} ui;
+
+enum { F_SMALL, F_TEXT, F_TITLE, F_BIG };
+
+static int32_t px(int32_t n) {
+  int32_t by_w = n * ui.w / 320, by_h = n * ui.h / 240;
+  int32_t v = by_w < by_h ? by_w : by_h;
+  return v > 0 ? v : 1;
+}
+
+int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len) {
+  static const int32_t sizes[2][4] = {{12, 15, 20, 34}, {11, 13, 17, 28}};
+  int d, i;
+  memset(&ui, 0, sizeof ui);
+  ui.disp = disp;
+  ui.w = lv_display_get_horizontal_resolution(disp);
+  ui.h = lv_display_get_vertical_resolution(disp);
+  for (d = 0; d < 2; d++) {
+    for (i = 0; i < 4; i++) {
+      ui.font[d][i] = lv_tiny_ttf_create_data(ttf, ttf_len, px(sizes[d][i]));
+      if (!ui.font[d][i]) return -1;
+    }
+  }
+  ui.root = lv_display_get_screen_active(disp);
+  return 0;
+}
+
+/* ---- from a view to a model ---- */
+
+static sg_text reason_text(sg_reason reason) {
+  switch (reason) {
+    case SG_REASON_NO_NETWORK: return SG_T_NO_NETWORK;
+    case SG_REASON_NO_CLOCK: return SG_T_NO_CLOCK;
+    case SG_REASON_NOT_OPEN: return SG_T_NOT_OPEN;
+    case SG_REASON_BUSY: return SG_T_BUSY;
+    case SG_REASON_UNREACHABLE: return SG_T_UNREACHABLE;
+    case SG_REASON_TLS: return SG_T_TLS;
+    case SG_REASON_UNEXPECTED: return SG_T_UNEXPECTED;
+    case SG_REASON_REFUSED: return SG_T_REFUSED;
+    case SG_REASON_PAIR_WAITING: return SG_T_PAIR_WAITING;
+    case SG_REASON_STORAGE: return SG_T_STORAGE_FAULT;
+    case SG_REASON_RNG: return SG_T_RNG_FAULT;
+    default: return SG_T_COUNT;
+  }
+}
+
+static sg_text kind_text(sg_kind kind) {
+  switch (kind) {
+    case SG_KIND_VPS: return SG_T_KIND_VPS;
+    case SG_KIND_SERVER: return SG_T_KIND_SERVER;
+    case SG_KIND_DOMAIN: return SG_T_KIND_DOMAIN;
+    default: return SG_T_KIND_SERVICE;
+  }
+}
+
+static void put(char *out, const char *text) { snprintf(out, TEXT_MAX, "%s", text ? text : ""); }
+
+static void how_long(sg_lang lang, uint64_t since, uint64_t now, char *out, size_t cap) {
+  uint64_t minutes = now > since ? (now - since) / 60u : 0;
+  if (minutes < 1) snprintf(out, cap, "%s", sg_text_of(lang, SG_T_FOR_NOW));
+  else if (minutes < 60) snprintf(out, cap, sg_text_of(lang, SG_T_FOR_MIN), (unsigned)minutes);
+  else if (minutes < 60 * 24) snprintf(out, cap, sg_text_of(lang, SG_T_FOR_HOUR), (unsigned)(minutes / 60), (unsigned)(minutes % 60));
+  else snprintf(out, cap, sg_text_of(lang, SG_T_FOR_DAY), (unsigned)(minutes / (60 * 24)));
+}
+
+static void describe(const sg_ui_frame *fr, model *m) {
+  const sg_flow_view *v = fr->view;
+  sg_lang lang = fr->lang;
+  memset(m, 0, sizeof *m);
+  m->screen = (int)v->screen;
+  m->dev_mode = fr->dev_mode;
+  if (fr->dev_mode) put(m->banner, sg_text_of(lang, SG_T_DEV_MODE));
+  m->secondary_color = COLOR_BUTTON;
+  switch (v->screen) {
+    case SG_SCREEN_STARTING:
+      put(m->title, sg_text_of(lang, SG_T_STARTING));
+      break;
+    case SG_SCREEN_NO_NETWORK:
+      put(m->title, sg_text_of(lang, SG_T_NO_NETWORK));
+      put(m->body[0], sg_text_of(lang, SG_T_NO_NETWORK_HOST_HINT));
+      m->body_dim[0] = 1;
+      break;
+    case SG_SCREEN_PAIRING: {
+      put(m->title, sg_text_of(lang, SG_T_PAIR_TITLE));
+      put(m->body[0], sg_text_of(lang, SG_T_PAIR_STEP1));
+      if (v->code && strlen(v->code) == SG_CODE_LEN) snprintf(m->big, TEXT_MAX, "%.4s %.4s", v->code, v->code + 4);
+      put(m->body[1], sg_text_of(lang, SG_T_PAIR_STEP2));
+      snprintf(m->body[2], TEXT_MAX, "%s: %s", sg_text_of(lang, SG_T_PAIR_FINGERPRINT), fr->fingerprint ? fr->fingerprint : "");
+      if (v->remaining_s >= 0) {
+        snprintf(m->body[3], TEXT_MAX, "%s: %02d:%02d", sg_text_of(lang, SG_T_PAIR_REMAINING), (int)(v->remaining_s / 60), (int)(v->remaining_s % 60));
+        m->body_dim[3] = 1;
+      }
+      if (reason_text(v->reason) != SG_T_COUNT) {
+        put(m->body[4], sg_text_of(lang, reason_text(v->reason)));
+        m->body_dim[4] = 1;
+      }
+      break;
+    }
+    case SG_SCREEN_CONNECTING:
+      put(m->title, sg_text_of(lang, SG_T_PAIRED_TITLE));
+      put(m->body[0], sg_text_of(lang, SG_T_READING));
+      m->body_dim[0] = 1;
+      break;
+    case SG_SCREEN_CONFIRM:
+      put(m->title, sg_text_of(lang, SG_T_CONFIRM_TITLE));
+      put(m->body[0], sg_text_of(lang, SG_T_CONFIRM_BODY));
+      m->body_dim[0] = 1;
+      put(m->big, v->company);
+      m->big_is_name = 1;
+      snprintf(m->body[1], TEXT_MAX, "%s: %s", sg_text_of(lang, SG_T_PAIR_FINGERPRINT), fr->fingerprint ? fr->fingerprint : "");
+      m->body_dim[1] = 1;
+      put(m->primary, sg_text_of(lang, SG_T_CONFIRM_NO));
+      put(m->secondary, sg_text_of(lang, SG_T_CONFIRM_YES));
+      m->secondary_color = COLOR_CALM;
+      break;
+    case SG_SCREEN_STATUS: {
+      const sg_status_body *b = v->status;
+      sg_text head = SG_T_HEAD_STALE;
+      if (!b) break; /* the flow never hands this out; nothing is drawn rather than something guessed */
+      m->face = FACE_NEUTRAL;
+      m->face_color = COLOR_CLOSED;
+      switch (b->label) {
+        case SG_LABEL_ALL_CALM: m->face = FACE_CALM; m->face_color = COLOR_CALM; head = SG_T_HEAD_CALM; break;
+        case SG_LABEL_DECISIONS_PENDING: m->face = FACE_ATTENTIVE; m->face_color = COLOR_WARN; head = SG_T_HEAD_DECISIONS; break;
+        case SG_LABEL_UNREACHABLE: m->face = FACE_SAD; m->face_color = COLOR_CRITICAL; head = SG_T_HEAD_DOWN; break;
+        case SG_LABEL_NO_MONITORING: head = SG_T_HEAD_NO_MONITORING; break;
+        case SG_LABEL_MONITORING_PAUSED: head = SG_T_HEAD_PAUSED; break;
+        case SG_LABEL_MONITORING_STALE: head = SG_T_HEAD_STALE; break;
+      }
+      put(m->top, b->company);
+      /* The texts without a number ignore the argument. */
+      snprintf(m->title, TEXT_MAX, sg_text_of(lang, head), (unsigned)b->count);
+      if (b->level == SG_LEVEL_CRITICAL) {
+        if (b->item_count && v->item_index < b->item_count) {
+          const sg_status_item *item = &b->items[v->item_index];
+          char since[48];
+          how_long(lang, item->since_unix, fr->wall_unix, since, sizeof since);
+          if (item->name[0]) {
+            snprintf(m->item_head, sizeof m->item_head, "%s: ", sg_text_of(lang, kind_text(item->kind)));
+            snprintf(m->item_name, sizeof m->item_name, "%s", item->name);
+            snprintf(m->item_tail, sizeof m->item_tail, ", %s", since);
+            snprintf(m->body[0], TEXT_MAX, "%s%s%s", m->item_head, m->item_name, m->item_tail);
+          } else {
+            snprintf(m->body[0], TEXT_MAX, "%s, %s", sg_text_of(lang, kind_text(item->kind)), since);
+          }
+        }
+        if (b->count > b->item_count) {
+          snprintf(m->body[1], TEXT_MAX, sg_text_of(lang, SG_T_MORE), (unsigned)(b->count - b->item_count));
+          m->body_dim[1] = 1;
+        }
+        m->frame_on = v->flash_on;
+      }
+      break;
+    }
+    case SG_SCREEN_OFFLINE:
+      m->face = FACE_OFFLINE;
+      m->face_color = COLOR_CLOSED;
+      put(m->title, sg_text_of(lang, SG_T_OFFLINE_TITLE));
+      if (reason_text(v->reason) != SG_T_COUNT) put(m->body[0], sg_text_of(lang, reason_text(v->reason)));
+      m->body_dim[0] = 1;
+      put(m->body[1], sg_text_of(lang, SG_T_OFFLINE_NOTE));
+      m->body_dim[1] = 1;
+      break;
+    case SG_SCREEN_REFUSED:
+      put(m->title, sg_text_of(lang, SG_T_REVOKED_TITLE));
+      put(m->body[0], sg_text_of(lang, SG_T_REVOKED_BODY));
+      m->body_dim[0] = 1;
+      put(m->primary, sg_text_of(lang, SG_T_REPAIR_BUTTON));
+      break;
+    case SG_SCREEN_UPDATE_NEEDED:
+      put(m->title, sg_text_of(lang, SG_T_UPDATE_TITLE));
+      put(m->body[0], sg_text_of(lang, SG_T_UPDATE_BODY));
+      m->body_dim[0] = 1;
+      break;
+    case SG_SCREEN_RESET_CONFIRM:
+      put(m->title, sg_text_of(lang, SG_T_RESET_TITLE));
+      put(m->body[0], sg_text_of(lang, SG_T_RESET_BODY_HOST));
+      m->body_dim[0] = 1;
+      put(m->primary, sg_text_of(lang, SG_T_RESET_NO));
+      put(m->secondary, sg_text_of(lang, SG_T_RESET_YES));
+      m->secondary_color = COLOR_CRITICAL;
+      break;
+    case SG_SCREEN_HALT:
+      put(m->title, sg_text_of(lang, SG_T_STOPPED));
+      if (reason_text(v->reason) != SG_T_COUNT) put(m->body[0], sg_text_of(lang, reason_text(v->reason)));
+      m->body_dim[0] = 1;
+      break;
+  }
+  /* The focus is only ever on a button that is there. */
+  m->focus_secondary = fr->focus_secondary && m->secondary[0] ? 1 : 0;
+}
+
+/* ---- from a model to objects ---- */
+
+static void plain(lv_obj_t *obj) {
+  lv_obj_remove_style_all(obj);
+  lv_obj_set_scrollable(obj, false);
+  lv_obj_set_clickable(obj, false);
+}
+
+static lv_obj_t *text(lv_obj_t *parent, const char *name, const char *value, const lv_font_t *font, uint32_t color) {
+  lv_obj_t *label = lv_label_create(parent);
+  lv_obj_set_user_data(label, (void *)(uintptr_t)name);
+  lv_obj_set_width(label, lv_pct(100));
+  lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_WRAP);
+  lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_style_text_font(label, font, 0);
+  lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+  lv_label_set_text(label, value);
+  return label;
+}
+
+/* One line; what does not fit ends in "...". */
+static lv_obj_t *line(lv_obj_t *parent, const char *name, const char *value, const lv_font_t *font, uint32_t color) {
+  lv_obj_t *label = text(parent, name, value, font, color);
+  lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);
+  lv_obj_set_height(label, lv_font_get_line_height(font));
+  return label;
+}
+
+static lv_obj_t *button(lv_obj_t *parent, const char *name, const char *value, const lv_font_t *font, uint32_t color, int focused) {
+  lv_obj_t *box = lv_obj_create(parent), *label;
+  plain(box);
+  lv_obj_set_user_data(box, (void *)(uintptr_t)name);
+  lv_obj_set_size(box, lv_pct(47), LV_SIZE_CONTENT);
+  lv_obj_set_style_bg_color(box, lv_color_hex(color), 0);
+  lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(box, px(6), 0);
+  lv_obj_set_style_pad_ver(box, px(8), 0);
+  lv_obj_set_style_pad_hor(box, px(4), 0);
+  /* The focus is a white edge inside the button's own box, so that it changes no size. */
+  lv_obj_set_style_border_width(box, px(2), 0);
+  lv_obj_set_style_border_color(box, lv_color_hex(focused ? COLOR_TEXT : color), 0);
+  label = text(box, name, value, font, COLOR_TEXT);
+  (void)label;
+  return box;
+}
+
+static void face(lv_obj_t *parent, int kind, uint32_t color) {
+  int32_t d = px(72), eye = px(8);
+  lv_obj_t *head = lv_obj_create(parent), *left, *right, *mouth;
+  plain(head);
+  lv_obj_set_user_data(head, (void *)(uintptr_t) "face");
+  lv_obj_set_size(head, d, d);
+  lv_obj_set_style_radius(head, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(head, lv_color_hex(color), 0);
+  lv_obj_set_style_bg_opa(head, LV_OPA_COVER, 0);
+  left = lv_obj_create(head);
+  right = lv_obj_create(head);
+  plain(left);
+  plain(right);
+  lv_obj_set_size(left, eye, kind == FACE_OFFLINE ? eye / 3 + 1 : eye);
+  lv_obj_set_size(right, eye, kind == FACE_OFFLINE ? eye / 3 + 1 : eye);
+  lv_obj_set_style_radius(left, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_radius(right, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(left, lv_color_hex(COLOR_BG), 0);
+  lv_obj_set_style_bg_color(right, lv_color_hex(COLOR_BG), 0);
+  lv_obj_set_style_bg_opa(left, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_opa(right, LV_OPA_COVER, 0);
+  lv_obj_align(left, LV_ALIGN_CENTER, -d / 5, -d / 8);
+  lv_obj_align(right, LV_ALIGN_CENTER, d / 5, -d / 8);
+  if (kind == FACE_CALM || kind == FACE_SAD) {
+    int32_t m = d / 2;
+    mouth = lv_arc_create(head);
+    lv_obj_remove_style(mouth, NULL, LV_PART_KNOB);
+    lv_obj_set_clickable(mouth, false);
+    lv_obj_set_size(mouth, m, m);
+    lv_obj_set_style_arc_width(mouth, px(4), LV_PART_MAIN);
+    lv_obj_set_style_arc_color(mouth, lv_color_hex(COLOR_BG), LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(mouth, true, LV_PART_MAIN);
+    lv_obj_set_style_arc_opa(mouth, LV_OPA_TRANSP, LV_PART_INDICATOR);
+    if (kind == FACE_CALM) {
+      lv_arc_set_bg_angles(mouth, 30, 150);
+      lv_obj_align(mouth, LV_ALIGN_CENTER, 0, d / 20);
+    } else {
+      lv_arc_set_bg_angles(mouth, 210, 330);
+      lv_obj_align(mouth, LV_ALIGN_CENTER, 0, d / 2 - d / 20);
+    }
+  } else {
+    mouth = lv_obj_create(head);
+    plain(mouth);
+    lv_obj_set_size(mouth, d / 3, px(4));
+    lv_obj_set_style_radius(mouth, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(mouth, lv_color_hex(COLOR_BG), 0);
+    lv_obj_set_style_bg_opa(mouth, LV_OPA_COVER, 0);
+    lv_obj_align(mouth, LV_ALIGN_CENTER, 0, d / 5);
+  }
+}
+
+static int32_t width_of(const char *value, const lv_font_t *font) {
+  lv_point_t size;
+  lv_text_get_size(&size, value, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+  return size.x;
+}
+
+/* "kind: name, time" in `width`: the name loses characters from its end, and says so with "...". */
+static void fit_item(const model *m, const lv_font_t *font, int32_t width, char *out, size_t cap) {
+  char name[sizeof m->item_name];
+  size_t len;
+  snprintf(name, sizeof name, "%s", m->item_name);
+  snprintf(out, cap, "%s%s%s", m->item_head, name, m->item_tail);
+  len = strlen(name);
+  while (len > 0 && width_of(out, font) > width) {
+    do len--; while (len > 0 && ((unsigned char)name[len] & 0xC0) == 0x80);
+    name[len] = 0;
+    snprintf(out, cap, "%s%s...%s", m->item_head, name, m->item_tail);
+  }
+}
+
+/* The lowest edge of anything on the screen, and whether a label holds more than it can show. */
+static int fits_in(lv_obj_t *obj, const char **where) {
+  uint32_t i, n = lv_obj_get_child_count(obj);
+  lv_area_t a;
+  lv_obj_get_coords(obj, &a);
+  if (a.x1 < 0 || a.y1 < 0 || a.x2 >= ui.w || a.y2 >= ui.h) {
+    *where = lv_obj_get_user_data(obj) ? (const char *)lv_obj_get_user_data(obj) : "an object";
+    return 0;
+  }
+  if (lv_obj_check_type(obj, &lv_label_class) && lv_label_get_long_mode(obj) == LV_LABEL_LONG_MODE_WRAP &&
+      lv_obj_get_self_height(obj) > lv_obj_get_content_height(obj)) {
+    *where = lv_obj_get_user_data(obj) ? (const char *)lv_obj_get_user_data(obj) : "a label";
+    return 0;
+  }
+  for (i = 0; i < n; i++) if (!fits_in(lv_obj_get_child(obj, (int32_t)i), where)) return 0;
+  return 1;
+}
+
+/* `density` 0: the usual sizes; 1: smaller letters; 2: smaller letters and the name cut to what fits. */
+static void build(const model *m, int density) {
+  const int d = density ? 1 : 0;
+  const lv_font_t *small = ui.font[d][F_SMALL], *body = ui.font[d][F_TEXT], *title = ui.font[d][F_TITLE], *big = ui.font[d][F_BIG];
+  lv_obj_t *root = ui.root, *column, *gap;
+  int i;
+  lv_obj_clean(root);
+  ui.primary = ui.secondary = NULL;
+  ui.cut = 0;
+  plain(root);
+  lv_obj_set_style_bg_color(root, lv_color_hex(COLOR_BG), 0);
+  lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+  /* The frame of a fresh alert takes its room whether it is lit or not: lighting it moves nothing. */
+  lv_obj_set_style_border_width(root, px(4), 0);
+  lv_obj_set_style_border_color(root, lv_color_hex(m->frame_on ? COLOR_CRITICAL : COLOR_BG), 0);
+  lv_obj_set_style_pad_all(root, px(6), 0);
+  lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(root, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(root, px(density ? 2 : 4), 0);
+
+  if (m->banner[0]) line(root, "banner", m->banner, small, COLOR_WARN);
+  if (m->top[0]) line(root, "top", m->top, body, COLOR_DIM);
+
+  /* What the screen says sits in the middle of the room the buttons leave. */
+  gap = lv_obj_create(root);
+  plain(gap);
+  lv_obj_set_size(gap, 1, 0);
+  lv_obj_set_flex_grow(gap, 1);
+  column = root;
+  if (m->face != FACE_NONE) face(column, m->face, m->face_color);
+  if (m->title[0]) text(column, "title", m->title, title, COLOR_TEXT);
+  for (i = 0; i < LINES; i++) {
+    if (i == 1 && m->big[0] && !m->big_is_name) text(column, "code", m->big, big, COLOR_TEXT);
+    if (i == 1 && m->big[0] && m->big_is_name) {
+      lv_obj_t *name = text(column, "name", m->big, density ? body : title, COLOR_TEXT);
+      if (density >= 2) {
+        /* Too long even for the small letters: three lines of it, visibly cut. */
+        lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_height(name, 3 * lv_font_get_line_height(body));
+        ui.cut = 1;
+      }
+    }
+    if (!m->body[i][0]) continue;
+    /* An item of a critical headline is one line: its name gives way, the screen does not jump. */
+    if (m->screen == SG_SCREEN_STATUS) {
+      char fitted[TEXT_MAX];
+      snprintf(fitted, sizeof fitted, "%s", m->body[i]);
+      if (i == 0 && m->item_name[0]) {
+        lv_obj_update_layout(root);
+        fit_item(m, body, lv_obj_get_content_width(root), fitted, sizeof fitted);
+      }
+      line(column, i == 0 ? "item" : "more", fitted, body, m->body_dim[i] ? COLOR_DIM : COLOR_TEXT);
+    }
+    else text(column, "body", m->body[i], m->body_dim[i] ? (density ? small : body) : body, m->body_dim[i] ? COLOR_DIM : COLOR_TEXT);
+  }
+  gap = lv_obj_create(root);
+  plain(gap);
+  lv_obj_set_size(gap, 1, 0);
+  lv_obj_set_flex_grow(gap, 1);
+
+  if (m->primary[0] || m->secondary[0]) {
+    lv_obj_t *row = lv_obj_create(root);
+    plain(row);
+    lv_obj_set_user_data(row, (void *)(uintptr_t) "buttons");
+    lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    /* The safe choice is always on the left, and is where the focus starts. */
+    if (m->primary[0]) ui.primary = button(row, "primary", m->primary, body, COLOR_BUTTON, !m->focus_secondary);
+    if (m->secondary[0]) ui.secondary = button(row, "secondary", m->secondary, body, m->secondary_color, m->focus_secondary);
+  }
+  lv_obj_update_layout(root);
+}
+
+int sg_ui_overflowing(char *where, size_t cap) {
+  const char *name = "";
+  lv_obj_update_layout(ui.root);
+  if (fits_in(ui.root, &name)) return 0;
+  snprintf(where, cap, "%s", name);
+  return 1;
+}
+
+void sg_ui_draw(const sg_ui_frame *frame) {
+  model m;
+  const char *where;
+  int density;
+  describe(frame, &m);
+  if (ui.have_shown && memcmp(&m, &ui.shown, sizeof m) == 0) return;
+  for (density = 0; density < 3; density++) {
+    build(&m, density);
+    if (fits_in(ui.root, &where)) break;
+    if (density == 1 && !m.big_is_name) break; /* nothing more to give way */
+  }
+  ui.shown = m;
+  ui.have_shown = 1;
+}
+
+int sg_ui_button_at(int32_t x, int32_t y) {
+  lv_area_t a;
+  if (ui.primary) {
+    lv_obj_get_coords(ui.primary, &a);
+    if (x >= a.x1 && x <= a.x2 && y >= a.y1 && y <= a.y2) return 1;
+  }
+  if (ui.secondary) {
+    lv_obj_get_coords(ui.secondary, &a);
+    if (x >= a.x1 && x <= a.x2 && y >= a.y1 && y <= a.y2) return 2;
+  }
+  return 0;
+}

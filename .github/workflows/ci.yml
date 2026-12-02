@@ -92,7 +92,7 @@ jobs:
         run: |
           set -eu
           (cd main/third_party/u8g2_fonts && sha256sum -c SHA256SUMS)
-          cc -Wall -Wextra -Werror -I main tests/font_coverage.c main/sg_glyph.c main/sg_strings.c main/third_party/u8g2_fonts/sg_fonts.c -o /tmp/font_coverage
+          cc -Wall -Wextra -Werror -I main -I ../common tests/font_coverage.c main/sg_glyph.c ../common/sg_strings.c main/third_party/u8g2_fonts/sg_fonts.c -o /tmp/font_coverage
           /tmp/font_coverage
       - name: Build
         working-directory: boards/m5stack-cores3
@@ -116,6 +116,26 @@ jobs:
             fi
             echo "refused '$origin'"
           done
+
+  board-linux:
+    name: Board, Linux (screens)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The vendored font is the recorded one
+        working-directory: boards/linux/third_party/fonts
+        run: sha256sum -c SHA256SUMS
+      # LVGL is fetched at the commit pinned in CMakeLists.txt; a git commit id is its own digest.
+      - name: Every screen fits at every size and in every language
+        working-directory: boards/linux
+        run: |
+          set -eu
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+          ./build/shots
 
   hub:
     name: Hub agent

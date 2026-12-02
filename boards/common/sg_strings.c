@@ -63,6 +63,9 @@ static const char *const tr[] = {
   [SG_T_REPAIR_BUTTON] = "Yeniden eşleştir",
   [SG_T_UPDATE_TITLE] = "Güncelleme gerekli",
   [SG_T_UPDATE_BODY] = "Bu yazılım sunucunun cevabını tanımıyor. Cihaz yazılımını güncelleyin.",
+  [SG_T_NO_NETWORK_HOST_HINT] = "Ağ kablosunu takın ya da kablosuz ağı işletim sisteminden kurun.",
+  [SG_T_RESET_BODY_HOST] = "Anahtar ve eşleşme silinir. Cihaz yeni bir cihaz olarak başlar; bu geri alınamaz.",
+  [SG_T_STOPPED] = "Cihaz durdu",
 };
 static const char *const en[] = {
   [SG_T_DEV_MODE] = "Development mode: storage not encrypted",
@@ -125,6 +128,9 @@ static const char *const en[] = {
   [SG_T_REPAIR_BUTTON] = "Pair again",
   [SG_T_UPDATE_TITLE] = "Update needed",
   [SG_T_UPDATE_BODY] = "This software does not understand the server's answer. Update the device software.",
+  [SG_T_NO_NETWORK_HOST_HINT] = "Plug in the network cable, or set up the wireless network in the operating system.",
+  [SG_T_RESET_BODY_HOST] = "The key and the pairing are erased. It starts as a new device; this cannot be undone.",
+  [SG_T_STOPPED] = "The device stopped",
 };
 _Static_assert(sizeof tr / sizeof tr[0] == SG_T_COUNT, "a Turkish text is missing");
 _Static_assert(sizeof en / sizeof en[0] == SG_T_COUNT, "an English text is missing");

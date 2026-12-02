@@ -1,0 +1,217 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * Draws every screen at several sizes and in every language, without a window, and fails when anything on a screen
+ * does not fit. With a directory as its argument it also writes each screen there as a PPM image, to be looked at.
+ *   shots [out-dir]
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ui.h"
+
+#define FP "1234-5678-9ABC-DEF0"
+#define NOW 1796116530u
+
+typedef struct { const char *name; sg_flow_view view; sg_status_body body; const char *company; int focus_secondary; } shot;
+
+static sg_status_body status(sg_level level, sg_label label, unsigned count, unsigned items, int names, const char *company) {
+  sg_status_body b;
+  unsigned i;
+  static const char *const item_names[] = {"web-1", "posta.ornek.com.tr", "Müşteri paneli veritabanı sunucusu (birincil, İstanbul)", "db-2", "yedek"};
+  memset(&b, 0, sizeof b);
+  snprintf(b.company, sizeof b.company, "%s", company);
+  b.level = level;
+  b.label = label;
+  b.count = count;
+  snprintf(b.revision, sizeof b.revision, "00000000000000a1");
+  b.item_count = (uint8_t)items;
+  for (i = 0; i < items; i++) {
+    b.items[i].kind = (sg_kind)(1 + i % 4);
+    if (names) snprintf(b.items[i].name, sizeof b.items[i].name, "%s", item_names[i % 5]);
+    b.items[i].since_unix = NOW - (i == 0 ? 30u : i == 1 ? 12u * 60u : i == 2 ? 5u * 3600u + 7u * 60u : 3u * 86400u);
+  }
+  b.fresh = 1;
+  b.show_names = (uint8_t)names;
+  return b;
+}
+
+static shot plain(const char *name, sg_screen screen, sg_reason reason) {
+  shot s;
+  memset(&s, 0, sizeof s);
+  s.name = name;
+  s.view.screen = screen;
+  s.view.reason = reason;
+  s.view.remaining_s = -1;
+  return s;
+}
+
+#define LONG_NAME "Çağdaş Öğütülmüş Şeker ve Işıltılı Gıda Ürünleri Sanayi Ticaret A.Ş."
+#define SOLID_NAME "ÇOKUZUNBOŞLUKSUZBİRŞİRKETADIÇOKUZUNBOŞLUKSUZBİRŞİRKETADIÇOKUZUNBOŞ"
+
+static size_t make_shots(shot *out) {
+  size_t n = 0;
+  shot s;
+  out[n++] = plain("starting", SG_SCREEN_STARTING, SG_REASON_NONE);
+  out[n++] = plain("no-network", SG_SCREEN_NO_NETWORK, SG_REASON_NO_NETWORK);
+  s = plain("pairing", SG_SCREEN_PAIRING, SG_REASON_NONE);
+  s.view.code = "ACDEFGHJ";
+  s.view.remaining_s = 599;
+  out[n++] = s;
+  s = plain("pairing-no-clock", SG_SCREEN_PAIRING, SG_REASON_NO_CLOCK);
+  s.view.code = "ACDEFGHJ";
+  out[n++] = s;
+  s = plain("pairing-tls", SG_SCREEN_PAIRING, SG_REASON_TLS);
+  s.view.code = "ACDEFGHJ";
+  s.view.remaining_s = 61;
+  out[n++] = s;
+  out[n++] = plain("connecting", SG_SCREEN_CONNECTING, SG_REASON_NONE);
+  s = plain("confirm", SG_SCREEN_CONFIRM, SG_REASON_NONE);
+  s.company = "Örnek Bilişim A.Ş.";
+  s.view.has_primary = s.view.has_secondary = 1;
+  out[n++] = s;
+  s.name = "confirm-focus-secondary";
+  s.focus_secondary = 1;
+  out[n++] = s;
+  s.focus_secondary = 0;
+  s.name = "confirm-long";
+  s.company = LONG_NAME;
+  out[n++] = s;
+  s.name = "confirm-solid";
+  s.company = SOLID_NAME;
+  out[n++] = s;
+  s = plain("status-calm", SG_SCREEN_STATUS, SG_REASON_NONE);
+  s.body = status(SG_LEVEL_CALM, SG_LABEL_ALL_CALM, 7, 0, 1, "Örnek Bilişim A.Ş.");
+  out[n++] = s;
+  s.name = "status-calm-long-company";
+  s.body = status(SG_LEVEL_CALM, SG_LABEL_ALL_CALM, 1234, 0, 1, LONG_NAME);
+  out[n++] = s;
+  s.name = "status-pending";
+  s.body = status(SG_LEVEL_DECISION_PENDING, SG_LABEL_DECISIONS_PENDING, 2, 0, 1, "Örnek Bilişim A.Ş.");
+  out[n++] = s;
+  s.name = "status-critical";
+  s.body = status(SG_LEVEL_CRITICAL, SG_LABEL_UNREACHABLE, 8, 5, 1, "Örnek Bilişim A.Ş.");
+  s.view.item_index = 1;
+  s.view.flash_on = 1;
+  out[n++] = s;
+  s.name = "status-critical-long-item";
+  s.view.item_index = 2;
+  s.view.flash_on = 0;
+  out[n++] = s;
+  s.name = "status-critical-no-names";
+  s.body = status(SG_LEVEL_CRITICAL, SG_LABEL_UNREACHABLE, 3, 3, 0, "Örnek Bilişim A.Ş.");
+  s.view.item_index = 2;
+  out[n++] = s;
+  s.name = "status-critical-no-items";
+  s.body = status(SG_LEVEL_CRITICAL, SG_LABEL_UNREACHABLE, 4, 0, 1, "Örnek Bilişim A.Ş.");
+  s.view.item_index = 0;
+  out[n++] = s;
+  s = plain("status-no-monitoring", SG_SCREEN_STATUS, SG_REASON_NONE);
+  s.body = status(SG_LEVEL_UNKNOWN, SG_LABEL_NO_MONITORING, 0, 0, 1, "Örnek Bilişim A.Ş.");
+  out[n++] = s;
+  s.name = "status-paused";
+  s.body = status(SG_LEVEL_UNKNOWN, SG_LABEL_MONITORING_PAUSED, 12, 0, 1, "Örnek Bilişim A.Ş.");
+  out[n++] = s;
+  s.name = "status-stale";
+  s.body = status(SG_LEVEL_UNKNOWN, SG_LABEL_MONITORING_STALE, 0, 0, 1, "Örnek Bilişim A.Ş.");
+  out[n++] = s;
+  out[n++] = plain("offline-unreachable", SG_SCREEN_OFFLINE, SG_REASON_UNREACHABLE);
+  out[n++] = plain("offline-no-clock", SG_SCREEN_OFFLINE, SG_REASON_NO_CLOCK);
+  out[n++] = plain("offline-tls", SG_SCREEN_OFFLINE, SG_REASON_TLS);
+  s = plain("refused", SG_SCREEN_REFUSED, SG_REASON_NONE);
+  s.view.has_primary = 1;
+  out[n++] = s;
+  out[n++] = plain("update-needed", SG_SCREEN_UPDATE_NEEDED, SG_REASON_NONE);
+  s = plain("reset-confirm", SG_SCREEN_RESET_CONFIRM, SG_REASON_NONE);
+  s.view.has_primary = s.view.has_secondary = 1;
+  out[n++] = s;
+  out[n++] = plain("halt-storage", SG_SCREEN_HALT, SG_REASON_STORAGE);
+  return n;
+}
+
+static void *read_file(const char *path, size_t *len) {
+  FILE *f = fopen(path, "rb");
+  long n;
+  void *data;
+  if (!f) return NULL;
+  fseek(f, 0, SEEK_END);
+  n = ftell(f);
+  rewind(f);
+  data = malloc((size_t)n);
+  if (data && fread(data, 1, (size_t)n, f) != (size_t)n) { free(data); data = NULL; }
+  fclose(f);
+  *len = (size_t)n;
+  return data;
+}
+
+int main(int argc, char **argv) {
+  static const int sizes[][2] = {{320, 240}, {800, 480}, {1024, 768}, {1920, 1080}};
+  static shot shots[40];
+  size_t count = make_shots(shots), ttf_len = 0, i, k;
+  void *ttf = read_file(SG_FONT_PATH, &ttf_len);
+  int failures = 0, lang, drawn = 0;
+  if (!ttf) { fprintf(stderr, "cannot read the font %s\n", SG_FONT_PATH); return 2; }
+  lv_init();
+  for (k = 0; k < sizeof sizes / sizeof sizes[0]; k++) {
+    int w = sizes[k][0], h = sizes[k][1];
+    uint8_t *rgb = calloc((size_t)(w * h), 3);
+    lv_display_t *disp = sg_backend_headless(w, h, rgb);
+    if (!rgb || !disp || sg_ui_create(disp, ttf, ttf_len) != 0) { fprintf(stderr, "cannot make a %dx%d display\n", w, h); return 2; }
+    for (lang = 0; lang < SG_LANG_COUNT; lang++) {
+      for (i = 0; i < count; i++) {
+        sg_ui_frame frame;
+        char where[64];
+        shot *s = &shots[i];
+        s->view.company = s->view.screen == SG_SCREEN_CONFIRM ? s->company : NULL;
+        s->view.status = s->view.screen == SG_SCREEN_STATUS ? &s->body : NULL;
+        memset(&frame, 0, sizeof frame);
+        frame.view = &s->view;
+        frame.fingerprint = FP;
+        frame.lang = (sg_lang)lang;
+        frame.wall_unix = NOW;
+        frame.dev_mode = strcmp(s->name, "pairing") == 0;
+        frame.focus_secondary = s->focus_secondary;
+        sg_ui_draw(&frame);
+        drawn++;
+        if (sg_ui_overflowing(where, sizeof where)) {
+          printf("DOES NOT FIT %dx%d %s %s: %s\n", w, h, lang == SG_LANG_EN ? "en" : "tr", s->name, where);
+          failures++;
+        }
+        if (argc > 1) {
+          char path[512];
+          FILE *f;
+          lv_refr_now(disp);
+          snprintf(path, sizeof path, "%s/%dx%d-%s-%s.ppm", argv[1], w, h, lang == SG_LANG_EN ? "en" : "tr", s->name);
+          f = fopen(path, "wb");
+          if (!f) { fprintf(stderr, "cannot write %s\n", path); return 2; }
+          fprintf(f, "P6\n%d %d\n255\n", w, h);
+          fwrite(rgb, 3, (size_t)(w * h), f);
+          fclose(f);
+        }
+      }
+    }
+    lv_display_delete(disp);
+  }
+  {
+    /* The check itself is checked: something added to a full screen that cannot fit must be reported. */
+    uint8_t *rgb = calloc(320 * 240, 3);
+    lv_display_t *disp = sg_backend_headless(320, 240, rgb);
+    sg_ui_frame frame;
+    char where[64];
+    lv_obj_t *extra;
+    memset(&frame, 0, sizeof frame);
+    frame.view = &shots[2].view;
+    frame.fingerprint = FP;
+    if (!disp || sg_ui_create(disp, ttf, ttf_len) != 0) return 2;
+    sg_ui_draw(&frame);
+    extra = lv_obj_create(lv_display_get_screen_active(disp));
+    lv_obj_set_size(extra, 300, 200);
+    if (!sg_ui_overflowing(where, sizeof where)) {
+      printf("THE CHECK IS BLIND: a screen with 200 more pixels than it has was reported to fit\n");
+      failures++;
+    }
+    lv_display_delete(disp);
+  }
+  printf("%d screens drawn, %d do not fit\n", drawn, failures);
+  return failures ? 1 : 0;
+}
