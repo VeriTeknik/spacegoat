@@ -9,7 +9,7 @@
 
 #define NAMESPACE "sg"
 
-static const char *const names[] = {"seed", "device_id", "code", "ssid", "wifi_pass", "lang"};
+static const char *const names[] = {"seed", "device_id", "code", "ssid", "wifi_pass", "lang", "confirmed"};
 
 /* The project option promises encryption; the ESP-IDF option is what provides it. One without the other would
  * take the warning banner off a device whose secrets are still plain text. */

@@ -7,7 +7,7 @@
 #include "sg/core.h"
 #include "sg_strings.h"
 
-typedef enum { SG_TONE_READY, SG_TONE_PAIRED, SG_TONE_ERROR } sg_tone;
+typedef enum { SG_TONE_READY, SG_TONE_PAIRED, SG_TONE_ERROR, SG_TONE_CRITICAL, SG_TONE_RECOVERED, SG_TONE_REMINDER } sg_tone;
 
 #ifdef __cplusplus
 extern "C" {
@@ -20,12 +20,23 @@ void sg_ui_message(sg_text title, sg_text body);
  * status line (SG_T_COUNT: none). Nothing here is ever printed to the console. */
 void sg_ui_pairing(const char *code, const char *fingerprint, int32_t remaining_s, sg_text status);
 void sg_ui_tone(sg_tone tone);
-typedef enum { SG_TOUCH_NONE, SG_TOUCH_HOLD, SG_TOUCH_PRIMARY, SG_TOUCH_SECONDARY } sg_touch;
+/* SG_TOUCH_TAP: a tap that is on no button. */
+typedef enum { SG_TOUCH_NONE, SG_TOUCH_HOLD, SG_TOUCH_PRIMARY, SG_TOUCH_SECONDARY, SG_TOUCH_TAP } sg_touch;
 /* The setup network screen: its name and password as text and as a QR code a phone can scan, and the reset button
  * (SG_TOUCH_PRIMARY). `failed`: the last network could not be joined. */
 void sg_ui_setup(const char *name, const char *password, bool failed);
 /* "Reset this device?" with yes (SG_TOUCH_PRIMARY) and cancel (SG_TOUCH_SECONDARY). */
 void sg_ui_confirm_reset(void);
+/* "This device was paired with <company>": the name whole, the fingerprint, "correct" (SG_TOUCH_PRIMARY) and "not
+ * my company" (SG_TOUCH_SECONDARY). Nothing else of the company is on this screen. */
+void sg_ui_company_confirm(const char *company, const char *fingerprint);
+/* The status screen. `item_index` picks the item shown when the headline is critical; `now_unix` is the wall clock
+ * the "for how long" is counted from; `flash_on` draws the frame of a fresh alert. Redraws only what changed. */
+void sg_ui_status(const sg_status_body *body, unsigned item_index, uint64_t now_unix, bool flash_on);
+/* The hub cannot be read: never looks like "calm". `reason` says why. */
+void sg_ui_offline(sg_text reason);
+/* Refused: no data, and "pair again" (SG_TOUCH_PRIMARY). */
+void sg_ui_refused(void);
 /* Reads the touch panel; call often. SG_TOUCH_HOLD: the screen was held for 5 seconds. PRIMARY and SECONDARY are
  * taps on the buttons of the screen last drawn, if it has any. */
 sg_touch sg_ui_poll(void);
