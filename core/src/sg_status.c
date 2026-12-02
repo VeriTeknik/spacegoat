@@ -51,6 +51,8 @@ void sg_status_init(sg_status *s, int confirmed) {
 void sg_status_clock_synced(sg_status *s) { s->resync = 0; }
 
 void sg_status_confirm(sg_status *s) {
+  /* Only a name that is on the screen can be confirmed. */
+  if (!s->have || s->confirmed) return;
   s->confirmed = 1;
   drop_data(s);
   s->fault = SG_SVIEW_CONNECTING;

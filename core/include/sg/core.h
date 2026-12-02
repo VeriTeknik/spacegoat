@@ -288,7 +288,7 @@ void sg_status_clock_synced(sg_status *s);
 /* Returns SG_EV_* bits. `jitter` is a random number; it only ever lengthens a wait, by at most a quarter. */
 unsigned sg_status_on_reply(sg_status *s, const sg_status_reply *reply, uint64_t now_s, uint32_t jitter);
 /* The person confirmed the company on the device (store that first). Nothing is shown from the answers read
- * before: the status is asked for again at once. */
+ * before: the status is asked for again at once. Does nothing unless a name is held to be confirmed. */
 void sg_status_confirm(sg_status *s);
 /* Until when, on the monotonic clock, what is held may stand on a screen; 0 when nothing is held. For a board
  * whose loop can be held up by a slow request: it takes the status off the screen at that moment by other means. */

@@ -93,6 +93,16 @@ static void test_confirmation(void) {
   CHECK_INT(s.body.count, 3);
   CHECK_STR(s.body.items[0].name, "web-1");
 
+  /* There is nothing to confirm while no name is shown: a refused device stays refused. */
+  sg_status_init(&s, 0);
+  reply(&s, 401, "", 0);
+  sg_status_clock_synced(&s);
+  reply(&s, 401, "", 1);
+  sg_status_confirm(&s);
+  CHECK_INT(s.confirmed, 0);
+  CHECK_INT(s.view, SG_SVIEW_REFUSED);
+  CHECK_INT(sg_status_next(&s, 2, 1), SG_STATUS_WAIT);
+
   /* A device that was confirmed before starts confirmed. */
   sg_status_init(&s, 1);
   CHECK_INT(reply(&s, 200, CALM, 5), 0);

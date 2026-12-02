@@ -162,7 +162,9 @@ int name_block(const char *text, int x, int y, int width, const lgfx::IFont *fon
   const unsigned char *p = (const unsigned char *)text;
   int lines = 0;
   M5.Display.setFont(font);
-  M5.Display.setTextColor(color, TFT_BLACK);
+  /* No background colour: the lines stand closer than the font's cell is tall, and a background box behind each
+   * glyph would paint over the tails and cedillas of the line above. The screen was cleared before. */
+  M5.Display.setTextColor(color);
   while (*p && lines < max_lines) {
     unsigned cp = 0;
     int used = decode(p, &cp);
@@ -435,7 +437,12 @@ extern "C" void sg_ui_company_confirm(const char *company, const char *fingerpri
   } else {
     /* Five lines of the small font hold 64 of its widest letters, and end above the fingerprint. */
     drawable(company, sg_font_helvR10_te, name, sizeof name);
-    name_block(name, 10, y, W - 20, text_font(), TFT_WHITE, 5, 17, true, &whole);
+    y = name_block(name, 10, y, W - 20, text_font(), TFT_WHITE, 5, 17, true, &whole);
+    /* Five lines hold every name of ordinary letters. One that still does not fit says so. */
+    if (!whole) {
+      M5.Display.setTextColor(TFT_YELLOW);
+      M5.Display.drawString("...", 10, y - 4);
+    }
   }
   M5.Display.setFont(&fonts::FreeMonoBold9pt7b);
   M5.Display.setTextColor(TFT_CYAN, TFT_BLACK);

@@ -399,7 +399,12 @@ void app_main(void) {
       } else {
         switch (status.view) {
           case SG_SVIEW_CONFIRM:
-            if (!status.have) break;
+            if (!status.have) {
+              if (status_shown != -2) sg_ui_offline(SG_T_UNREACHABLE);
+              status_shown = -2;
+              status_reason = SG_T_UNREACHABLE;
+              break;
+            }
             if (status_shown != SG_SVIEW_CONFIRM || strcmp(shown_company, status.body.company) != 0) {
               sg_ui_company_confirm(status.body.company, fingerprint);
               memcpy(shown_company, status.body.company, sizeof shown_company);
@@ -417,8 +422,13 @@ void app_main(void) {
             break;
           case SG_SVIEW_STATUS: {
             int64_t ms;
-            /* Never a status screen over data that is gone, whatever the view says. */
-            if (!status.have) break;
+            /* Never a status screen over data that is gone, whatever the view says: the screen says so instead. */
+            if (!status.have) {
+              if (status_shown != -2) sg_ui_offline(SG_T_UNREACHABLE);
+              status_shown = -2;
+              status_reason = SG_T_UNREACHABLE;
+              break;
+            }
             ms = esp_timer_get_time() / 1000;
             bool flash = sg_uptime_s() < flash_until && (ms / FLASH_HALF_MS) % 2 == 0;
             sg_ui_status(&status.body, (unsigned)(ms / ITEM_TURN_MS), (uint64_t)time(NULL), flash);
