@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# A development CA is embedded under one fixed name, whatever the file is called.
+set(embed "")
+if(CONFIG_SG_DEV_EXTRA_CA)
+  configure_file("${CONFIG_SG_DEV_EXTRA_CA}" "${CMAKE_BINARY_DIR}/sg_dev_ca.pem" COPYONLY)
+  list(APPEND embed "${CMAKE_BINARY_DIR}/sg_dev_ca.pem")
+endif()
+
+idf_component_register(
+  SRCS "app_main.c" "storage.c" "net.c" "hub_client.c" "setup_ap.c" "sg_strings.c" "ui.cpp" "third_party/u8g2_fonts/sg_fonts.c"
+  INCLUDE_DIRS "."
+  PRIV_REQUIRES sg_core nvs_flash esp_wifi esp_netif esp_event esp_http_client esp_http_server esp-tls mbedtls esp_timer lwip
+  EMBED_TXTFILES ${embed})
+
+# The hub origin is checked when the project is configured: a device must never be built to talk plain HTTP.
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+  if(NOT CONFIG_SG_HUB_URL MATCHES "^https://[A-Za-z0-9.-]+(:[0-9]+)?$")
+    message(FATAL_ERROR "CONFIG_SG_HUB_URL must be set to https://host[:port] without a path (got: '${CONFIG_SG_HUB_URL}')")
+  endif()
+endif()

@@ -1,0 +1,8 @@
+build/
+build-*/
+sdkconfig
+sdkconfig.old
+sdkconfig.ci
+sdkconfig.refuse
+managed_components/
+*.local
