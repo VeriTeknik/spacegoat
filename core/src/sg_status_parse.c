@@ -428,6 +428,11 @@ static int read_v1(const char *body, size_t len, sg_status_body *out) {
   if (!is_pair(out->level, out->label)) return 0;
   /* Stale monitoring data is never calm: a body that says both is not believed. */
   if (out->level == SG_LEVEL_CALM && !out->fresh) return 0;
+  if (!out->show_names) {
+    /* The person chose not to have service names on this device: none is kept, whatever was sent. */
+    size_t i;
+    for (i = 0; i < SG_STATUS_ITEMS_MAX; i++) memset(out->items[i].name, 0, sizeof out->items[i].name);
+  }
   if (out->level != SG_LEVEL_CRITICAL) {
     out->item_count = 0;
     memset(out->items, 0, sizeof out->items);

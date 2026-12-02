@@ -47,6 +47,9 @@ sg_status_action sg_status_next(sg_status *s, uint64_t now_s, int clock_known) {
     drop_data(s);
     if (s->fault == SG_SVIEW_CONNECTING) s->fault = SG_SVIEW_UNREACHABLE;
   }
+  /* No wait is longer than the longest one this file plans; one that is was planned on a clock that has since
+   * run backwards, and is dropped. */
+  if (s->next_at > now_s + SG_STATUS_BACKOFF_MAX_S + SG_STATUS_BACKOFF_MAX_S / 4u) s->next_at = now_s;
   set_view(s);
   if (!clock_known) {
     if (!s->have) s->view = SG_SVIEW_NO_CLOCK;
@@ -71,6 +74,7 @@ static void back_off(sg_status *s, uint64_t now_s, uint32_t jitter, sg_status_vi
 /* A status body was read. */
 static unsigned accept(sg_status *s, const sg_status_body *parsed, uint64_t now_s) {
   unsigned events = 0;
+  const int had = s->have;
   uint32_t pace = parsed->next_poll_s;
   if (pace < SG_STATUS_POLL_MIN_S) pace = SG_STATUS_POLL_MIN_S;
   if (pace > SG_STATUS_POLL_MAX_S) pace = SG_STATUS_POLL_MAX_S;
@@ -90,6 +94,9 @@ static unsigned accept(sg_status *s, const sg_status_body *parsed, uint64_t now_
   if (parsed->level == SG_LEVEL_CRITICAL) {
     if (!s->alert_critical || parsed->count > s->alert_count) {
       events |= SG_EV_ALERT_CRITICAL;
+      s->reminder_at = now_s + SG_STATUS_REMINDER_S;
+    } else if (!had) {
+      /* Still critical after a time the hub could not be read: the reminders start over, not at once. */
       s->reminder_at = now_s + SG_STATUS_REMINDER_S;
     }
     s->alert_critical = 1;
@@ -144,6 +151,7 @@ unsigned sg_status_on_reply(sg_status *s, const sg_status_reply *reply, uint64_t
     sg_wipe(&parsed, sizeof parsed);
   } else if (reply->http_status == 429 && reply->retry_after_s > 0) {
     uint32_t step = reply->retry_after_s > SG_STATUS_BACKOFF_MAX_S ? SG_STATUS_BACKOFF_MAX_S : reply->retry_after_s;
+    if (step < SG_STATUS_POLL_MIN_S) step = SG_STATUS_POLL_MIN_S;
     s->fault = SG_SVIEW_BUSY;
     wait_for(s, now_s, step, jitter);
   } else if (reply->http_status == 429 || reply->http_status == 503) {

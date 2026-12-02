@@ -221,6 +221,14 @@ static void test_items(void) {
   CHECK_STR(out.items[0].name, "");
   CHECK_INT(parse(item("\"kind\":\"vps\",\"name\":\"\",\"since\":\"2026-12-01T09:12:00.000Z\"")), SG_PARSE_MALFORMED);
 
+  /* "Show service names" off: no name is kept, whatever the body carries. */
+  CHECK_INT(parse("{" V1 "," CO "," CRIT "," MON "," FRESH ",\"showNames\":false," GEN "," POLL "}"), SG_PARSE_OK);
+  CHECK_INT(out.show_names, 0);
+  CHECK_INT(out.item_count, 1);
+  CHECK_STR(out.items[0].name, "");
+  CHECK_INT(parse("{\"showNames\":false," V1 "," CO "," CRIT "," MON "," FRESH "," GEN "," POLL "}"), SG_PARSE_OK);
+  CHECK_STR(out.items[0].name, "");
+
   /* The time is the one format the hub writes. */
   CHECK_INT(parse(item("\"kind\":\"vps\",\"name\":\"a\",\"since\":\"2026-12-01T09:12:00.00Z\"")), SG_PARSE_MALFORMED);
   CHECK_INT(parse(item("\"kind\":\"vps\",\"name\":\"a\",\"since\":\"2026-12-01T09:12:00.0000Z\"")), SG_PARSE_MALFORMED);

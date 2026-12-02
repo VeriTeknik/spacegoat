@@ -111,8 +111,12 @@ static void test_pace(void) {
   CHECK_INT(sg_status_next(&s, 200 + SG_STATUS_POLL_MIN_S, 1), SG_STATUS_POLL);
   reply(&s, 200, calm_poll("86400"), 300);
   CHECK_INT(sg_status_next(&s, 300 + SG_STATUS_POLL_MAX_S - 1, 1), SG_STATUS_WAIT);
-  CHECK_INT(s.have, 0); /* and by then the data is long stale */
   CHECK_INT(sg_status_next(&s, 300 + SG_STATUS_POLL_MAX_S, 1), SG_STATUS_POLL);
+  /* The slowest pace still asks twice before the data would go stale: a hub cannot make a device that it
+   * answers show "cannot be read". */
+  CHECK(2 * SG_STATUS_POLL_MAX_S <= SG_STATUS_STALE_S);
+  CHECK_INT(s.have, 1);
+  CHECK_INT(s.view, SG_SVIEW_STATUS);
 }
 
 static void test_back_off(void) {
@@ -194,6 +198,11 @@ static void test_retry_after(void) {
   sg_status_on_reply(&s, &r, 200, 0);
   CHECK_INT(sg_status_next(&s, 200 + 299, 1), SG_STATUS_WAIT);
   CHECK_INT(sg_status_next(&s, 200 + 300, 1), SG_STATUS_POLL);
+  /* ... nor make it ask every second. */
+  r.retry_after_s = 1;
+  sg_status_on_reply(&s, &r, 1000, 0);
+  CHECK_INT(sg_status_next(&s, 1000 + SG_STATUS_POLL_MIN_S - 1, 1), SG_STATUS_WAIT);
+  CHECK_INT(sg_status_next(&s, 1000 + SG_STATUS_POLL_MIN_S, 1), SG_STATUS_POLL);
   /* Only a 429 carries it. */
   r = http(503, "");
   r.retry_after_s = 200;
@@ -240,6 +249,10 @@ static void test_stale(void) {
   /* An answer brings it back. */
   reply(&s, 200, CALM, 4001);
   CHECK_INT(s.view, SG_SVIEW_STATUS);
+  /* A wait planned on the clock before it ran backwards does not hold the device for hours. */
+  sg_status_init(&s, 1);
+  reply(&s, 503, "", 100000);
+  CHECK_INT(sg_status_next(&s, 500, 1), SG_STATUS_POLL);
 }
 
 static void test_refused(void) {
@@ -354,6 +367,15 @@ static void test_reminders(void) {
   /* No reminder for data that is no longer shown. */
   sg_status_next(&s, 4015 + SG_STATUS_REMINDER_S + SG_STATUS_STALE_S, 1);
   CHECK_INT(sg_status_reminder_due(&s, 4015 + 3 * SG_STATUS_REMINDER_S), 0);
+  /* A headline that is still critical when the hub can be read again is not greeted with a reminder at once. */
+  sg_status_init(&s, 1);
+  reply(&s, 200, crit(1), 0);
+  sg_status_next(&s, 5000, 1);
+  CHECK_INT(s.have, 0);
+  CHECK_INT(reply(&s, 200, crit(1), 5000), 0);
+  CHECK_INT(sg_status_reminder_due(&s, 5000), 0);
+  reply(&s, 200, crit(1), 5000 + SG_STATUS_REMINDER_S);
+  CHECK_INT(sg_status_reminder_due(&s, 5000 + SG_STATUS_REMINDER_S), 1);
   /* A touch while nothing is wrong silences nothing later. */
   sg_status_init(&s, 1);
   reply(&s, 200, CALM, 0);

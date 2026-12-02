@@ -111,11 +111,11 @@ The device does not follow a redirect and does not relax certificate verificatio
 
 | Answer | Meaning | The device |
 |---|---|---|
-| `200` and a version 1 body (7.3) | The status | Shows it; asks again after `nextPollSeconds`, kept between 5 and 300 seconds |
+| `200` and a version 1 body (7.3) | The status | Shows it; asks again after `nextPollSeconds`, kept between 5 and 30 seconds (half of the 60 seconds a status is shown for, 7.5) |
 | `200` and a body whose `v` it does not know | A newer contract | Shows no status and says that its software needs an update; asks again every 5 minutes |
 | `200` and anything else | Not a status | As for 503; nothing of the body is used |
-| `401 {"error":"unauthorized"}` | Refused; the service does not say why | Sets its clock again and asks once more. A second 401 in a row: it erases what it knew of the company, shows "refused" and asks again every 5 minutes |
-| `429` | Too many requests | Waits for `Retry-After` when it is a number of seconds (at most 300), otherwise as for 503 |
+| `401 {"error":"unauthorized"}` | Refused; the service does not say why | Sets its clock again and asks once more. A second 401 with no answer read in between (a 503 or a lost connection in between does not count as one): it erases what it knew of the company, shows "refused" and asks again every 5 minutes |
+| `429` | Too many requests | Waits for `Retry-After` when it is a number of seconds (at least 5, at most 300), otherwise as for 503 |
 | `503`, `404`, anything else | Not now | Backs off: 10 seconds, doubling to 5 minutes, plus up to a quarter at random |
 | no answer, or a certificate that does not verify | | Backs off the same way and says which of the two it was |
 
@@ -141,7 +141,7 @@ At most 2048 bytes, UTF-8, sent without white space:
 | `headline.items` | At most 5, filled only when the level is `critical`: `kind`, `name` (1 to 48 code points, or `null`), `since` |
 | `monitored` | `total`, `reachable`, `notLive`: non-negative integers |
 | `fresh` | Whether the monitoring data is current. Never `false` with the level `calm` |
-| `showNames` | The device's "show service names" setting; `false` means every item name is `null` |
+| `showNames` | The device's "show service names" setting; `false` means every item name is `null`, and a device keeps no name then even if one is sent |
 | `generatedAt`, `items[].since` | Exactly `YYYY-MM-DDTHH:MM:SS.fffZ` |
 | `nextPollSeconds` | A non-negative integer |
 
@@ -187,5 +187,5 @@ A service cannot enforce this step; it is a duty of the device software, and the
 
 - One sound when the level becomes critical, and again when `count` grows while it is critical.
 - One sound when a critical level gives way to `calm` or `decision_pending`. A change to `unknown` is not a recovery and makes no sound.
-- While the level stays critical, a short reminder every 10 minutes. A touch on the screen silences the reminders until the level stops being critical. Nothing is sent to the service.
+- While the level stays critical, a short reminder every 10 minutes; after a time the hub could not be read, the 10 minutes start over. A touch on the screen silences the reminders until the level stops being critical. Nothing is sent to the service.
 - No sound for a pending decision, for unknown, for a hub that cannot be read, for a refusal, or before the company is confirmed.

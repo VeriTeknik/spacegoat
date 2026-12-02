@@ -223,7 +223,8 @@ typedef enum {
 sg_parse_result sg_status_parse(const char *body, size_t len, sg_status_body *out);
 
 #define SG_STATUS_POLL_MIN_S 5u
-#define SG_STATUS_POLL_MAX_S 300u
+/* Half of SG_STATUS_STALE_S: a hub that answers is asked twice before what it said would go stale. */
+#define SG_STATUS_POLL_MAX_S 30u
 #define SG_STATUS_BACKOFF_MIN_S 10u
 #define SG_STATUS_BACKOFF_MAX_S 300u
 /* Without an answer for this long, what the device knew is no longer shown. */
