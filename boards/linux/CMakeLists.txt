@@ -7,8 +7,10 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(SG_BACKEND "headless" CACHE STRING "headless, sdl or drm")
 
-# LVGL, pinned to the commit of release v9.6.0. A local checkout can be given with -DSG_LVGL_DIR=...
+# LVGL, pinned to the commit of release v9.6.0 and to the digest of its archive: what is fetched is checked before it
+# is built. A local checkout can be given with -DSG_LVGL_DIR=...
 set(SG_LVGL_COMMIT 80ca777e37a2b176770726a02e07a6fb79ef0b39)
+set(SG_LVGL_SHA256 1c10f77b8e5e7776366d56de5645958f3312b3926b71a2a811d819fc0ad0cbaa)
 set(LV_BUILD_CONF_PATH ${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h CACHE PATH "" FORCE)
 set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
 set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -22,7 +24,7 @@ if(SG_LVGL_DIR)
   add_subdirectory(${SG_LVGL_DIR} lvgl EXCLUDE_FROM_ALL)
 else()
   include(FetchContent)
-  FetchContent_Declare(lvgl GIT_REPOSITORY https://github.com/lvgl/lvgl.git GIT_TAG ${SG_LVGL_COMMIT} GIT_SHALLOW FALSE)
+  FetchContent_Declare(lvgl URL https://github.com/lvgl/lvgl/archive/${SG_LVGL_COMMIT}.tar.gz URL_HASH SHA256=${SG_LVGL_SHA256})
   FetchContent_MakeAvailable(lvgl)
 endif()
 
