@@ -57,6 +57,15 @@ size_t sg_request_message(const char *principal, const char *method, const char 
 int sg_sign_request(const sg_identity *id, const char *principal, const char *method, const char *path,
                     const char *timestamp, const uint8_t *body, size_t body_len, char sig_out[87]);
 
+/* The id of a paired device as the hub writes it: 36 characters, lower-case hex, hyphens at 8, 13, 18 and 23. */
+int sg_is_device_id(const char *s);
+#define SG_DEVICE_PRINCIPAL_LEN 43
+/* "device:<id>", the principal a paired device signs with. Returns 0, or -1 and an empty string when `device_id`
+ * is not a device id. */
+int sg_device_principal(const char *device_id, char out[SG_DEVICE_PRINCIPAL_LEN + 1]);
+/* The path a paired device reads its company's status from: no query string, no body. */
+#define SG_STATUS_PATH "/api/ops/devices/status"
+
 /* ---- pairing code and key fingerprint ---- */
 
 #define SG_CODE_LEN 8

@@ -78,3 +78,24 @@ int sg_sign_request(const sg_identity *id, const char *principal, const char *me
   sg_b64url(sig_out, signature, 64);
   return 0;
 }
+
+int sg_is_device_id(const char *s) {
+  size_t i;
+  for (i = 0; i < 36; i++) {
+    char ch = s[i];
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (ch != '-') return 0;
+    } else if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) {
+      return 0;
+    }
+  }
+  return s[36] == 0;
+}
+
+int sg_device_principal(const char *device_id, char out[SG_DEVICE_PRINCIPAL_LEN + 1]) {
+  out[0] = 0;
+  if (!sg_is_device_id(device_id)) return -1;
+  memcpy(out, "device:", 7);
+  memcpy(out + 7, device_id, 37);
+  return 0;
+}
