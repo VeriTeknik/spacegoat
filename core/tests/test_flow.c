@@ -47,13 +47,25 @@ static void rig_init(rig *r, const char *code, const char *device_id, const char
   r->t.net_up = 1;
   sg_flow_init(&r->f, code, device_id, confirmed, random_byte, NULL, hold_resets);
 }
+static sg_flow_view view(rig *r);
+/* A turn of a board's loop: step, then draw. */
 static sg_job step(rig *r) {
   sg_job job;
   r->t.input = SG_IN_NONE;
   job = sg_flow_step(&r->f, &r->t);
+  view(r);
   return job;
 }
 static sg_job press(rig *r, sg_input input) {
+  sg_job job;
+  r->t.input = input;
+  job = sg_flow_step(&r->f, &r->t);
+  r->t.input = SG_IN_NONE;
+  view(r);
+  return job;
+}
+/* The input arrives before the board drew again. */
+static sg_job press_undrawn(rig *r, sg_input input) {
   sg_job job;
   r->t.input = input;
   job = sg_flow_step(&r->f, &r->t);
@@ -222,6 +234,9 @@ static void test_paired_stores_device_id_then_erases_code(void) {
   enroll_answer(&r, 200, ENROLLED_BODY);
   /* Not a paired device until the id is stored: no status request, no sound. */
   CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  /* Whatever confirmation storage still holds goes before the new id is stored. */
+  CHECK_INT(step(&r), SG_JOB_ERASE_CONFIRMED);
+  done_ok(&r, SG_JOB_ERASE_CONFIRMED, 1);
   CHECK_INT(step(&r), SG_JOB_STORE_DEVICE_ID);
   CHECK_STR(sg_flow_device_id(&r.f), ID);
   CHECK_INT(view(&r).screen, SG_SCREEN_CONNECTING);
@@ -238,8 +253,22 @@ static void test_device_id_that_cannot_be_stored_halts(void) {
   rig_init(&r, "ACDEFGHJ", NULL, NULL, 1);
   CHECK_INT(step(&r), SG_JOB_ENROLL);
   enroll_answer(&r, 200, ENROLLED_BODY);
+  CHECK_INT(step(&r), SG_JOB_ERASE_CONFIRMED);
+  done_ok(&r, SG_JOB_ERASE_CONFIRMED, 1);
   CHECK_INT(step(&r), SG_JOB_STORE_DEVICE_ID);
   done_ok(&r, SG_JOB_STORE_DEVICE_ID, 0);
+  CHECK_INT(view(&r).screen, SG_SCREEN_HALT);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+}
+
+static void test_old_confirmation_that_cannot_be_erased_halts(void) {
+  rig r;
+  rig_init(&r, "ACDEFGHJ", NULL, NULL, 1);
+  CHECK_INT(step(&r), SG_JOB_ENROLL);
+  enroll_answer(&r, 200, ENROLLED_BODY);
+  CHECK_INT(step(&r), SG_JOB_ERASE_CONFIRMED);
+  done_ok(&r, SG_JOB_ERASE_CONFIRMED, 0);
+  /* The new id is not stored beside a confirmation that may still be there. */
   CHECK_INT(view(&r).screen, SG_SCREEN_HALT);
   CHECK_INT(step(&r), SG_JOB_NONE);
 }
@@ -357,7 +386,7 @@ static void test_confirm_needs_the_name_on_the_screen(void) {
   rig_init(&r, NULL, ID, NULL, 1);
   CHECK_INT(step(&r), SG_JOB_STATUS);
   status_answer(&r, 200, CALM);
-  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_NONE);
+  CHECK_INT(press_undrawn(&r, SG_IN_SECONDARY), SG_JOB_NONE);
   CHECK_INT(view(&r).screen, SG_SCREEN_CONFIRM);
   CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_STORE_CONFIRMED);
 }
@@ -368,6 +397,8 @@ static void test_confirmation_stored_after_the_name_went(void) {
   CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_STORE_CONFIRMED);
   pass(&r, 90);
   /* The person confirmed the name they saw, and storage now says so: the device is confirmed. */
+  step(&r);
+  CHECK_INT(view(&r).screen, SG_SCREEN_OFFLINE);
   done_ok(&r, SG_JOB_STORE_CONFIRMED, 1);
   CHECK(view(&r).company == NULL);
   CHECK(until_job(&r, SG_JOB_STATUS, 400));
@@ -433,8 +464,8 @@ static void test_a_press_before_the_screen_is_not_an_answer(void) {
   done_ok(&r, SG_JOB_CLOCK, 1);
   CHECK_INT(step(&r), SG_JOB_STATUS);
   status_answer(&r, 401, NULL);
+  CHECK_INT(press_undrawn(&r, SG_IN_PRIMARY), SG_JOB_NONE);
   CHECK_INT(view(&r).screen, SG_SCREEN_REFUSED);
-  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_NONE);
   CHECK_STR(sg_flow_device_id(&r.f), ID);
   CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_ERASE_PAIRING);
 }
@@ -445,6 +476,8 @@ static void test_stale_confirmation_in_storage_is_not_carried_to_a_new_pairing(v
   rig_init(&r, "ACDEFGHJ", NULL, ID, 1);
   CHECK_INT(step(&r), SG_JOB_ENROLL);
   enroll_answer(&r, 200, ENROLLED_BODY);
+  CHECK_INT(step(&r), SG_JOB_ERASE_CONFIRMED);
+  done_ok(&r, SG_JOB_ERASE_CONFIRMED, 1);
   CHECK_INT(step(&r), SG_JOB_STORE_DEVICE_ID);
   done_ok(&r, SG_JOB_STORE_DEVICE_ID, 1);
   CHECK_INT(step(&r), SG_JOB_ERASE_CODE);
@@ -462,7 +495,7 @@ static void test_correct_is_about_the_name_that_was_shown(void) {
   CHECK_INT(step(&r), SG_JOB_STATUS);
   status_answer(&r, 200, OTHER_CALM);
   /* The name changed under the finger: this press confirms nothing. */
-  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_NONE);
+  CHECK_INT(press_undrawn(&r, SG_IN_SECONDARY), SG_JOB_NONE);
   CHECK_STR(view(&r).company, "Other Ltd");
   CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_STORE_CONFIRMED);
 }
@@ -609,6 +642,106 @@ static void test_a_waiting_confirmation_is_dropped_when_its_screen_goes(void) {
   CHECK_INT(view(&r).screen, SG_SCREEN_OFFLINE);
 }
 
+/* Storage as a board keeps it, doing the jobs as the header says. */
+typedef struct { char code[SG_CODE_LEN + 1], id[37], confirmed[37]; } disk;
+static void do_storage_job(rig *r, disk *d, sg_job job) {
+  switch (job) {
+    case SG_JOB_STORE_CODE: strcpy(d->code, sg_flow_code(&r->f)); break;
+    case SG_JOB_ERASE_CODE: d->code[0] = 0; break;
+    case SG_JOB_ERASE_CONFIRMED: d->confirmed[0] = 0; break;
+    case SG_JOB_STORE_DEVICE_ID: strcpy(d->id, sg_flow_device_id(&r->f)); break;
+    case SG_JOB_STORE_CONFIRMED: strcpy(d->confirmed, sg_flow_device_id(&r->f)); break;
+    case SG_JOB_ERASE_PAIRING: d->confirmed[0] = 0; d->id[0] = 0; break;
+    default: return;
+  }
+  done_ok(r, job, 1);
+}
+static void boot(rig *r, const disk *d) {
+  rig_init(r, d->code[0] ? d->code : NULL, d->id[0] ? d->id : NULL, d->confirmed[0] ? d->confirmed : NULL, 1);
+}
+
+static void test_a_confirmation_left_in_storage_does_not_survive_a_new_pairing_and_a_restart(void) {
+  rig r;
+  disk d;
+  unsigned i;
+  /* A power cut during "pair again" left a confirmation without a pairing; the hub hands out the same id. */
+  memset(&d, 0, sizeof d);
+  strcpy(d.confirmed, ID);
+  boot(&r, &d);
+  for (i = 0; i < 40 && !d.id[0]; i++) {
+    sg_job job = step(&r);
+    if (job == SG_JOB_ENROLL) enroll_answer(&r, 200, ENROLLED_BODY);
+    else do_storage_job(&r, &d, job);
+  }
+  CHECK_STR(d.id, ID);
+  CHECK_STR(d.confirmed, "");
+  /* The power goes before anyone answered the question. */
+  boot(&r, &d);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  CHECK_INT(view(&r).screen, SG_SCREEN_CONFIRM);
+  CHECK(view(&r).status == NULL);
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+}
+
+static void test_a_hold_takes_back_what_was_waiting(void) {
+  rig r;
+  rig_asking(&r);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_NONE);
+  status_answer(&r, 200, CRIT);
+  /* "Correct" was waiting; the hold opens the reset question in its place. */
+  CHECK_INT(press_undrawn(&r, SG_IN_HOLD), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_NONE);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_CONFIRM);
+}
+
+static void test_shown_until_for_a_board_that_waits(void) {
+  rig r;
+  rig_init(&r, "ACDEFGHJ", NULL, NULL, 1);
+  step(&r);
+  CHECK_INT(sg_flow_shown_until(&r.f), 0);
+  rig_reading(&r, CALM);
+  CHECK_INT(sg_flow_shown_until(&r.f), 1000 + SG_STATUS_STALE_S);
+  press(&r, SG_IN_HOLD);
+  /* Nothing of the company is on the reset question. */
+  CHECK_INT(sg_flow_shown_until(&r.f), 0);
+  rig_asking(&r);
+  CHECK_INT(sg_flow_shown_until(&r.f), 1000 + SG_STATUS_STALE_S);
+}
+
+static void test_a_result_without_a_result(void) {
+  rig r;
+  rig_reading(&r, CALM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  sg_flow_done(&r.f, SG_JOB_STATUS, NULL, &r.t);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+}
+
+static void test_items_turn_within_their_count(void) {
+  rig r;
+  rig_reading(&r, CRIT);
+  r.t.mono_ms = 4000u * 7u;
+  CHECK_INT(view(&r).item_index, 0); /* one item */
+}
+
+static void test_nothing_is_kept_behind_a_stop(void) {
+  rig r;
+  size_t i;
+  int clean = 1;
+  rig_asking(&r);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_STORE_CONFIRMED);
+  done_ok(&r, SG_JOB_STORE_CONFIRMED, 0);
+  for (i = 0; i < sizeof r.f.status; i++) if (((const unsigned char *)&r.f.status)[i]) clean = 0;
+  for (i = 0; i < sizeof r.f.shown_company; i++) if (r.f.shown_company[i]) clean = 0;
+  CHECK(clean);
+}
+
 static void test_wipe_that_failed_halts(void) {
   rig r;
   rig_asking(&r);
@@ -698,6 +831,8 @@ static void test_refused_pairs_again_by_hand(void) {
   /* The old confirmation does not carry over to the same id, should the hub hand it out again. */
   CHECK_INT(step(&r), SG_JOB_ENROLL);
   enroll_answer(&r, 200, ENROLLED_BODY);
+  CHECK_INT(step(&r), SG_JOB_ERASE_CONFIRMED);
+  done_ok(&r, SG_JOB_ERASE_CONFIRMED, 1);
   CHECK_INT(step(&r), SG_JOB_STORE_DEVICE_ID);
   done_ok(&r, SG_JOB_STORE_DEVICE_ID, 1);
   CHECK_INT(step(&r), SG_JOB_ERASE_CODE);
@@ -736,14 +871,11 @@ static void test_tones_flash_and_turns(void) {
   r.t.mono_ms = 800;
   CHECK_INT(view(&r).flash_on, 1);
   CHECK_INT(view(&r).item_index, 0);
-  r.t.mono_ms = 4000;
-  CHECK_INT(view(&r).item_index, 1);
   r.t.mono_ms = 8000;
   r.t.now_s += 9;
   CHECK_INT(view(&r).flash_on, 1);
   r.t.now_s += 1;
   CHECK_INT(view(&r).flash_on, 0);
-  CHECK_INT(view(&r).item_index, 2);
 
   rig_reading(&r, CRIT);
   sg_flow_take_tones(&r.f);
@@ -751,6 +883,20 @@ static void test_tones_flash_and_turns(void) {
   CHECK_INT(step(&r), SG_JOB_STATUS);
   status_answer(&r, 200, PENDING);
   CHECK_INT(sg_flow_take_tones(&r.f), SG_FLOW_TONE_RECOVERED);
+  CHECK_INT(view(&r).flash_on, 0);
+
+  /* The frame goes with the alert, not only with its 10 seconds. */
+  rig_reading(&r, CRIT);
+  r.t.mono_ms = 0;
+  CHECK_INT(view(&r).flash_on, 1);
+  pass(&r, 5);
+  r.t.mono_ms = 0;
+  CHECK_INT(view(&r).flash_on, 1);
+  /* An answer due at 15 s is not due yet; a 429 earlier in the walk is not needed: ask by hand. */
+  r.f.status.next_at = r.t.now_s;
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CALM);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
   CHECK_INT(view(&r).flash_on, 0);
 
   rig_reading(&r, CRIT);
@@ -883,12 +1029,12 @@ static void test_random_campaign(void) {
         res.status = rnd() % 20u ? &sr : NULL;
         res.ok = 1;
       }
-      if (out == SG_JOB_STORE_CONFIRMED && res.ok) { confirmed_once = 1; confirms++; }
-      if ((out == SG_JOB_ERASE_PAIRING || out == SG_JOB_STORE_DEVICE_ID) && res.ok) confirmed_once = 0;
       if (rnd() % 30u == 0) {
-        sg_job stray = (sg_job)(1u + rnd() % 9u);
+        sg_job stray = (sg_job)(1u + rnd() % 10u);
         if (stray != out) sg_flow_done(&r.f, stray, &res, &r.t); /* a result nobody asked for */
       } else {
+        if (out == SG_JOB_STORE_CONFIRMED && res.ok) { confirmed_once = 1; confirms++; }
+        if ((out == SG_JOB_ERASE_PAIRING || out == SG_JOB_ERASE_CONFIRMED) && res.ok) confirmed_once = 0;
         sg_flow_done(&r.f, out, &res, &r.t);
         if (out == SG_JOB_STATUS && r.f.status_ready && r.f.status.have && r.f.status.last_ok_at == r.t.now_s) last_read_at = r.t.now_s;
         out = SG_JOB_NONE;
@@ -932,6 +1078,7 @@ void test_flow(void) {
   test_pairing_view_counts_down();
   test_paired_stores_device_id_then_erases_code();
   test_device_id_that_cannot_be_stored_halts();
+  test_old_confirmation_that_cannot_be_erased_halts();
   test_one_job_at_a_time();
   test_clock_wait_backs_off();
   test_paired_device_has_no_network_screen();
@@ -952,6 +1099,12 @@ void test_flow(void) {
   test_not_my_company_asks_before_erasing();
   test_cancel_takes_back_an_erase_that_is_still_waiting();
   test_a_waiting_confirmation_is_dropped_when_its_screen_goes();
+  test_a_confirmation_left_in_storage_does_not_survive_a_new_pairing_and_a_restart();
+  test_a_hold_takes_back_what_was_waiting();
+  test_shown_until_for_a_board_that_waits();
+  test_a_result_without_a_result();
+  test_items_turn_within_their_count();
+  test_nothing_is_kept_behind_a_stop();
   test_wipe_that_failed_halts();
   test_hold_opens_reset_only_when_the_board_says_so();
   test_status_keeps_being_read_behind_the_reset_question();

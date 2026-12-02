@@ -349,6 +349,7 @@ typedef enum {
   SG_JOB_STATUS,          /* send the status request for sg_flow_device_id; result.status */
   SG_JOB_STORE_CODE,      /* store sg_flow_code */
   SG_JOB_STORE_DEVICE_ID, /* store sg_flow_device_id */
+  SG_JOB_ERASE_CONFIRMED, /* erase the stored confirmation: given before a new device id is stored */
   SG_JOB_ERASE_CODE,      /* erase the stored code; a failure is not fatal */
   SG_JOB_STORE_CONFIRMED, /* store sg_flow_device_id as the device id whose company was confirmed */
   SG_JOB_ERASE_PAIRING,   /* erase the stored confirmation FIRST, then the stored device id; the key stays */
@@ -385,7 +386,7 @@ typedef struct {
   int32_t remaining_s;          /* SG_SCREEN_PAIRING: seconds until the code is dropped; -1: unknown */
   const char *company;          /* SG_SCREEN_CONFIRM only, else NULL */
   const sg_status_body *status; /* SG_SCREEN_STATUS only, else NULL */
-  unsigned item_index;          /* which item of a critical headline is shown; take it modulo the item count */
+  unsigned item_index;          /* which item of a critical headline is shown; always below its item count, 0 when none */
   int flash_on;
   int has_primary, has_secondary;
 } sg_flow_view;
@@ -405,21 +406,34 @@ typedef struct {
   sg_job out;
   sg_screen shown;
   sg_reason halt_reason;
-  uint8_t hold_resets, status_ready, asking_reset, halted, finished, net_up;
-  uint8_t want_store_id, want_erase_code, want_store_confirmed, want_erase_pairing, want_wipe;
+  uint8_t hold_resets, status_ready, asking_reset, halted, finished;
+  uint8_t want_erase_confirmed, want_store_id, want_erase_code, want_store_confirmed, want_erase_pairing, want_wipe;
 } sg_flow;
 
+/*
+ * How a board uses the flow:
+ * - Every call is made from one thread. A board that sends its requests from a worker hands the result to its
+ *   loop, and the loop calls sg_flow_done. The reply and its body must stay valid until sg_flow_done returns; the
+ *   flow keeps no pointer to them, and the board wipes its buffers afterwards.
+ * - The tick given to sg_flow_done carries the time the job finished, not the time it was handed out: waits and
+ *   back-offs are counted from it.
+ * - After SG_JOB_WIPE_ALL succeeded the board restarts; the flow gives nothing more.
+ */
 /* `code`, `device_id`, `confirmed_id`: what storage holds, or NULL. `hold_resets`: SG_IN_HOLD asks "reset this
  * device?" (a board that opens a setup network on a hold passes 0 and handles the hold itself). */
 void sg_flow_init(sg_flow *f, const char *code, const char *device_id, const char *confirmed_id,
                   uint8_t (*random_byte)(void *ctx), void *random_ctx, int hold_resets);
 /* Call often (several times a second), with the input since the last call. Returns at most one job. */
 sg_job sg_flow_step(sg_flow *f, const sg_flow_tick *t);
-/* The job is finished. A result for a job that is not out is ignored. */
+/* The job is finished. A result for a job that is not out is ignored; `r` NULL is a job that failed. */
 void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow_tick *t);
-/* Everything a board may draw. Ages what it shows by itself: it never shows a status that is too old, even when
- * sg_flow_step was not called in between. Pointers are valid until the next call into the flow. */
-void sg_flow_view_get(const sg_flow *f, const sg_flow_tick *t, sg_flow_view *out);
+/* Everything a board may draw; the board draws it. Ages what it shows by itself: it never shows a status that is
+ * too old, even when sg_flow_step was not called in between. An input is taken as an answer to the screen this
+ * call last returned. Pointers are valid until the next call into the flow. */
+void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out);
+/* Until when, on the monotonic clock, the screen last returned may stand; 0 when nothing on it ages. For a board
+ * whose loop waits inside a job: it takes the screen down at that moment by other means. */
+uint64_t sg_flow_shown_until(const sg_flow *f);
 /* SG_FLOW_TONE_* bits to play; reading clears them. */
 unsigned sg_flow_take_tones(sg_flow *f);
 const char *sg_flow_code(const sg_flow *f);
