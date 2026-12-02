@@ -16,7 +16,9 @@ static sg_raw_input pending;
 
 static void on_key(lv_event_t *e) {
   uint32_t key = lv_event_get_key(e);
-  if (key == LV_KEY_LEFT || key == LV_KEY_RIGHT || key == LV_KEY_NEXT || key == LV_KEY_PREV) pending.kind = SG_RAW_FOCUS_NEXT;
+  /* A hold is never overwritten by what comes in the same turn; of anything else the last one counts. */
+  if (pending.kind == SG_RAW_HOLD) return;
+  if (key == LV_KEY_LEFT || key == LV_KEY_RIGHT || key == LV_KEY_UP || key == LV_KEY_DOWN || key == LV_KEY_NEXT || key == LV_KEY_PREV) pending.kind = SG_RAW_FOCUS_NEXT;
   else if (key == LV_KEY_ENTER) pending.kind = SG_RAW_SELECT;
   else if (key == ' ') pending.kind = SG_RAW_TAP;
   else if (key == 'r' || key == 'R') pending.kind = SG_RAW_HOLD;
@@ -34,26 +36,14 @@ static void on_click(lv_event_t *e) {
 
 static void tone(unsigned tones) { fprintf(stderr, "sg: tone bits %u\n", tones); }
 
-static void *read_file(const char *path, size_t *len) {
-  FILE *f = fopen(path, "rb");
-  long n;
-  void *data;
-  if (!f) return NULL;
-  fseek(f, 0, SEEK_END);
-  n = ftell(f);
-  rewind(f);
-  data = malloc((size_t)n);
-  if (data && fread(data, 1, (size_t)n, f) != (size_t)n) { free(data); data = NULL; }
-  fclose(f);
-  *len = (size_t)n;
-  return data;
+static void log_to_stderr(lv_log_level_t level, const char *text) {
+  (void)level;
+  fputs(text, stderr);
 }
 
 int main(int argc, char **argv) {
   sg_app_config config;
   int w = 800, h = 480, i;
-  size_t ttf_len = 0;
-  void *ttf;
   lv_display_t *disp;
   lv_indev_t *keyboard;
   lv_group_t *group;
@@ -61,8 +51,11 @@ int main(int argc, char **argv) {
 
   memset(&config, 0, sizeof config);
   config.dev_mode = 1;
+  config.create_state_dir = 1; /* a development tool: it may make its own directory */
   config.tone = tone;
   for (i = 1; i + 1 < argc; i += 2) {
+    /* An argument too long for its place is refused, never cut: a cut address is another address. */
+    if (strlen(argv[i + 1]) >= 120) { fprintf(stderr, "%s: the value of %s is too long\n", argv[0], argv[i]); return 2; }
     if (strcmp(argv[i], "--state") == 0) snprintf(config.state_dir, sizeof config.state_dir, "%s", argv[i + 1]);
     else if (strcmp(argv[i], "--hub") == 0) snprintf(config.hub.origin, sizeof config.hub.origin, "%s", argv[i + 1]);
     else if (strcmp(argv[i], "--ca") == 0) snprintf(config.hub.ca_file, sizeof config.hub.ca_file, "%s", argv[i + 1]);
@@ -73,13 +66,13 @@ int main(int argc, char **argv) {
     fprintf(stderr, "usage: %s --state DIR --hub https://host[:port] [--ca FILE] [--lang en] [--size WxH]\n", argv[0]);
     return 2;
   }
-  ttf = read_file(SG_FONT_PATH, &ttf_len);
-  if (!ttf || sg_hub_global_init() != 0) return 2;
+  if (sg_hub_global_init() != 0) return 2;
 
   lv_init();
+  lv_log_register_print_cb(log_to_stderr);
   lv_tick_set_cb(SDL_GetTicks);
   disp = lv_sdl_window_create(w, h);
-  if (!disp || sg_ui_create(disp, ttf, ttf_len) != 0) return 2;
+  if (!disp || sg_ui_create(disp, sg_font_ttf, sg_font_ttf_len) != 0) return 2;
   lv_sdl_mouse_create();
   keyboard = lv_sdl_keyboard_create();
   group = lv_group_create();
@@ -98,6 +91,8 @@ int main(int argc, char **argv) {
     input = pending;
     memset(&pending, 0, sizeof pending);
     sg_app_turn(&input);
+    /* Painted before the next key is read: a key is an answer to what is on the glass, not to what is about to be. */
+    lv_refr_now(disp);
     SDL_Delay(30);
   }
   fprintf(stderr, "sg: the device was erased; start it again to begin as a new device\n");

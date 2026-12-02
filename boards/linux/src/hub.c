@@ -4,6 +4,7 @@
 #include <ctype.h>
 #include <curl/curl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
@@ -24,13 +25,21 @@ int sg_hub_origin_ok(const char *origin) {
   if (!host) return -1;
   if (*p == ':') {
     size_t digits = 0;
-    for (p++; isdigit((unsigned char)*p); p++) digits++;
-    if (!digits || digits > 5) return -1;
+    unsigned long port = 0;
+    for (p++; isdigit((unsigned char)*p); p++) {
+      port = port * 10u + (unsigned long)(*p - '0');
+      digits++;
+    }
+    if (!digits || digits > 5 || port == 0 || port > 65535) return -1;
   }
   return *p == 0 ? 0 : -1;
 }
 
-int sg_hub_global_init(void) { return curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK ? 0 : -1; }
+int sg_hub_global_init(void) {
+  /* A TLS library that finds this in its environment writes the session keys to a file. */
+  unsetenv("SSLKEYLOGFILE");
+  return curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK ? 0 : -1;
+}
 
 static size_t on_body(char *data, size_t size, size_t count, void *ctx) {
   answer *a = ctx;
@@ -97,7 +106,11 @@ static sg_transport exchange(const sg_hub_config *cfg, const sg_identity *id, co
   curl_easy_setopt(curl, CURLOPT_USERAGENT, "");
   curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
   curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-  if (cfg->ca_file[0]) curl_easy_setopt(curl, CURLOPT_CAINFO, cfg->ca_file);
+  if (cfg->ca_file[0]) {
+    /* Instead of the system's roots, not beside them: the directory of roots is switched off as well. */
+    curl_easy_setopt(curl, CURLOPT_CAINFO, cfg->ca_file);
+    curl_easy_setopt(curl, CURLOPT_CAPATH, NULL);
+  }
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, on_body);
   curl_easy_setopt(curl, CURLOPT_WRITEDATA, a);
   curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, on_header);

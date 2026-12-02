@@ -66,6 +66,8 @@ static const char *const tr[] = {
   [SG_T_NO_NETWORK_HOST_HINT] = "Ağ kablosunu takın ya da kablosuz ağı işletim sisteminden kurun.",
   [SG_T_RESET_BODY_HOST] = "Anahtar ve eşleşme silinir. Cihaz yeni bir cihaz olarak başlar; bu geri alınamaz.",
   [SG_T_STOPPED] = "Cihaz durdu",
+  [SG_T_STORAGE_FAULT_HOST] = "Saklama dizini okunamadı ya da yazılamadı. Dizinin var olduğunu ve yalnız bu programın kullanıcısına ait olduğunu kontrol edin.",
+  [SG_T_CONFIG_FAULT] = "Yapılandırma eksik ya da hatalı. Sunucu adresini kontrol edin.",
 };
 static const char *const en[] = {
   [SG_T_DEV_MODE] = "Development mode: storage not encrypted",
@@ -131,6 +133,8 @@ static const char *const en[] = {
   [SG_T_NO_NETWORK_HOST_HINT] = "Plug in the network cable, or set up the wireless network in the operating system.",
   [SG_T_RESET_BODY_HOST] = "The key and the pairing are erased. It starts as a new device; this cannot be undone.",
   [SG_T_STOPPED] = "The device stopped",
+  [SG_T_STORAGE_FAULT_HOST] = "The storage directory could not be read or written. Check that it exists and belongs to this program's user alone.",
+  [SG_T_CONFIG_FAULT] = "The configuration is missing or wrong. Check the server address.",
 };
 _Static_assert(sizeof tr / sizeof tr[0] == SG_T_COUNT, "a Turkish text is missing");
 _Static_assert(sizeof en / sizeof en[0] == SG_T_COUNT, "an English text is missing");

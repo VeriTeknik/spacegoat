@@ -21,8 +21,11 @@ int main(void) {
   if (!mkdtemp(dir)) return 2;
   rmdir(dir);
 
-  /* The directory is made, and only its owner can enter it. */
-  CHECK(sg_store_open(dir) == 0);
+  /* A directory that is not there is a fault: making it would turn a volume that failed to mount into a new
+   * device. Only the installer, or a person who asks for it, makes one. */
+  CHECK(sg_store_open(dir, 0) == -1);
+  CHECK(access(dir, F_OK) != 0);
+  CHECK(sg_store_open(dir, 1) == 0);
   CHECK(stat(dir, &st) == 0 && (st.st_mode & 0777) == 0700);
 
   /* Absent is not a fault. */
@@ -105,15 +108,15 @@ int main(void) {
 
   /* A directory others can enter is refused. */
   CHECK(chmod(dir, 0755) == 0);
-  CHECK(sg_store_open(dir) == -1);
+  CHECK(sg_store_open(dir, 0) == -1);
   CHECK(chmod(dir, 0700) == 0);
-  CHECK(sg_store_open(dir) == 0);
+  CHECK(sg_store_open(dir, 0) == 0);
   /* Not a directory. */
   path_of(path, sizeof path, "file");
   {
     int fd = open(path, O_WRONLY | O_CREAT, 0600);
     close(fd);
-    CHECK(sg_store_open(path) == -1);
+    CHECK(sg_store_open(path, 0) == -1);
     unlink(path);
   }
   rmdir(dir);

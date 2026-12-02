@@ -25,15 +25,21 @@ else()
 endif()
 
 set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
-file(GLOB CORE_SRC ${ROOT}/core/src/*.c)
+file(GLOB CORE_SRC CONFIGURE_DEPENDS ${ROOT}/core/src/*.c)
 add_library(sg_core STATIC ${CORE_SRC} ${ROOT}/core/third_party/monocypher/monocypher.c ${ROOT}/core/third_party/monocypher/monocypher-ed25519.c)
 target_include_directories(sg_core PUBLIC ${ROOT}/core/include PRIVATE ${ROOT}/core/third_party/monocypher)
+# The core's own warnings are the core's test build's business (core/Makefile); the vendored library has none.
 
-add_library(sg_ui STATIC src/ui.c src/backend_headless.c ${ROOT}/boards/common/sg_strings.c)
+# The font is built into the program: a device has no source tree to read it from.
+set(SG_FONT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/IBMPlexSans.ttf)
+set(SG_FONT_C ${CMAKE_CURRENT_BINARY_DIR}/sg_font_ttf.c)
+add_custom_command(OUTPUT ${SG_FONT_C}
+  COMMAND ${CMAKE_COMMAND} -DIN=${SG_FONT} -DOUT=${SG_FONT_C} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+  DEPENDS ${SG_FONT} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
+add_library(sg_ui STATIC src/ui.c src/backend_headless.c ${SG_FONT_C} ${ROOT}/boards/common/sg_strings.c)
 target_include_directories(sg_ui PUBLIC src ${ROOT}/boards/common)
 target_link_libraries(sg_ui PUBLIC sg_core lvgl)
 target_compile_options(sg_ui PRIVATE -Wall -Wextra -Werror -Wshadow)
-target_compile_definitions(sg_ui PUBLIC SG_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/IBMPlexSans.ttf")
 
 add_executable(shots tools/shots.c)
 target_link_libraries(shots sg_ui)

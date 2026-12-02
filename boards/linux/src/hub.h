@@ -10,7 +10,7 @@
 
 typedef struct {
   char origin[SG_HUB_URL_MAX]; /* https://host[:port], nothing after it */
-  char ca_file[256];           /* empty: the system's roots. A development build may name one more root here */
+  char ca_file[256];           /* empty: the system's roots. A development build may name a root to trust INSTEAD of them */
 } sg_hub_config;
 
 /* 0 when `origin` is https://host[:port] and nothing else. A device is never set up to speak plain HTTP. */

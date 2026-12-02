@@ -36,7 +36,9 @@ static struct {
   sg_flow flow;
   char fingerprint[SG_FINGERPRINT_LEN + 1];
   sg_reason fatal; /* SG_REASON_NONE: the flow runs */
-  int focus_secondary, finished;
+  sg_text fatal_text;
+  int focus_secondary, finished, fatal_said;
+  char focus_company[SG_COMPANY_NAME_POINTS * 4 + 1];
   sg_screen last_screen;
   sg_flow_view view;
   pthread_t thread;
@@ -58,6 +60,7 @@ static void *worker(void *arg) {
     else sg_hub_status(&app.config.hub, &app.id, device_id, &work.status, work.status_body);
     sg_wipe(code, sizeof code);
     pthread_mutex_lock(&work.lock);
+    sg_wipe(work.code, sizeof work.code);
     work.todo = SG_JOB_NONE;
     work.finished = job;
     pthread_mutex_unlock(&work.lock);
@@ -91,9 +94,14 @@ static uint8_t random_byte(void *ctx) {
   return entropy(&b, 1) == 0 ? b : 0xff;
 }
 
+/* A clock that keeps counting while the machine sleeps: a status read before a suspend is old after it. */
 static uint64_t monotonic_ms(void) {
   struct timespec ts;
+#ifdef CLOCK_BOOTTIME
+  clock_gettime(CLOCK_BOOTTIME, &ts);
+#else
   clock_gettime(CLOCK_MONOTONIC, &ts);
+#endif
   return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
@@ -164,10 +172,10 @@ void sg_app_start(const sg_app_config *config) {
   app.fatal = SG_REASON_STORAGE;
   if (sg_hub_origin_ok(config->hub.origin) != 0) {
     fprintf(stderr, "sg: the hub address must be https://host[:port]\n");
-    app.fatal = SG_REASON_UNEXPECTED;
+    app.fatal_text = SG_T_CONFIG_FAULT;
     return;
   }
-  if (sg_store_open(config->state_dir) != 0) {
+  if (sg_store_open(config->state_dir, config->create_state_dir) != 0) {
     fprintf(stderr, "sg: the state directory cannot be used (it must belong to this user alone)\n");
     return;
   }
@@ -178,6 +186,10 @@ void sg_app_start(const sg_app_config *config) {
   have_id = sg_store_get(SG_STORE_DEVICE_ID, device_id, sizeof device_id);
   have_confirmed = sg_store_get(SG_STORE_CONFIRMED, confirmed, sizeof confirmed);
   if (have_code == SG_STORE_FAULT || have_id == SG_STORE_FAULT || have_confirmed == SG_STORE_FAULT) return;
+  /* A value that is there but is not what was stored (empty, cut short, damaged) is a fault as well: dropping a
+   * damaged device id would make a paired device ask to be paired again. */
+  if ((have_code != SG_STORE_ABSENT && !sg_is_pairing_code(code)) || (have_id != SG_STORE_ABSENT && !sg_is_device_id(device_id)) ||
+      (have_confirmed != SG_STORE_ABSENT && !sg_is_device_id(confirmed))) return;
   sg_flow_init(&app.flow, have_code > 0 ? code : NULL, have_id > 0 ? device_id : NULL, have_confirmed > 0 ? confirmed : NULL,
                random_byte, NULL, 1);
   sg_wipe(code, sizeof code);
@@ -186,6 +198,12 @@ void sg_app_start(const sg_app_config *config) {
 }
 
 int sg_app_finished(void) { return app.finished; }
+
+const char *sg_app_screen_name(void) {
+  static const char *const names[] = {"starting", "no-network", "pairing", "connecting", "confirm", "status", "offline",
+                                      "refused", "update-needed", "reset-confirm", "halt"};
+  return names[app.view.screen];
+}
 
 /* What the person did, as one of the flow's inputs, on the screen that was last drawn. */
 static sg_input to_flow_input(const sg_raw_input *raw) {
@@ -215,10 +233,16 @@ static sg_input to_flow_input(const sg_raw_input *raw) {
   }
 }
 
+/* The flow counts its waits from the moment a job finished: the time is read again after the work. */
 static void finish(sg_job job, int ok, const sg_flow_tick *tick) {
   sg_flow_result result = {0};
+  sg_flow_tick after = *tick;
+  after.mono_ms = monotonic_ms();
+  after.now_s = after.mono_ms / 1000u;
+  after.wall_unix = (uint64_t)time(NULL);
+  after.input = SG_IN_NONE;
   result.ok = ok;
-  sg_flow_done(&app.flow, job, &result, tick);
+  sg_flow_done(&app.flow, job, &result, &after);
 }
 
 void sg_app_turn(const sg_raw_input *input) {
@@ -239,7 +263,10 @@ void sg_app_turn(const sg_raw_input *input) {
     app.view.remaining_s = -1;
     frame.view = &app.view;
     frame.fingerprint = "";
+    frame.halt_text = app.fatal_text;
     sg_ui_draw(&frame);
+    if (!app.fatal_said && app.config.tone) app.config.tone(SG_FLOW_TONE_ERROR);
+    app.fatal_said = 1;
     return;
   }
 
@@ -300,9 +327,11 @@ void sg_app_turn(const sg_raw_input *input) {
   if (tones && app.config.tone) app.config.tone(tones);
 
   sg_flow_view_get(&app.flow, &tick, &app.view);
-  /* The focus starts on the safe button of every screen. */
-  if (app.view.screen != app.last_screen) app.focus_secondary = 0;
+  /* The focus starts on the safe button of every screen, and goes back to it when the question changes: a
+   * person who had moved it to "correct" for one name has not moved it for the next. */
+  if (app.view.screen != app.last_screen || strcmp(app.focus_company, app.view.company ? app.view.company : "") != 0) app.focus_secondary = 0;
   app.last_screen = app.view.screen;
+  snprintf(app.focus_company, sizeof app.focus_company, "%s", app.view.company ? app.view.company : "");
   frame.view = &app.view;
   frame.fingerprint = app.fingerprint;
   frame.wall_unix = tick.wall_unix;

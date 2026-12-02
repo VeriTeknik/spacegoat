@@ -47,6 +47,7 @@ static shot plain(const char *name, sg_screen screen, sg_reason reason) {
 }
 
 #define LONG_NAME "Çağdaş Öğütülmüş Şeker ve Işıltılı Gıda Ürünleri Sanayi Ticaret A.Ş."
+#define WIDE_NAME "WMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞW"
 #define SOLID_NAME "ÇOKUZUNBOŞLUKSUZBİRŞİRKETADIÇOKUZUNBOŞLUKSUZBİRŞİRKETADIÇOKUZUNBOŞ"
 
 static size_t make_shots(shot *out) {
@@ -79,6 +80,15 @@ static size_t make_shots(shot *out) {
   out[n++] = s;
   s.name = "confirm-solid";
   s.company = SOLID_NAME;
+  out[n++] = s;
+  s.name = "confirm-wide";
+  s.company = WIDE_NAME;
+  out[n++] = s;
+  s.name = "confirm-one-letter";
+  s.company = "A";
+  out[n++] = s;
+  s.name = "confirm-foreign-letters";
+  s.company = "\xE6\x9D\xB1\xE4\xBA\xAC ABC";
   out[n++] = s;
   s = plain("status-calm", SG_SCREEN_STATUS, SG_REASON_NONE);
   s.body = status(SG_LEVEL_CALM, SG_LABEL_ALL_CALM, 7, 0, 1, "Örnek Bilişim A.Ş.");
@@ -125,38 +135,44 @@ static size_t make_shots(shot *out) {
   s = plain("reset-confirm", SG_SCREEN_RESET_CONFIRM, SG_REASON_NONE);
   s.view.has_primary = s.view.has_secondary = 1;
   out[n++] = s;
+  s.name = "reset-confirm-focus-secondary";
+  s.focus_secondary = 1;
+  out[n++] = s;
+  {
+    static const sg_reason reasons[] = {SG_REASON_NO_CLOCK, SG_REASON_NOT_OPEN, SG_REASON_BUSY, SG_REASON_UNREACHABLE, SG_REASON_TLS,
+                                        SG_REASON_UNEXPECTED, SG_REASON_REFUSED, SG_REASON_PAIR_WAITING, SG_REASON_NO_NETWORK};
+    size_t r;
+    for (r = 0; r < sizeof reasons / sizeof reasons[0]; r++) {
+      s = plain("pairing-reason", SG_SCREEN_PAIRING, reasons[r]);
+      s.view.code = "ACDEFGHJ";
+      s.view.remaining_s = r % 2 ? 86399 : 0;
+      out[n++] = s;
+      out[n++] = plain("offline-reason", SG_SCREEN_OFFLINE, reasons[r]);
+    }
+  }
+  s = plain("status-huge-count", SG_SCREEN_STATUS, SG_REASON_NONE);
+  s.body = status(SG_LEVEL_CRITICAL, SG_LABEL_UNREACHABLE, 4294967295u, 5, 1, WIDE_NAME);
+  s.view.item_index = 2;
+  s.view.flash_on = 1;
+  out[n++] = s;
+  out[n++] = plain("halt-rng", SG_SCREEN_HALT, SG_REASON_RNG);
   out[n++] = plain("halt-storage", SG_SCREEN_HALT, SG_REASON_STORAGE);
   return n;
 }
 
-static void *read_file(const char *path, size_t *len) {
-  FILE *f = fopen(path, "rb");
-  long n;
-  void *data;
-  if (!f) return NULL;
-  fseek(f, 0, SEEK_END);
-  n = ftell(f);
-  rewind(f);
-  data = malloc((size_t)n);
-  if (data && fread(data, 1, (size_t)n, f) != (size_t)n) { free(data); data = NULL; }
-  fclose(f);
-  *len = (size_t)n;
-  return data;
-}
-
 int main(int argc, char **argv) {
   static const int sizes[][2] = {{320, 240}, {800, 480}, {1024, 768}, {1920, 1080}};
-  static shot shots[40];
-  size_t count = make_shots(shots), ttf_len = 0, i, k;
-  void *ttf = read_file(SG_FONT_PATH, &ttf_len);
-  int failures = 0, lang, drawn = 0;
-  if (!ttf) { fprintf(stderr, "cannot read the font %s\n", SG_FONT_PATH); return 2; }
+  static shot shots[80];
+  size_t count = make_shots(shots), ttf_len = sg_font_ttf_len, i, k;
+  const void *ttf = sg_font_ttf;
+  int failures = 0, lang, drawn = 0, dev;
   lv_init();
   for (k = 0; k < sizeof sizes / sizeof sizes[0]; k++) {
     int w = sizes[k][0], h = sizes[k][1];
     uint8_t *rgb = calloc((size_t)(w * h), 3);
     lv_display_t *disp = sg_backend_headless(w, h, rgb);
     if (!rgb || !disp || sg_ui_create(disp, ttf, ttf_len) != 0) { fprintf(stderr, "cannot make a %dx%d display\n", w, h); return 2; }
+    for (dev = 0; dev < 2; dev++)
     for (lang = 0; lang < SG_LANG_COUNT; lang++) {
       for (i = 0; i < count; i++) {
         sg_ui_frame frame;
@@ -169,19 +185,37 @@ int main(int argc, char **argv) {
         frame.fingerprint = FP;
         frame.lang = (sg_lang)lang;
         frame.wall_unix = NOW;
-        frame.dev_mode = strcmp(s->name, "pairing") == 0;
+        frame.dev_mode = dev;
         frame.focus_secondary = s->focus_secondary;
         sg_ui_draw(&frame);
         drawn++;
         if (sg_ui_overflowing(where, sizeof where)) {
-          printf("DOES NOT FIT %dx%d %s %s: %s\n", w, h, lang == SG_LANG_EN ? "en" : "tr", s->name, where);
+          printf("DOES NOT FIT %dx%d %s%s %s: %s\n", w, h, lang == SG_LANG_EN ? "en" : "tr", dev ? " dev" : "", s->name, where);
           failures++;
         }
+        /* What must be whole is whole: the item line always ends in its time, the code and the fingerprint are
+         * never cut, and a letter the font does not have is a question mark, not an empty box. */
+        if (s->view.screen == SG_SCREEN_STATUS && s->body.item_count && s->body.items[s->view.item_index].name[0]) {
+          char got[320];
+          const char *tail = lang == SG_LANG_EN ? (s->view.item_index == 2 ? "5 h 7 min" : "12 min") : (s->view.item_index == 2 ? "5 sa 7 dk" : "12 dk");
+          if (!sg_ui_text_of("item", got, sizeof got) || strlen(got) < strlen(tail) || strcmp(got + strlen(got) - strlen(tail), tail) != 0) {
+            printf("ITEM LINE LOST ITS TIME %dx%d %s: \"%s\"\n", w, h, s->name, got);
+            failures++;
+          }
+        }
+        if (strcmp(s->name, "confirm-foreign-letters") == 0) {
+          char got[320];
+          if (!sg_ui_text_of("name", got, sizeof got) || strcmp(got, "?? ABC") != 0) {
+            printf("UNKNOWN LETTERS ARE NOT QUESTION MARKS %dx%d: \"%s\"\n", w, h, got);
+            failures++;
+          }
+        }
+        if (argc > 1 && dev) continue;
         if (argc > 1) {
           char path[512];
           FILE *f;
           lv_refr_now(disp);
-          snprintf(path, sizeof path, "%s/%dx%d-%s-%s.ppm", argv[1], w, h, lang == SG_LANG_EN ? "en" : "tr", s->name);
+          snprintf(path, sizeof path, "%s/%dx%d-%s-%02d-%s.ppm", argv[1], w, h, lang == SG_LANG_EN ? "en" : "tr", (int)i, s->name);
           f = fopen(path, "wb");
           if (!f) { fprintf(stderr, "cannot write %s\n", path); return 2; }
           fprintf(f, "P6\n%d %d\n255\n", w, h);
@@ -209,6 +243,23 @@ int main(int argc, char **argv) {
     if (!sg_ui_overflowing(where, sizeof where)) {
       printf("THE CHECK IS BLIND: a screen with 200 more pixels than it has was reported to fit\n");
       failures++;
+    }
+    lv_obj_delete(extra);
+    if (sg_ui_overflowing(where, sizeof where)) {
+      printf("THE CHECK CRIES WOLF: %s\n", where);
+      failures++;
+    }
+    {
+      /* A one-line label that hides most of its text, inside the screen. */
+      lv_obj_t *cut = lv_label_create(lv_display_get_screen_active(disp));
+      lv_obj_set_floating(cut, true);
+      lv_label_set_long_mode(cut, LV_LABEL_LONG_MODE_DOTS);
+      lv_obj_set_size(cut, 40, 14);
+      lv_label_set_text(cut, "a text that cannot be read in forty pixels");
+      if (!sg_ui_overflowing(where, sizeof where)) {
+        printf("THE CHECK IS BLIND: a label that hides its text was reported to fit\n");
+        failures++;
+      }
     }
     lv_display_delete(disp);
   }

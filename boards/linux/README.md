@@ -30,4 +30,6 @@ Needs CMake, a C compiler, libcurl and, for the window, SDL2. LVGL is fetched at
 
 - The device key is a plain file. A general Linux board has no hardware to protect it: whoever can read the disk can read the key. Revoking the device at the service is the remedy.
 - Erasing a value removes its file; it does not overwrite the flash cells that held it.
+- The state directory is not made by the program on a device: it is made when the software is installed. A directory that is missing (a volume that failed to mount) stops the device instead of turning it into a new one. The two development runners make their own.
+- `--ca FILE` (development) trusts that root instead of the system's roots, not beside them.
 - The program never sets the clock. It waits for the operating system to say the clock is synchronised.

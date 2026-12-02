@@ -16,14 +16,14 @@ static int dir_fd = -1;
 /* The directory itself is synced after a name in it changed: a rename is not on the disk until then. */
 static int sync_dir(void) { return fsync(dir_fd) == 0 ? 0 : -1; }
 
-int sg_store_open(const char *dir) {
+int sg_store_open(const char *dir, int create) {
   struct stat st;
   int fd;
   if (dir_fd >= 0) {
     close(dir_fd);
     dir_fd = -1;
   }
-  if (mkdir(dir, 0700) != 0 && errno != EEXIST) return -1;
+  if (create && mkdir(dir, 0700) != 0 && errno != EEXIST) return -1;
   fd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0) return -1;
   /* Asked of the open directory, not of its name: what was checked is what is used. */
@@ -79,8 +79,12 @@ int sg_store_set(sg_store_key key, const void *value, size_t len) {
     if (n <= 0) break;
     put += (size_t)n;
   }
-  if (put != len || fsync(fd) != 0 || close(fd) != 0) {
-    if (put != len) close(fd);
+  if (put != len || fsync(fd) != 0) {
+    close(fd);
+    unlinkat(dir_fd, fresh, 0);
+    return -1;
+  }
+  if (close(fd) != 0) {
     unlinkat(dir_fd, fresh, 0);
     return -1;
   }

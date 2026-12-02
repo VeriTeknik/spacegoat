@@ -13,15 +13,17 @@ typedef enum { SG_STORE_SEED, SG_STORE_DEVICE_ID, SG_STORE_CODE, SG_STORE_CONFIR
 #define SG_STORE_ABSENT (-1)
 #define SG_STORE_FAULT (-2)
 
-/* Makes the directory if it is missing (mode 0700). Refuses, with -1, a directory that is not this user's, that
- * others can enter, or that is not a directory. */
-int sg_store_open(const char *dir);
+/* Refuses, with -1, a directory that is not this user's, that others can enter, or that is not a directory.
+ * A directory that is not there is refused as well unless `create` is set: on a device it is made when the
+ * software is installed, so that a volume that failed to mount is a fault and not a new device. */
+int sg_store_open(const char *dir, int create);
 /* The length read; SG_STORE_ABSENT when there is no such value; SG_STORE_FAULT when it could not be read, is not a
  * plain file of this user's, or does not fit in `cap` - 1 bytes. `out` is NUL-terminated. "Absent" lets a caller
  * make a new value; a fault must never do that. */
 int sg_store_get(sg_store_key key, void *out, size_t cap);
-/* 0 when the value is on the disk, whole: written beside the old one, synced, then renamed over it. -1 otherwise,
- * and the old value is still there. */
+/* 0 when the value is on the disk, whole: written beside the old one, synced, then renamed over it. -1 otherwise:
+ * the old value is still there, except when only the last step failed (the rename is done but not yet known to be
+ * on the disk), where either may be found after a power cut. A caller treats -1 as a storage fault either way. */
 int sg_store_set(sg_store_key key, const void *value, size_t len);
 /* 0 when the value is gone (also when it was not there); -1 when it could not be removed. */
 int sg_store_erase(sg_store_key key);

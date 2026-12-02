@@ -53,7 +53,6 @@ static struct {
   lv_font_t *font[2][4]; /* [density][small, text, title, big] */
   model shown;
   int have_shown;
-  int cut; /* the name on the screen had to be cut */
   lv_obj_t *primary, *secondary;
 } ui;
 
@@ -112,6 +111,36 @@ static sg_text kind_text(sg_kind kind) {
 
 static void put(char *out, const char *text) { snprintf(out, TEXT_MAX, "%s", text ? text : ""); }
 
+/* A name as the hub sent it, made drawable: a letter the font does not have is a question mark, never an empty box
+ * and never a dropped name; anything that would break the line (a control character) is a space. The core only
+ * hands out valid UTF-8; a byte that is not is a question mark as well. */
+static void drawable(char *out, size_t cap, const char *name) {
+  const unsigned char *p = (const unsigned char *)(name ? name : "");
+  size_t used = 0;
+  while (*p && used + 5 < cap) {
+    uint32_t cp = 0;
+    size_t len = *p < 0x80 ? 1 : (*p & 0xE0) == 0xC0 ? 2 : (*p & 0xF0) == 0xE0 ? 3 : (*p & 0xF8) == 0xF0 ? 4 : 0, i;
+    lv_font_glyph_dsc_t glyph;
+    int ok = len != 0;
+    for (i = 1; ok && i < len; i++) if ((p[i] & 0xC0) != 0x80) ok = 0;
+    if (!ok) {
+      out[used++] = '?';
+      p++;
+      continue;
+    }
+    cp = len == 1 ? p[0] : len == 2 ? (uint32_t)(p[0] & 0x1F) : len == 3 ? (uint32_t)(p[0] & 0x0F) : (uint32_t)(p[0] & 0x07);
+    for (i = 1; i < len; i++) cp = (cp << 6) | (uint32_t)(p[i] & 0x3F);
+    if (cp < 0x20 || cp == 0x7F) out[used++] = ' ';
+    else if (!lv_font_get_glyph_dsc(ui.font[0][F_TEXT], &glyph, cp, 0)) out[used++] = '?';
+    else {
+      memcpy(out + used, p, len);
+      used += len;
+    }
+    p += len;
+  }
+  out[used] = 0;
+}
+
 static void how_long(sg_lang lang, uint64_t since, uint64_t now, char *out, size_t cap) {
   uint64_t minutes = now > since ? (now - since) / 60u : 0;
   if (minutes < 1) snprintf(out, cap, "%s", sg_text_of(lang, SG_T_FOR_NOW));
@@ -144,12 +173,12 @@ static void describe(const sg_ui_frame *fr, model *m) {
       put(m->body[1], sg_text_of(lang, SG_T_PAIR_STEP2));
       snprintf(m->body[2], TEXT_MAX, "%s: %s", sg_text_of(lang, SG_T_PAIR_FINGERPRINT), fr->fingerprint ? fr->fingerprint : "");
       if (v->remaining_s >= 0) {
-        snprintf(m->body[3], TEXT_MAX, "%s: %02d:%02d", sg_text_of(lang, SG_T_PAIR_REMAINING), (int)(v->remaining_s / 60), (int)(v->remaining_s % 60));
+        snprintf(m->body[3], TEXT_MAX, "%s: %d:%02d", sg_text_of(lang, SG_T_PAIR_REMAINING), (int)(v->remaining_s / 60), (int)(v->remaining_s % 60));
         m->body_dim[3] = 1;
       }
       if (reason_text(v->reason) != SG_T_COUNT) {
         put(m->body[4], sg_text_of(lang, reason_text(v->reason)));
-        m->body_dim[4] = 1;
+        m->body_dim[4] = 2; /* a warning: never the least visible line */
       }
       break;
     }
@@ -162,7 +191,7 @@ static void describe(const sg_ui_frame *fr, model *m) {
       put(m->title, sg_text_of(lang, SG_T_CONFIRM_TITLE));
       put(m->body[0], sg_text_of(lang, SG_T_CONFIRM_BODY));
       m->body_dim[0] = 1;
-      put(m->big, v->company);
+      drawable(m->big, TEXT_MAX, v->company);
       m->big_is_name = 1;
       snprintf(m->body[1], TEXT_MAX, "%s: %s", sg_text_of(lang, SG_T_PAIR_FINGERPRINT), fr->fingerprint ? fr->fingerprint : "");
       m->body_dim[1] = 1;
@@ -184,7 +213,7 @@ static void describe(const sg_ui_frame *fr, model *m) {
         case SG_LABEL_MONITORING_PAUSED: head = SG_T_HEAD_PAUSED; break;
         case SG_LABEL_MONITORING_STALE: head = SG_T_HEAD_STALE; break;
       }
-      put(m->top, b->company);
+      drawable(m->top, TEXT_MAX, b->company);
       /* The texts without a number ignore the argument. */
       snprintf(m->title, TEXT_MAX, sg_text_of(lang, head), (unsigned)b->count);
       if (b->level == SG_LEVEL_CRITICAL) {
@@ -194,14 +223,15 @@ static void describe(const sg_ui_frame *fr, model *m) {
           how_long(lang, item->since_unix, fr->wall_unix, since, sizeof since);
           if (item->name[0]) {
             snprintf(m->item_head, sizeof m->item_head, "%s: ", sg_text_of(lang, kind_text(item->kind)));
-            snprintf(m->item_name, sizeof m->item_name, "%s", item->name);
+            drawable(m->item_name, sizeof m->item_name, item->name);
             snprintf(m->item_tail, sizeof m->item_tail, ", %s", since);
             snprintf(m->body[0], TEXT_MAX, "%s%s%s", m->item_head, m->item_name, m->item_tail);
           } else {
             snprintf(m->body[0], TEXT_MAX, "%s, %s", sg_text_of(lang, kind_text(item->kind)), since);
           }
         }
-        if (b->count > b->item_count) {
+        /* "N more" follows an item; with no item listed the headline's own number says it all. */
+        if (b->item_count && b->count > b->item_count) {
           snprintf(m->body[1], TEXT_MAX, sg_text_of(lang, SG_T_MORE), (unsigned)(b->count - b->item_count));
           m->body_dim[1] = 1;
         }
@@ -239,7 +269,9 @@ static void describe(const sg_ui_frame *fr, model *m) {
       break;
     case SG_SCREEN_HALT:
       put(m->title, sg_text_of(lang, SG_T_STOPPED));
-      if (reason_text(v->reason) != SG_T_COUNT) put(m->body[0], sg_text_of(lang, reason_text(v->reason)));
+      if (fr->halt_text < SG_T_COUNT && fr->halt_text != 0) put(m->body[0], sg_text_of(lang, fr->halt_text));
+      else if (v->reason == SG_REASON_STORAGE) put(m->body[0], sg_text_of(lang, SG_T_STORAGE_FAULT_HOST));
+      else if (reason_text(v->reason) != SG_T_COUNT) put(m->body[0], sg_text_of(lang, reason_text(v->reason)));
       m->body_dim[0] = 1;
       break;
   }
@@ -289,7 +321,7 @@ static lv_obj_t *button(lv_obj_t *parent, const char *name, const char *value, c
   lv_obj_set_style_border_width(box, px(2), 0);
   lv_obj_set_style_border_color(box, lv_color_hex(focused ? COLOR_TEXT : color), 0);
   label = text(box, name, value, font, COLOR_TEXT);
-  (void)label;
+  lv_obj_center(label);
   return box;
 }
 
@@ -330,8 +362,10 @@ static void face(lv_obj_t *parent, int kind, uint32_t color) {
       lv_arc_set_bg_angles(mouth, 30, 150);
       lv_obj_align(mouth, LV_ALIGN_CENTER, 0, d / 20);
     } else {
+      /* The upper part of a smaller circle, kept inside the head. */
+      lv_obj_set_size(mouth, d * 2 / 5, d * 2 / 5);
       lv_arc_set_bg_angles(mouth, 210, 330);
-      lv_obj_align(mouth, LV_ALIGN_CENTER, 0, d / 2 - d / 20);
+      lv_obj_align(mouth, LV_ALIGN_CENTER, 0, d * 3 / 10 - 1);
     }
   } else {
     mouth = lv_obj_create(head);
@@ -364,22 +398,38 @@ static void fit_item(const model *m, const lv_font_t *font, int32_t width, char 
   }
 }
 
-/* The lowest edge of anything on the screen, and whether a label holds more than it can show. */
-static int fits_in(lv_obj_t *obj, const char **where) {
+static const char *name_of(lv_obj_t *obj, const char *fallback) {
+  return lv_obj_get_user_data(obj) ? (const char *)lv_obj_get_user_data(obj) : fallback;
+}
+
+/* Whether everything on the screen is where it can be seen: inside the screen, inside what holds it, and, for a
+ * label, showing all of its text. Only the two lines made to give way (the company on the status screen, and a
+ * name too long even for the small letters) may be cut. */
+static int fits_in(lv_obj_t *obj, const lv_area_t *within, const char **where) {
   uint32_t i, n = lv_obj_get_child_count(obj);
   lv_area_t a;
   lv_obj_get_coords(obj, &a);
-  if (a.x1 < 0 || a.y1 < 0 || a.x2 >= ui.w || a.y2 >= ui.h) {
-    *where = lv_obj_get_user_data(obj) ? (const char *)lv_obj_get_user_data(obj) : "an object";
+  if (a.x1 < within->x1 || a.y1 < within->y1 || a.x2 > within->x2 || a.y2 > within->y2) {
+    *where = name_of(obj, "an object");
     return 0;
   }
-  if (lv_obj_check_type(obj, &lv_label_class) && lv_label_get_long_mode(obj) == LV_LABEL_LONG_MODE_WRAP &&
-      lv_obj_get_self_height(obj) > lv_obj_get_content_height(obj)) {
-    *where = lv_obj_get_user_data(obj) ? (const char *)lv_obj_get_user_data(obj) : "a label";
-    return 0;
+  if (lv_obj_check_type(obj, &lv_label_class)) {
+    const char *name = name_of(obj, "a label");
+    lv_point_t size;
+    lv_text_get_size(&size, lv_label_get_text(obj), lv_obj_get_style_text_font(obj, 0), 0, lv_obj_get_style_text_line_space(obj, 0),
+                     lv_obj_get_content_width(obj), LV_TEXT_FLAG_NONE);
+    if (size.y > lv_obj_get_content_height(obj) + 1 && strcmp(name, "top") != 0 && strcmp(name, "name-cut") != 0) {
+      *where = name;
+      return 0;
+    }
   }
-  for (i = 0; i < n; i++) if (!fits_in(lv_obj_get_child(obj, (int32_t)i), where)) return 0;
+  for (i = 0; i < n; i++) if (!fits_in(lv_obj_get_child(obj, (int32_t)i), &a, where)) return 0;
   return 1;
+}
+
+static int fits(const char **where) {
+  lv_area_t screen = {0, 0, ui.w - 1, ui.h - 1};
+  return fits_in(ui.root, &screen, where);
 }
 
 /* `density` 0: the usual sizes; 1: smaller letters; 2: smaller letters and the name cut to what fits. */
@@ -390,7 +440,6 @@ static void build(const model *m, int density) {
   int i;
   lv_obj_clean(root);
   ui.primary = ui.secondary = NULL;
-  ui.cut = 0;
   plain(root);
   lv_obj_set_clickable(root, true); /* a pointer device reports where the screen was touched */
   lv_obj_set_style_bg_color(root, lv_color_hex(COLOR_BG), 0);
@@ -399,6 +448,8 @@ static void build(const model *m, int density) {
   lv_obj_set_style_border_width(root, px(4), 0);
   lv_obj_set_style_border_color(root, lv_color_hex(m->frame_on ? COLOR_CRITICAL : COLOR_BG), 0);
   lv_obj_set_style_pad_all(root, px(6), 0);
+  /* On a wide display the column stays as wide as on a 4:3 one: a line of 150 letters is not read. */
+  if (ui.w > ui.h * 4 / 3) lv_obj_set_style_pad_hor(root, (ui.w - ui.h * 4 / 3) / 2 + px(6), 0);
   lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(root, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_row(root, px(density ? 2 : 4), 0);
@@ -422,7 +473,7 @@ static void build(const model *m, int density) {
         /* Too long even for the small letters: three lines of it, visibly cut. */
         lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
         lv_obj_set_height(name, 3 * lv_font_get_line_height(body));
-        ui.cut = 1;
+        lv_obj_set_user_data(name, (void *)(uintptr_t) "name-cut");
       }
     }
     if (!m->body[i][0]) continue;
@@ -436,7 +487,8 @@ static void build(const model *m, int density) {
       }
       line(column, i == 0 ? "item" : "more", fitted, body, m->body_dim[i] ? COLOR_DIM : COLOR_TEXT);
     }
-    else text(column, "body", m->body[i], m->body_dim[i] ? (density ? small : body) : body, m->body_dim[i] ? COLOR_DIM : COLOR_TEXT);
+    else text(column, "body", m->body[i], m->body_dim[i] ? (density ? small : body) : ui.font[0][F_TEXT],
+              m->body_dim[i] == 2 ? COLOR_WARN : m->body_dim[i] ? COLOR_DIM : COLOR_TEXT);
   }
   gap = lv_obj_create(root);
   plain(gap);
@@ -453,6 +505,14 @@ static void build(const model *m, int density) {
     /* The safe choice is always on the left, and is where the focus starts. */
     if (m->primary[0]) ui.primary = button(row, "primary", m->primary, body, COLOR_BUTTON, !m->focus_secondary);
     if (m->secondary[0]) ui.secondary = button(row, "secondary", m->secondary, body, m->secondary_color, m->focus_secondary);
+    if (ui.primary && ui.secondary) {
+      /* Both buttons are as tall as the taller one. */
+      int32_t tall;
+      lv_obj_update_layout(row);
+      tall = lv_obj_get_height(ui.primary) > lv_obj_get_height(ui.secondary) ? lv_obj_get_height(ui.primary) : lv_obj_get_height(ui.secondary);
+      lv_obj_set_height(ui.primary, tall);
+      lv_obj_set_height(ui.secondary, tall);
+    }
   }
   lv_obj_update_layout(root);
 }
@@ -460,7 +520,7 @@ static void build(const model *m, int density) {
 int sg_ui_overflowing(char *where, size_t cap) {
   const char *name = "";
   lv_obj_update_layout(ui.root);
-  if (fits_in(ui.root, &name)) return 0;
+  if (fits(&name)) return 0;
   snprintf(where, cap, "%s", name);
   return 1;
 }
@@ -473,7 +533,7 @@ void sg_ui_draw(const sg_ui_frame *frame) {
   if (ui.have_shown && memcmp(&m, &ui.shown, sizeof m) == 0) return;
   for (density = 0; density < 3; density++) {
     build(&m, density);
-    if (fits_in(ui.root, &where)) break;
+    if (fits(&where)) break;
     if (density == 1 && !m.big_is_name) break; /* nothing more to give way */
   }
   ui.shown = m;
@@ -491,4 +551,23 @@ int sg_ui_button_at(int32_t x, int32_t y) {
     if (x >= a.x1 && x <= a.x2 && y >= a.y1 && y <= a.y2) return 2;
   }
   return 0;
+}
+
+static lv_obj_t *find(lv_obj_t *obj, const char *name) {
+  uint32_t i, n = lv_obj_get_child_count(obj);
+  const char *own = lv_obj_get_user_data(obj);
+  if (own && lv_obj_check_type(obj, &lv_label_class) && (strcmp(own, name) == 0 || (strcmp(name, "name") == 0 && strcmp(own, "name-cut") == 0))) return obj;
+  for (i = 0; i < n; i++) {
+    lv_obj_t *hit = find(lv_obj_get_child(obj, (int32_t)i), name);
+    if (hit) return hit;
+  }
+  return NULL;
+}
+
+int sg_ui_text_of(const char *name, char *out, size_t cap) {
+  lv_obj_t *label = find(ui.root, name);
+  if (cap) out[0] = 0;
+  if (!label) return 0;
+  snprintf(out, cap, "%s", lv_label_get_text(label));
+  return 1;
 }

@@ -3,7 +3,8 @@
  * The display device without a display, for tests: the same loop, drawing into memory.
  *   sg-display-headless --state DIR --hub https://host[:port] [--ca FILE] [--lang en] [--size WxH] [--shots DIR]
  * Inputs are lines on standard input: focus, select, tap, hold, touch X Y, short, long, quit.
- * Every change of screen is one line on standard output ("screen <n> <name>"), and with --shots one PPM image.
+ * Standard output: "screen <name>" when the screen becomes another one, "frame <n>" for every change of what is
+ * drawn (a countdown, a flashing frame) and with --shots one PPM image per frame, "tone <bits>", "erased".
  */
 #include <fcntl.h>
 #include <stdio.h>
@@ -26,19 +27,9 @@ static void tone(unsigned tones) {
   fflush(stdout);
 }
 
-static void *read_file(const char *path, size_t *len) {
-  FILE *f = fopen(path, "rb");
-  long n;
-  void *data;
-  if (!f) return NULL;
-  fseek(f, 0, SEEK_END);
-  n = ftell(f);
-  rewind(f);
-  data = malloc((size_t)n);
-  if (data && fread(data, 1, (size_t)n, f) != (size_t)n) { free(data); data = NULL; }
-  fclose(f);
-  *len = (size_t)n;
-  return data;
+static void log_to_stderr(lv_log_level_t level, const char *text) {
+  (void)level;
+  fputs(text, stderr);
 }
 
 /* A sum of the frame: two equal sums are two equal screens. */
@@ -53,8 +44,8 @@ int main(int argc, char **argv) {
   sg_app_config config;
   const char *shots = NULL;
   int w = 800, h = 480, i, frames = 0;
-  size_t ttf_len = 0, used = 0;
-  void *ttf;
+  size_t used = 0;
+  const char *screen = "";
   uint8_t *rgb;
   lv_display_t *disp;
   uint64_t last = 0;
@@ -62,8 +53,11 @@ int main(int argc, char **argv) {
 
   memset(&config, 0, sizeof config);
   config.dev_mode = 1;
+  config.create_state_dir = 1; /* a test tool: it may make its own directory */
   config.tone = tone;
   for (i = 1; i + 1 < argc; i += 2) {
+    /* An argument too long for its place is refused, never cut: a cut address is another address. */
+    if (strlen(argv[i + 1]) >= 120) { fprintf(stderr, "%s: the value of %s is too long\n", argv[0], argv[i]); return 2; }
     if (strcmp(argv[i], "--state") == 0) snprintf(config.state_dir, sizeof config.state_dir, "%s", argv[i + 1]);
     else if (strcmp(argv[i], "--hub") == 0) snprintf(config.hub.origin, sizeof config.hub.origin, "%s", argv[i + 1]);
     else if (strcmp(argv[i], "--ca") == 0) snprintf(config.hub.ca_file, sizeof config.hub.ca_file, "%s", argv[i + 1]);
@@ -75,13 +69,13 @@ int main(int argc, char **argv) {
     fprintf(stderr, "usage: %s --state DIR --hub https://host[:port] [--ca FILE] [--lang en] [--size WxH] [--shots DIR]\n", argv[0]);
     return 2;
   }
-  ttf = read_file(SG_FONT_PATH, &ttf_len);
   rgb = calloc((size_t)(w * h), 3);
-  if (!ttf || !rgb || sg_hub_global_init() != 0) return 2;
+  if (!rgb || sg_hub_global_init() != 0) return 2;
   lv_init();
+  lv_log_register_print_cb(log_to_stderr);
   lv_tick_set_cb(tick_ms);
   disp = sg_backend_headless(w, h, rgb);
-  if (!disp || sg_ui_create(disp, ttf, ttf_len) != 0) return 2;
+  if (!disp || sg_ui_create(disp, sg_font_ttf, sg_font_ttf_len) != 0) return 2;
   fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK);
 
   sg_app_start(&config);
@@ -90,9 +84,12 @@ int main(int argc, char **argv) {
     ssize_t n = read(STDIN_FILENO, line + used, sizeof line - 1 - used);
     char *end;
     uint64_t sum;
+    if (n == 0) return 0; /* the end of the input is the end of the test */
     if (n > 0) used += (size_t)n;
     line[used] = 0;
     end = strchr(line, '\n');
+    /* A line longer than any command is dropped, so that the next one is read. */
+    if (!end && used == sizeof line - 1) used = 0;
     if (end) {
       *end = 0;
       if (strcmp(line, "focus") == 0) input.kind = SG_RAW_FOCUS_NEXT;
@@ -114,7 +111,11 @@ int main(int argc, char **argv) {
       char where[64] = "";
       last = sum;
       frames++;
-      printf("screen %d%s%s\n", frames, sg_ui_overflowing(where, sizeof where) ? " DOES-NOT-FIT " : "", where);
+      if (strcmp(screen, sg_app_screen_name()) != 0) {
+        screen = sg_app_screen_name();
+        printf("screen %s\n", screen);
+      }
+      printf("frame %d%s%s\n", frames, sg_ui_overflowing(where, sizeof where) ? " DOES-NOT-FIT " : "", where);
       fflush(stdout);
       if (shots) {
         char path[512];
