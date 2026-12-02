@@ -398,9 +398,10 @@ typedef struct {
   char confirmed_id[37];
   char fresh_code[SG_CODE_LEN + 1];
   char shown_company[SG_COMPANY_NAME_POINTS * 4 + 1];
+  char pressed_company[SG_COMPANY_NAME_POINTS * 4 + 1]; /* the name "correct" was pressed on, while it waits */
   uint8_t (*random_byte)(void *ctx);
   void *random_ctx;
-  uint64_t flash_until_s, clock_retry_at;
+  uint64_t flash_until_s, clock_retry_at, shown_until_s;
   uint32_t clock_backoff_s;
   unsigned tones;
   sg_job out;

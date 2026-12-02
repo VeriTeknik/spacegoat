@@ -742,6 +742,38 @@ static void test_nothing_is_kept_behind_a_stop(void) {
   CHECK(clean);
 }
 
+static void test_a_waiting_correct_never_confirms_another_name(void) {
+  rig r;
+  /* The board draws the new name before it steps again: the press was still about the old one. */
+  rig_asking(&r);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_NONE);
+  status_answer(&r, 200, OTHER_CALM);
+  CHECK_STR(view(&r).company, "Other Ltd");
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_CONFIRM);
+  /* The same name coming back is the name that was confirmed. */
+  rig_asking(&r);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_NONE);
+  status_answer(&r, 200, CALM);
+  CHECK_STR(view(&r).company, "Acme");
+  CHECK_INT(step(&r), SG_JOB_STORE_CONFIRMED);
+}
+
+static void test_shown_until_is_about_what_was_drawn(void) {
+  rig r;
+  rig_asking(&r);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_STORE_CONFIRMED);
+  done_ok(&r, SG_JOB_STORE_CONFIRMED, 1);
+  /* Not drawn again yet: the name is still on the glass, and still has its deadline. */
+  CHECK_INT(sg_flow_shown_until(&r.f), 1000 + SG_STATUS_STALE_S);
+  view(&r);
+  CHECK_INT(sg_flow_shown_until(&r.f), 0);
+}
+
 static void test_wipe_that_failed_halts(void) {
   rig r;
   rig_asking(&r);
@@ -1105,6 +1137,8 @@ void test_flow(void) {
   test_a_result_without_a_result();
   test_items_turn_within_their_count();
   test_nothing_is_kept_behind_a_stop();
+  test_a_waiting_correct_never_confirms_another_name();
+  test_shown_until_is_about_what_was_drawn();
   test_wipe_that_failed_halts();
   test_hold_opens_reset_only_when_the_board_says_so();
   test_status_keeps_being_read_behind_the_reset_question();

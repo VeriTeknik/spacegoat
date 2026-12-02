@@ -17,6 +17,7 @@ static void halt(sg_flow *f, sg_reason reason) {
   /* Nothing of the company is kept behind a screen that never leaves. */
   sg_wipe(&f->status, sizeof f->status);
   sg_wipe(f->shown_company, sizeof f->shown_company);
+  sg_wipe(f->pressed_company, sizeof f->pressed_company);
   f->status_ready = 0;
   f->want_erase_confirmed = f->want_store_id = f->want_erase_code = f->want_store_confirmed = f->want_erase_pairing = f->want_wipe = 0;
 }
@@ -129,7 +130,9 @@ static void clock_failed(sg_flow *f, uint64_t now_s) {
 static void lapse(sg_flow *f, const sg_flow_tick *t) {
   sg_screen now_screen = screen_of(f, t->now_s, t->net_up, NULL);
   if (now_screen != SG_SCREEN_RESET_CONFIRM) f->want_wipe = 0;
-  if (now_screen != SG_SCREEN_CONFIRM || strcmp(f->shown_company, f->status.body.company) != 0) f->want_store_confirmed = 0;
+  /* Against the name that was pressed on, not the one drawn last: a board may draw a new name before it steps. */
+  if (now_screen != SG_SCREEN_CONFIRM || strcmp(f->pressed_company, f->status.body.company) != 0) f->want_store_confirmed = 0;
+  if (!f->want_store_confirmed) sg_wipe(f->pressed_company, sizeof f->pressed_company);
   if (now_screen != SG_SCREEN_REFUSED) f->want_erase_pairing = 0;
 }
 
@@ -148,7 +151,10 @@ static void take_input(sg_flow *f, const sg_flow_tick *t) {
       break;
     case SG_SCREEN_CONFIRM:
       /* "Correct" is about the name that was on the screen, not one that came in since. */
-      if (t->input == SG_IN_SECONDARY && strcmp(f->shown_company, f->status.body.company) == 0) f->want_store_confirmed = 1;
+      if (t->input == SG_IN_SECONDARY && strcmp(f->shown_company, f->status.body.company) == 0) {
+        f->want_store_confirmed = 1;
+        memcpy(f->pressed_company, f->shown_company, sizeof f->pressed_company);
+      }
       if (t->input == SG_IN_PRIMARY) {
         f->asking_reset = 1;
         f->want_store_confirmed = 0;
@@ -212,8 +218,8 @@ sg_job sg_flow_step(sg_flow *f, const sg_flow_tick *t) {
     sg_status_init(&f->status, f->confirmed_id[0] && strcmp(f->confirmed_id, f->enroll.device_id) == 0);
     f->status_ready = 1;
   }
-  lapse(f, t);
   take_input(f, t);
+  /* After the input: a hold or a "not my company" in this very step takes back what was waiting. */
   lapse(f, t);
 
   /* Asked on every step, whether or not a request is out: it also drops what is held once it is too old. */
@@ -253,7 +259,12 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       sg_enroll_reply lost = {0};
       lost.transport = SG_TRANSPORT_NETWORK;
       switch (sg_enroll_on_reply(&f->enroll, r->ok && r->enroll ? r->enroll : &lost, t->now_s, t->jitter)) {
-        case SG_ENROLL_PAIRED: f->want_erase_confirmed = f->want_store_id = 1; break;
+        case SG_ENROLL_PAIRED:
+          /* Not confirmed from this moment, in memory as well as in storage. */
+          sg_wipe(f->confirmed_id, sizeof f->confirmed_id);
+          f->status_ready = 0;
+          f->want_erase_confirmed = f->want_store_id = 1;
+          break;
         case SG_ENROLL_NEW_CODE: f->want_erase_code = 1; break;
         case SG_ENROLL_KEEP: break;
       }
@@ -374,9 +385,7 @@ void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
   f->shown = out->screen;
   if (out->screen == SG_SCREEN_CONFIRM) memcpy(f->shown_company, f->status.body.company, sizeof f->shown_company);
   else sg_wipe(f->shown_company, sizeof f->shown_company);
+  f->shown_until_s = (out->screen == SG_SCREEN_STATUS || out->screen == SG_SCREEN_CONFIRM) ? sg_status_shown_until(&f->status) : 0;
 }
 
-uint64_t sg_flow_shown_until(const sg_flow *f) {
-  if ((f->shown != SG_SCREEN_STATUS && f->shown != SG_SCREEN_CONFIRM) || !f->status_ready) return 0;
-  return sg_status_shown_until(&f->status);
-}
+uint64_t sg_flow_shown_until(const sg_flow *f) { return f->shown_until_s; }
