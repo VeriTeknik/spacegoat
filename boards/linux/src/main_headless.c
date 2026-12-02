@@ -2,7 +2,8 @@
 /*
  * The display device without a display, for tests: the same loop, drawing into memory.
  *   sg-display-headless --state DIR --hub https://host[:port] [--ca FILE] [--lang en] [--size WxH] [--shots DIR]
- * Inputs are lines on standard input: focus, select, tap, hold, touch X Y, short, long, quit.
+ * Inputs are lines on standard input, one acted on per turn: focus, select, tap, hold, touch X Y, short, long, quit.
+ * The end of the input is not the end of the program: it runs until "quit" or a signal.
  * Standard output: "screen <name>" when the screen becomes another one, "frame <n>" for every change of what is
  * drawn (a countdown, a flashing frame) and with --shots one PPM image per frame, "tone <bits>", "erased".
  */
@@ -45,6 +46,7 @@ int main(int argc, char **argv) {
   const char *shots = NULL;
   int w = 800, h = 480, i, frames = 0;
   size_t used = 0;
+  int skipping = 0, input_open = 1;
   const char *screen = "";
   uint8_t *rgb;
   lv_display_t *disp;
@@ -81,15 +83,25 @@ int main(int argc, char **argv) {
   sg_app_start(&config);
   while (!sg_app_finished()) {
     sg_raw_input input = {SG_RAW_NONE, 0, 0};
-    ssize_t n = read(STDIN_FILENO, line + used, sizeof line - 1 - used);
+    ssize_t n = input_open ? read(STDIN_FILENO, line + used, sizeof line - 1 - used) : -1;
     char *end;
     uint64_t sum;
-    if (n == 0) return 0; /* the end of the input is the end of the test */
+    if (n == 0) input_open = 0;
     if (n > 0) used += (size_t)n;
     line[used] = 0;
     end = strchr(line, '\n');
-    /* A line longer than any command is dropped, so that the next one is read. */
-    if (!end && used == sizeof line - 1) used = 0;
+    /* A line longer than any command is dropped whole, up to and including its end: its tail is not a command. */
+    if (!end && used == sizeof line - 1) {
+      used = 0;
+      skipping = 1;
+    }
+    if (end && skipping) {
+      used -= (size_t)(end + 1 - line);
+      memmove(line, end + 1, used);
+      line[used] = 0;
+      skipping = 0;
+      end = strchr(line, '\n');
+    }
     if (end) {
       *end = 0;
       if (strcmp(line, "focus") == 0) input.kind = SG_RAW_FOCUS_NEXT;

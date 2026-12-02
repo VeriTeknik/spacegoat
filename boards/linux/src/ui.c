@@ -117,11 +117,12 @@ static void put(char *out, const char *text) { snprintf(out, TEXT_MAX, "%s", tex
 static void drawable(char *out, size_t cap, const char *name) {
   const unsigned char *p = (const unsigned char *)(name ? name : "");
   size_t used = 0;
-  while (*p && used + 5 < cap) {
+  while (*p) {
     uint32_t cp = 0;
     size_t len = *p < 0x80 ? 1 : (*p & 0xE0) == 0xC0 ? 2 : (*p & 0xF0) == 0xE0 ? 3 : (*p & 0xF8) == 0xF0 ? 4 : 0, i;
     lv_font_glyph_dsc_t glyph;
     int ok = len != 0;
+    if (used + (len ? len : 1) >= cap) break;
     for (i = 1; ok && i < len; i++) if ((p[i] & 0xC0) != 0x80) ok = 0;
     if (!ok) {
       out[used++] = '?';
@@ -423,6 +424,8 @@ static int fits_in(lv_obj_t *obj, const lv_area_t *within, const char **where) {
       return 0;
     }
   }
+  /* Inside what holds it means inside its room, not its edge: nothing runs into a padding or under the frame. */
+  lv_obj_get_content_coords(obj, &a);
   for (i = 0; i < n; i++) if (!fits_in(lv_obj_get_child(obj, (int32_t)i), &a, where)) return 0;
   return 1;
 }
