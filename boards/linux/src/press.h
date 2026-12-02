@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * How long something was pressed, and what that means (spec/device.md, section 8.1). Pure: the times come from the
+ * caller, so the three thresholds are tested without a device.
+ *
+ *   keyboard: a key acts when it goes down; a held key does not repeat. The hold key (F12) held 5 s is a hold.
+ *   button:   released before 1 s: short. Released between 1 s and 5 s: long. Held 5 s: a hold, and its release
+ *             is nothing.
+ *   touch:    lifted before 5 s: a touch where it was lifted. Held 5 s: a hold, and lifting is nothing.
+ */
+#ifndef SG_PRESS_H
+#define SG_PRESS_H
+#include <stdint.h>
+
+#include "app.h"
+
+#define SG_PRESS_LONG_MS 1000u
+#define SG_PRESS_HOLD_MS 5000u
+
+typedef enum { SG_KEYC_OTHER, SG_KEYC_FOCUS, SG_KEYC_SELECT, SG_KEYC_TAP, SG_KEYC_HOLD } sg_key_class;
+
+/* One thing that can be held: the hold key of a keyboard, a button, a finger. */
+typedef struct {
+  uint64_t since_ms;
+  int down;  /* it is being held */
+  int spent; /* the hold was reported; the release means nothing */
+  int32_t x, y;
+} sg_press;
+
+/* `value` as evdev gives it: 1 down, 0 up, 2 repeat. */
+sg_raw_input sg_press_keyboard(sg_press *hold_key, sg_key_class key, int value, uint64_t now_ms);
+sg_raw_input sg_press_button(sg_press *button, int value, uint64_t now_ms);
+/* `down`: the finger is on the glass at x, y (already in screen pixels). Call it for every report. */
+sg_raw_input sg_press_touch(sg_press *finger, int down, int32_t x, int32_t y, uint64_t now_ms);
+/* Call often: reports the hold at the moment it becomes one, once. */
+sg_raw_input sg_press_tick(sg_press *press, uint64_t now_ms);
+/* The device went away while it was held: nothing was pressed. */
+void sg_press_drop(sg_press *press);
+#endif

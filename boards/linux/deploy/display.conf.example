@@ -1,0 +1,5 @@
+# SpaceGoat display device. Owned by root, readable by all: nothing here is secret.
+# The hub service: https://host[:port], nothing after it.
+hub = https://hub.example
+# The language of the screen: tr or en.
+lang = tr

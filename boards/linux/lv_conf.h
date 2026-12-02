@@ -22,4 +22,9 @@
 #define LV_SDL_FULLSCREEN 0
 #define LV_SDL_DIRECT_EXIT 1 /* closing the window ends the program */
 #endif
+#ifdef SG_BACKEND_DRM
+#define LV_USE_LINUX_DRM 1
+#define LV_LINUX_DRM_AUTO_BACKEND 0
+#define LV_LINUX_DRM_BACKEND LV_LINUX_DRM_BACKEND_FBDEV /* plain buffers: no GPU stack on the device */
+#endif
 #endif

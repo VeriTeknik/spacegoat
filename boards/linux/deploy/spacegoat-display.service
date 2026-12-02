@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SpaceGoat display device on the machine's own screen (tty1).
+[Unit]
+Description=SpaceGoat display device
+Documentation=https://github.com/VeriTeknik/spacegoat
+After=systemd-user-sessions.service getty@tty1.service
+Conflicts=getty@tty1.service
+
+[Service]
+ExecStart=/usr/local/bin/sg-display /etc/spacegoat/display.conf
+User=spacegoat-display
+Group=spacegoat-display
+SupplementaryGroups=video render input audio
+Restart=always
+RestartSec=2
+# A loop that hangs is restarted: an old status must not stand on the screen.
+Type=notify
+NotifyAccess=main
+WatchdogSec=20
+
+# The key and the pairing: made here, mode 0700, never by the program.
+StateDirectory=spacegoat-display
+StateDirectoryMode=0700
+
+# The screen it draws on.
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+
+# It connects out and accepts nothing. The first line is enforced by seccomp and needs nothing from the kernel
+# build; the next two need cgroup v2 with BPF and do nothing without it.
+SystemCallFilter=~listen accept accept4
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SocketBindDeny=any
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+DeviceAllow=char-input r
+DeviceAllow=char-alsa rw
+DeviceAllow=/dev/tty1 rw
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
