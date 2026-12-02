@@ -24,7 +24,8 @@ cmake -S . -B build-sdl -DSG_BACKEND=sdl && cmake --build build-sdl
 ./build-sdl/sg-display-sdl --state ~/.local/state/spacegoat-display --hub https://hub.example
 ```
 
-Needs CMake, a C compiler, libcurl and, for the window, SDL2. LVGL is fetched at a pinned commit ([`third_party/`](third_party/README.md)).
+Needs CMake, a C compiler, libcurl and, for the window, SDL2; LVGL's build files also ask for a C++ compiler, though nothing of it is used here.
+On Debian and Raspberry Pi OS: `apt install gcc g++ make cmake libcurl4-openssl-dev`. LVGL is fetched at a pinned commit ([`third_party/`](third_party/README.md)).
 
 ## Known limits
 
