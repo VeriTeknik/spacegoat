@@ -17,6 +17,8 @@
 #define ITEM "{\"kind\":\"vps\",\"name\":\"web-1\",\"since\":\"2026-12-01T09:12:00.000Z\"}"
 #define CRIT HEAD "\"level\":\"critical\",\"label\":\"unreachable\",\"count\":2,\"revision\":\"00000000000000c2\",\"items\":[" ITEM "]}" TAIL
 #define OTHER_CALM "{\"v\":1,\"company\":{\"name\":\"Other Ltd\"},\"headline\":{" "\"level\":\"calm\",\"label\":\"all_calm\",\"count\":7,\"revision\":\"0000000000000001\",\"items\":[]}" TAIL
+#define CRIT_NONE HEAD "\"level\":\"critical\",\"label\":\"unreachable\",\"count\":2,\"revision\":\"00000000000000c3\",\"items\":[]}" TAIL
+#define CRIT_TWO HEAD "\"level\":\"critical\",\"label\":\"unreachable\",\"count\":2,\"revision\":\"00000000000000c4\",\"items\":[" ITEM "," ITEM "]}" TAIL
 #define V2 "{\"v\":2,\"company\":{\"name\":\"Acme\"}}"
 
 static uint32_t rng_state = 1;
@@ -111,6 +113,14 @@ static void status_lost(rig *r) {
   res.ok = 1;
   res.status = &reply;
   sg_flow_done(&r->f, SG_JOB_STATUS, &res, &r->t);
+}
+/* What the flow would return, without telling it that it was drawn. */
+static void sg_flow_view_peek(const sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
+  sg_flow copy = *f;
+  sg_flow_view_get(&copy, t, out);
+  if (out->company) out->company = f->status.body.company;
+  if (out->status) out->status = &f->status.body;
+  if (out->code) out->code = f->enroll.code;
 }
 static sg_flow_view view(rig *r) {
   sg_flow_view v;
@@ -971,6 +981,156 @@ static void test_reminder_and_mute(void) {
   CHECK_INT(critical_for(&r, SG_STATUS_REMINDER_S + 5), SG_FLOW_TONE_REMINDER);
 }
 
+static void refuse(rig *r) {
+  pass(r, 15);
+  CHECK_INT(step(r), SG_JOB_STATUS);
+  status_answer(r, 401, NULL);
+  CHECK_INT(step(r), SG_JOB_CLOCK);
+  done_ok(r, SG_JOB_CLOCK, 1);
+  CHECK_INT(step(r), SG_JOB_STATUS);
+  status_answer(r, 401, NULL);
+  step(r);
+}
+
+static void test_erased_means_nothing_is_left(void) {
+  rig r;
+  size_t i;
+  int hit = 0;
+  rig_reading(&r, CALM);
+  press(&r, SG_IN_HOLD);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_WIPE_ALL);
+  done_ok(&r, SG_JOB_WIPE_ALL, 1);
+  CHECK_STR(sg_flow_device_id(&r.f), "");
+  for (i = 0; i + 4 <= sizeof r.f; i++) if (memcmp((const char *)&r.f + i, "Acme", 4) == 0 || memcmp((const char *)&r.f + i, "0f1e", 4) == 0) hit = 1;
+  CHECK(!hit);
+  r.t.net_up = 0;
+  CHECK_INT(view(&r).screen, SG_SCREEN_STARTING);
+
+  /* "Pair again" keeps nothing of the old company either. */
+  rig_reading(&r, CALM);
+  refuse(&r);
+  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_ERASE_PAIRING);
+  done_ok(&r, SG_JOB_ERASE_PAIRING, 1);
+  hit = 0;
+  for (i = 0; i + 4 <= sizeof r.f; i++) if (memcmp((const char *)&r.f + i, "Acme", 4) == 0 || memcmp((const char *)&r.f + i, "0f1e", 4) == 0) hit = 1;
+  CHECK(!hit);
+}
+
+static void test_only_a_tap_silences(void) {
+  rig r;
+  rig_reading(&r, CRIT);
+  sg_flow_take_tones(&r.f);
+  press(&r, SG_IN_PRIMARY);
+  press(&r, SG_IN_SECONDARY);
+  CHECK_INT(critical_for(&r, SG_STATUS_REMINDER_S + 5), SG_FLOW_TONE_REMINDER);
+}
+
+static void test_clock_wait_on_a_paired_device(void) {
+  rig r;
+  uint64_t asked;
+  rig_init(&r, NULL, ID, ID, 1);
+  r.t.clock_known = 0;
+  CHECK_INT(step(&r), SG_JOB_CLOCK);
+  done_ok(&r, SG_JOB_CLOCK, 0);
+  asked = r.t.now_s;
+  CHECK(until_job(&r, SG_JOB_CLOCK, 400));
+  CHECK_INT(r.t.now_s - asked, 15);
+  done_ok(&r, SG_JOB_CLOCK, 0);
+  asked = r.t.now_s;
+  CHECK(until_job(&r, SG_JOB_CLOCK, 400));
+  CHECK_INT(r.t.now_s - asked, 30);
+  r.t.clock_known = 1;
+  done_ok(&r, SG_JOB_CLOCK, 1);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CALM);
+  /* After a success the waits start over: the next failure waits 15 seconds, not 60. */
+  r.t.clock_known = 0;
+  CHECK_INT(step(&r), SG_JOB_CLOCK);
+  done_ok(&r, SG_JOB_CLOCK, 0);
+  asked = r.t.now_s;
+  CHECK(until_job(&r, SG_JOB_CLOCK, 400));
+  CHECK_INT(r.t.now_s - asked, 15);
+}
+
+static void test_a_failed_job_is_not_read(void) {
+  rig r;
+  sg_flow_result res = {0};
+  sg_status_reply reply = {0};
+  rig_init(&r, NULL, ID, ID, 1);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  reply.http_status = 200;
+  reply.body = CALM;
+  reply.body_len = strlen(CALM);
+  res.ok = 0;
+  res.status = &reply;
+  sg_flow_done(&r.f, SG_JOB_STATUS, &res, &r.t);
+  CHECK_INT(view(&r).screen, SG_SCREEN_OFFLINE);
+}
+
+static void test_item_turns(void) {
+  rig r;
+  rig_reading(&r, CRIT_NONE);
+  r.t.mono_ms = 4000;
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  CHECK_INT(view(&r).item_index, 0);
+  rig_reading(&r, CRIT_TWO);
+  r.t.mono_ms = 0;
+  CHECK_INT(view(&r).item_index, 0);
+  r.t.mono_ms = 4000;
+  r.t.now_s += 4;
+  CHECK_INT(view(&r).item_index, 1);
+  r.t.mono_ms = 8000;
+  CHECK_INT(view(&r).item_index, 0);
+}
+
+static void test_pair_again_waiting_is_dropped_when_the_hub_answers(void) {
+  rig r;
+  rig_reading(&r, CALM);
+  refuse(&r);
+  pass(&r, 400);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_NONE);
+  status_answer(&r, 200, CALM);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_STR(sg_flow_device_id(&r.f), ID);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+}
+
+static void test_screens_between_the_steps(void) {
+  rig r;
+  /* No code yet: nothing to show but "starting". */
+  rig_init(&r, NULL, NULL, NULL, 1);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STARTING);
+  /* A new code after the hub refused the old one. */
+  rig_init(&r, "ACDEFGHJ", NULL, NULL, 1);
+  CHECK_INT(step(&r), SG_JOB_ENROLL);
+  enroll_answer(&r, 409, "{\"error\":\"new_code_required\"}");
+  CHECK_INT(step(&r), SG_JOB_ERASE_CODE);
+  done_ok(&r, SG_JOB_ERASE_CODE, 1);
+  CHECK_INT(step(&r), SG_JOB_STORE_CODE);
+  /* Just paired: "reading", not "cannot be read". */
+  rig_init(&r, "ACDEFGHJ", NULL, NULL, 1);
+  step(&r);
+  enroll_answer(&r, 200, ENROLLED_BODY);
+  step(&r);
+  done_ok(&r, SG_JOB_ERASE_CONFIRMED, 1);
+  step(&r);
+  done_ok(&r, SG_JOB_STORE_DEVICE_ID, 1);
+  CHECK_INT(view(&r).screen, SG_SCREEN_CONNECTING);
+  /* No generator at all is a broken generator. */
+  sg_flow_init(&r.f, NULL, NULL, NULL, NULL, NULL, 1);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(view(&r).reason, SG_REASON_RNG);
+  /* A far-away expiry does not wrap. */
+  rig_init(&r, "ACDEFGHJ", NULL, NULL, 1);
+  step(&r);
+  enroll_answer(&r, 202, PENDING_BODY);
+  r.t.wall_unix = 0;
+  CHECK_INT(view(&r).remaining_s, EXPIRES);
+  r.f.enroll.expires_unix = 0xffffffffffull;
+  CHECK_INT(view(&r).remaining_s, 0x7fffffff);
+}
+
 static void test_buttons_per_screen(void) {
   rig r;
   rig_reading(&r, CALM);
@@ -1001,7 +1161,9 @@ static void test_random_campaign(void) {
   rng_state = 20261202u;
   rig_init(&r, NULL, NULL, NULL, 1);
   for (i = 0; i < 200000ul; i++) {
-    sg_flow_view before = view(&r), v;
+    sg_flow_view before, v;
+    if (rnd() % 5u) before = view(&r);
+    else sg_flow_view_peek(&r.f, &r.t, &before);
     sg_input input = SG_IN_NONE;
     sg_job job = SG_JOB_NONE;
     unsigned tones, roll = rnd() % 100u;
@@ -1077,7 +1239,8 @@ static void test_random_campaign(void) {
       if (rnd() % 40u == 0) r.t.net_up = !r.t.net_up;
       if (rnd() % 60u == 0) r.t.clock_known = !r.t.clock_known;
     }
-    v = view(&r);
+    if (rnd() % 5u) v = view(&r);
+    else sg_flow_view_peek(&r.f, &r.t, &v);
     tones = sg_flow_take_tones(&r.f);
     /* (a) the status only on the status screen, and only of a confirmed company */
     if ((v.status != NULL) != (v.screen == SG_SCREEN_STATUS)) violations++;
@@ -1147,6 +1310,13 @@ void test_flow(void) {
   test_erase_pairing_that_failed_halts();
   test_tones_flash_and_turns();
   test_reminder_and_mute();
+  test_erased_means_nothing_is_left();
+  test_only_a_tap_silences();
+  test_clock_wait_on_a_paired_device();
+  test_a_failed_job_is_not_read();
+  test_item_turns();
+  test_pair_again_waiting_is_dropped_when_the_hub_answers();
+  test_screens_between_the_steps();
   test_buttons_per_screen();
   test_random_campaign();
 }

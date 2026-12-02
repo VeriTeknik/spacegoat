@@ -419,6 +419,9 @@ typedef struct {
  * - The tick given to sg_flow_done carries the time the job finished, not the time it was handed out: waits and
  *   back-offs are counted from it.
  * - After SG_JOB_WIPE_ALL succeeded the board restarts; the flow gives nothing more.
+ * - sg_flow_code and sg_flow_device_id do not change while a job is out: a worker may read what it was given.
+ * - A step takes one input. A board that can see two between steps hands them over one step each, and a hold
+ *   before a tap.
  */
 /* `code`, `device_id`, `confirmed_id`: what storage holds, or NULL. `hold_resets`: SG_IN_HOLD asks "reset this
  * device?" (a board that opens a setup network on a hold passes 0 and handles the hold itself). */
