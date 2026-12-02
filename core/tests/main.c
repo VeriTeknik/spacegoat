@@ -9,6 +9,7 @@ int main(void) {
   test_identity();
   test_pairing();
   test_enroll();
+  test_status_parse();
   printf("%d checks, %d failed\n", t_checked, t_failed);
   return t_failed ? 1 : 0;
 }

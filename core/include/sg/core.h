@@ -167,6 +167,61 @@ size_t sg_enroll_body(const char *public_key, const char *code, char *out, size_
 /* "YYYY-MM-DDTHH:MM:SS[.fff]Z" to Unix seconds; 0 for anything else. */
 uint64_t sg_parse_utc(const char *iso);
 
+/* ---- status: what a paired device reads (spec/device.md, "Status") ---- */
+
+/* The longest answer body the hub sends, by contract. A longer one is not parsed. */
+#define SG_STATUS_BODY_MAX 2048
+#define SG_STATUS_ITEMS_MAX 5
+/* Code points, as the hub counts them; a code point is at most four bytes. */
+#define SG_COMPANY_NAME_POINTS 64
+#define SG_ITEM_NAME_POINTS 48
+
+typedef enum { SG_LEVEL_CALM, SG_LEVEL_DECISION_PENDING, SG_LEVEL_CRITICAL, SG_LEVEL_UNKNOWN } sg_level;
+typedef enum {
+  SG_LABEL_ALL_CALM,
+  SG_LABEL_DECISIONS_PENDING,
+  SG_LABEL_UNREACHABLE,
+  SG_LABEL_NO_MONITORING,
+  SG_LABEL_MONITORING_PAUSED,
+  SG_LABEL_MONITORING_STALE
+} sg_label;
+/* SG_KIND_SERVICE: a kind this software does not know; the list may grow without a new version. */
+typedef enum { SG_KIND_SERVICE, SG_KIND_VPS, SG_KIND_SERVER, SG_KIND_DOMAIN, SG_KIND_CONTRACT_ITEM } sg_kind;
+
+typedef struct {
+  sg_kind kind;
+  char name[SG_ITEM_NAME_POINTS * 4 + 1]; /* empty: no name to show */
+  uint64_t since_unix;
+} sg_status_item;
+
+typedef struct {
+  char company[SG_COMPANY_NAME_POINTS * 4 + 1];
+  sg_level level;
+  sg_label label;
+  uint32_t count;
+  char revision[17]; /* compared for equality only */
+  uint8_t item_count; /* 0 unless the level is critical */
+  sg_status_item items[SG_STATUS_ITEMS_MAX];
+  uint32_t total, reachable, not_live;
+  uint8_t fresh, show_names;
+  uint32_t next_poll_s; /* as sent; sg_status paces by it within bounds */
+} sg_status_body;
+
+typedef enum {
+  SG_PARSE_OK = 0,
+  SG_PARSE_MALFORMED, /* not a body of this contract: nothing of it is used */
+  SG_PARSE_VERSION    /* well-formed, of a version this software does not know */
+} sg_parse_result;
+
+/*
+ * Reads a version 1 status body. Strict where a mistake could show something false: every field of the contract
+ * must be present once and of its type, a level or label outside the vocabulary is refused, and so is a calm
+ * headline over stale data. Lenient where the contract allows growth: unknown fields are skipped and an unknown
+ * item kind is a service. Names are valid UTF-8 without control characters; only \" and \\ are unescaped.
+ * `out` is all zero unless the result is SG_PARSE_OK. No memory is allocated and nothing past `len` is read.
+ */
+sg_parse_result sg_status_parse(const char *body, size_t len, sg_status_body *out);
+
 #ifdef __cplusplus
 }
 #endif
