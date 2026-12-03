@@ -69,6 +69,10 @@ int main(int argc, char **argv) {
       if (strlen(argv[i + 1]) >= sizeof config.cards_socket) { fprintf(stderr, "%s: the value of --cards is too long\n", argv[0]); return 2; }
       memcpy(config.cards_socket, argv[i + 1], strlen(argv[i + 1]) + 1);
     }
+    else if (strcmp(argv[i], "--setup") == 0) {
+      if (strlen(argv[i + 1]) >= sizeof config.setup_socket) { fprintf(stderr, "%s: the value of --setup is too long\n", argv[0]); return 2; }
+      memcpy(config.setup_socket, argv[i + 1], strlen(argv[i + 1]) + 1);
+    }
     else if (strcmp(argv[i], "--lang") == 0) config.lang = strcmp(argv[i + 1], "en") == 0 ? SG_LANG_EN : SG_LANG_TR;
     else if (strcmp(argv[i], "--size") == 0) sscanf(argv[i + 1], "%dx%d", &w, &h);
     else if (strcmp(argv[i], "--shots") == 0) shots = argv[i + 1];

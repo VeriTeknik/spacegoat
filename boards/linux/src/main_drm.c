@@ -193,6 +193,7 @@ int main(int argc, char **argv) {
   /* Where the card service of this machine hands cards over, if there is one. The display connects; it does not
    * listen. */
   snprintf(config.cards_socket, sizeof config.cards_socket, "%s", "/run/spacegoat/display.sock");
+  snprintf(config.setup_socket, sizeof config.setup_socket, "%s", "/run/spacegoat-setup/display.sock");
 
   memset(&sa, 0, sizeof sa);
   sa.sa_handler = on_signal;
