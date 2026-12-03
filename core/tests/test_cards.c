@@ -192,9 +192,9 @@ static void test_turns(void) {
   shown = sg_cards_showing(&t, 121, 121000, 1, 0);
   CHECK(shown != NULL);
   {
-    char title[8];
-    snprintf(title, sizeof title, "%s", shown->title);
-    sg_cards_clear(&t, strcmp(title, "A") == 0 ? "a" : "b");
+    /* Which one it is is read before it is cleared: clearing wipes what `shown` points at. */
+    const char *id = shown && strcmp(shown->title, "A") == 0 ? "a" : "b";
+    sg_cards_clear(&t, id);
   }
   CHECK(sg_cards_showing(&t, 122, 122000, 1, 0) == NULL);
   /* A card that runs out while it is shown goes too. */
