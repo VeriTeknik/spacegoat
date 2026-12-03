@@ -174,13 +174,14 @@ static int find_wifi(void) {
   return -1;
 }
 
-/* 1 when the machine is on a network already (a cable, or a WiFi it joined). */
-static int online(int *cable) {
+/* 1 when the machine is on a network already (a cable, or a WiFi it joined); 2 when it is on its way onto one (a
+ * cable that is getting its address, a WiFi that is being joined); 0 when it is on none; -1 when that is not known. */
+static int online(void) {
   static const char *const args[] = {"-t", "-f", "TYPE,STATE", "device", NULL};
   char out[1024];
   if (nm(args, out, sizeof out, 10) != 0) return -1;
-  *cable = strstr(out, "ethernet:connected") != NULL;
-  return *cable || strstr(out, "wifi:connected") != NULL;
+  if (strstr(out, "ethernet:connected") || strstr(out, "wifi:connected")) return 1;
+  return strstr(out, "ethernet:connecting") || strstr(out, "wifi:connecting") ? 2 : 0;
 }
 
 static int has_saved_wifi(void) {
@@ -586,13 +587,18 @@ static void display_says(const char *line) {
 /* Would the device open its setup network by itself? Only when it has no network to be on: no cable, and either
  * no saved WiFi at all or a saved one that did not come up in five minutes. Asked once in this program's life. */
 static void consider_wanting(uint64_t now) {
-  int cable = 0, on, saved;
+  static int looks;
+  int on, saved;
   if (auto_done || state.phase != SG_SETUP_CLOSED || display_fd < 0) return;
-  on = online(&cable);
+  on = online();
   if (on != 0) {
+    looks = 0;
     if (on == 1) auto_done = 1; /* it is on a network: there is nothing to set up */
     return;
   }
+  /* "On no network" has to be seen four times in a row, ten seconds apart: a cable that is a moment from getting
+   * its address is not a device without a network. */
+  if (++looks < 4) return;
   saved = has_saved_wifi();
   if (saved < 0 || (saved == 1 && now - started_ms < (uint64_t)SAVED_WIFI_WAIT_S * 1000u)) return;
   auto_done = 1;

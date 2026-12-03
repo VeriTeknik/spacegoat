@@ -34,6 +34,13 @@ if [ -e "$conf" ] || [ -L "$conf" ]; then
   fi
 fi
 
+if [ "$setup" = 1 ]; then
+  # Looked at before anything is installed, so that a machine that cannot have the setup network is left as it was.
+  [ -x "$here/build-drm/sg-setup" ] || { echo "build first: $here/build-drm/sg-setup is missing" >&2; exit 2; }
+  [ -x /usr/bin/nmcli ] && [ -x /usr/sbin/nft ] && [ -d /etc/NetworkManager/dispatcher.d ] && [ -d /etc/polkit-1/rules.d ] || {
+    echo "stop: the setup network needs NetworkManager (nmcli), nft and polkit on this machine" >&2; exit 1; }
+fi
+
 id spacegoat-display >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin spacegoat-display
 install -m 0755 -o root -g root "$here/build-drm/sg-display" /usr/local/bin/sg-display
 # The card service and its command, when they were built. Its user is not the display's: it never sees the key.
@@ -48,9 +55,6 @@ else
 fi
 # The setup network, when it was asked for. Its user is neither the display's nor the card service's.
 if [ "$setup" = 1 ]; then
-  [ -x "$here/build-drm/sg-setup" ] || { echo "build first: $here/build-drm/sg-setup is missing" >&2; exit 2; }
-  [ -x /usr/bin/nmcli ] && [ -x /usr/sbin/nft ] && [ -d /etc/NetworkManager/dispatcher.d ] && [ -d /etc/polkit-1/rules.d ] || {
-    echo "stop: the setup network needs NetworkManager (nmcli), nft and polkit on this machine" >&2; exit 1; }
   id spacegoat-setup >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin spacegoat-setup
   install -m 0755 -o root -g root "$here/build-drm/sg-setup" /usr/local/bin/sg-setup
   install -m 0644 -o root -g root "$here/deploy/spacegoat-setup.service" /etc/systemd/system/spacegoat-setup.service

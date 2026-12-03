@@ -507,7 +507,10 @@ static void build(const model *m, int density) {
       /* The code a phone reads, and beside it the same thing in letters for a person who types it. Dark on light
        * with a light border, as a reader expects, whatever the screen's own colours are. */
       lv_obj_t *row = lv_obj_create(root), *code;
-      int32_t side = lv_display_get_vertical_resolution(ui.disp) * (density >= 2 ? 34 : 40) / 100;
+      /* The code and, around it, the light border a reader needs: four of its squares on every side. The text
+       * this code holds always makes 33 squares a side. */
+      int32_t whole = lv_display_get_vertical_resolution(ui.disp) * (density >= 2 ? 42 : 52) / 100;
+      int32_t square = whole / 41 > 0 ? whole / 41 : 1, side = square * 33;
       plain(row);
       lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
       lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
@@ -520,7 +523,7 @@ static void build(const model *m, int density) {
       lv_qrcode_set_light_color(code, lv_color_white());
       lv_qrcode_update(code, m->menu_qr, (uint32_t)strlen(m->menu_qr));
       lv_obj_set_style_border_color(code, lv_color_white(), 0);
-      lv_obj_set_style_border_width(code, px(3), 0);
+      lv_obj_set_style_border_width(code, square * 4, 0);
       lines = lv_obj_create(row);
       plain(lines);
       lv_obj_set_height(lines, LV_SIZE_CONTENT);

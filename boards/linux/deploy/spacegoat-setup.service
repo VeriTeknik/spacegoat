@@ -7,7 +7,6 @@
 Description=SpaceGoat setup network
 Documentation=https://github.com/VeriTeknik/spacegoat
 After=NetworkManager.service
-Wants=NetworkManager.service
 Before=spacegoat-display.service
 
 [Service]

@@ -66,6 +66,18 @@ int main(void) {
   CHECK(head("GET / HTTP/1.1\r\nHost: " OWN "\r\nX-A: b\rHost: evil\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_BAD);
   CHECK(head("GET / HTTP/1.1\r\nHost: " OWN "\r\nTransfer-Encoding : chunked\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_BAD);
   CHECK(head("GET / HTTP/1.1\r\nHost: " OWN "\r\nno colon here\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_BAD);
+  /* A lone LF inside a head is not a line end, and a head is judged the same whole as byte by byte. */
+  CHECK(head("GET / HTTP/1.1\r\nHost: " OWN "\r\nX-A: b\nHost: evil\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_BAD);
+  {
+    static char at_limit[SG_SETUP_HEAD_MAX + 8];
+    size_t n = (size_t)snprintf(at_limit, sizeof at_limit, "GET / HTTP/1.1\r\nHost: " OWN "\r\nX: ");
+    memset(at_limit + n, 'a', SG_SETUP_HEAD_MAX - 4 - n);
+    memcpy(at_limit + SG_SETUP_HEAD_MAX - 4, "\r\n\r\n", 4);
+    CHECK(sg_setup_parse_head(at_limit, SG_SETUP_HEAD_MAX, OWN, &hl, &bl) == SG_SETUP_REQ_PAGE); /* exactly the limit */
+    memmove(at_limit + n + 1, at_limit + n, SG_SETUP_HEAD_MAX - n);
+    CHECK(sg_setup_parse_head(at_limit, SG_SETUP_HEAD_MAX + 1, OWN, &hl, &bl) == SG_SETUP_REQ_BAD); /* one more */
+    CHECK(sg_setup_parse_head(at_limit, SG_SETUP_HEAD_MAX, OWN, &hl, &bl) == SG_SETUP_REQ_BAD);      /* and its start says the same */
+  }
   /* No other verb; nothing that is not a request. */
   CHECK(head("PUT /save HTTP/1.1\r\nHost: " OWN "\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_BAD);
   CHECK(head("DELETE / HTTP/1.1\r\nHost: " OWN "\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_BAD);
@@ -88,6 +100,13 @@ int main(void) {
   /* No password: an open network. An empty one is the same. */
   CHECK(save("token=" TOKEN "&ssid=Acik", &e) == 0 && e.pass[0] == 0);
   CHECK(save("token=" TOKEN "&ssid=Acik&pass=", &e) == 0 && e.pass[0] == 0);
+  /* A field without its "=" is not a field that is not there: it is a form that is not this page's. */
+  CHECK(save("token=" TOKEN "&ssid=Acik&pass", &e) != 0);
+  CHECK(save("token=" TOKEN "&ssid", &e) != 0);
+  /* A name that only starts like a field's is another field. */
+  CHECK(save("token=" TOKEN "&ssidx=evil&ssid=good&pass=parola1234", &e) == 0 && strcmp(e.ssid, "good") == 0);
+  CHECK(save("token=" TOKEN "&ssid=a%2fb&pass=parola%2F1234", &e) == 0 && strcmp(e.ssid, "a/b") == 0 && strcmp(e.pass, "parola/1234") == 0);
+  CHECK(save("token=" TOKEN "&ssid=a%z4&pass=parola1234", &e) != 0);
   /* The token is this session's, whole. */
   CHECK(save("token=00112233445566778899aabbccddeef0&ssid=a&pass=parola1234", &e) != 0);
   CHECK(save("token=" TOKEN "0&ssid=a&pass=parola1234", &e) != 0);
@@ -176,6 +195,8 @@ int main(void) {
     CHECK(sg_setup_state_parse("open SpaceGoat-1234 short 900 0", &s) != 0);
     CHECK(sg_setup_state_parse("open SpaceGoat-1234 abcdefghjkmn 901 0", &s) != 0);
     CHECK(sg_setup_state_parse("open SpaceGoat-1234 abcdefghjkmn 9x 0", &s) != 0);
+    CHECK(sg_setup_state_parse("open SpaceGoat-1234 abcdefghjkmn 007 0", &s) != 0); /* a number is written one way */
+    CHECK(sg_setup_state_parse("open SpaceGoat-1234 abcdefghjkmn 0 0", &s) == 0);
     CHECK(sg_setup_state_parse("open SpaceGoat-1234 abcdefghjkmn 900 2", &s) != 0);
     CHECK(sg_setup_state_parse("open Other-1234 abcdefghjkmn 900 0", &s) != 0);
     CHECK(sg_setup_state_parse("open SpaceGoat-12<4 abcdefghjkmn 900 0", &s) != 0);

@@ -38,7 +38,7 @@ sg_setup_req sg_setup_parse_head(const char *buf, size_t len, const char *own, s
   int is_get, own_host = 0, have_host = 0, have_origin = 0, have_length = 0, form_type = 0, foreign = 0;
   *head_len = 0;
   *body_len = 0;
-  for (i = 0; i + 3 < len && i < SG_SETUP_HEAD_MAX; i++) {
+  for (i = 0; i + 3 < len && i + 4 <= SG_SETUP_HEAD_MAX; i++) {
     if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') { end = buf + i; break; }
   }
   if (!end) {
@@ -47,6 +47,9 @@ sg_setup_req sg_setup_parse_head(const char *buf, size_t len, const char *own, s
     return len >= SG_SETUP_HEAD_MAX ? SG_SETUP_REQ_BAD : SG_SETUP_REQ_MORE;
   }
   *head_len = (size_t)(end - buf) + 4;
+  /* An LF is the end of CR LF and nothing else, as a CR is its start. */
+  for (i = 1; i < *head_len; i++) if (buf[i] == '\n' && buf[i - 1] != '\r') return SG_SETUP_REQ_BAD;
+  if (buf[0] == '\n') return SG_SETUP_REQ_BAD;
   line_end = memchr(buf, '\r', (size_t)(end - buf) + 1);
   if (line_end[1] != '\n') return SG_SETUP_REQ_BAD;
   /* "GET <path> HTTP/1.x" or "POST <path> HTTP/1.x". */
@@ -121,6 +124,8 @@ static int form_field(const char *body, size_t body_len, const char *name, char 
   while (at < body_len) {
     const char *p = body + at, *amp = memchr(p, '&', body_len - at);
     size_t len = amp ? (size_t)(amp - p) : body_len - at;
+    /* The name alone, without its "=", is a form no browser sends for this page. */
+    if (len == name_len && memcmp(p, name, name_len) == 0) return FIELD_INVALID;
     if (len > name_len && p[name_len] == '=' && memcmp(p, name, name_len) == 0) {
       size_t i = name_len + 1, o = 0;
       while (i < len) {
@@ -242,6 +247,7 @@ size_t sg_setup_page(char *out, size_t cap, const char *token, int failed, const
   }
   ADD("</datalist><label for=\"p\">Parola / Password</label>"
       "<input id=\"p\" name=\"pass\" type=\"password\" maxlength=\"63\" autocomplete=\"off\">"
+      "<p class=\"h\">Parolasız ağ için boş bırakın. / Leave it empty for a network without a password.</p>"
       "<button type=\"submit\">Kaydet / Save</button></form></body></html>");
 #undef ADD
   return with_head(out, cap, "200 OK", "text/html; charset=utf-8\r\nReferrer-Policy: same-origin", NULL, body);
@@ -320,7 +326,7 @@ int sg_setup_state_parse(const char *line, sg_setup_state *out) {
     char c = pass[1 + i];
     if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) return -1;
   }
-  if (flag - (left + 1) < 1 || flag - (left + 1) > 3) return -1;
+  if (flag - (left + 1) < 1 || flag - (left + 1) > 3 || (left[1] == '0' && flag - (left + 1) > 1)) return -1;
   for (i = 0; left + 1 + i < flag; i++) {
     if (left[1 + i] < '0' || left[1 + i] > '9') return -1;
     seconds = seconds * 10 + (unsigned)(left[1 + i] - '0');

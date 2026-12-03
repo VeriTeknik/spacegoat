@@ -464,7 +464,7 @@ static const sg_ui_menu *setup_build(void) {
   sg_lang lang = app.config.lang;
   memset(m, 0, sizeof *m);
   m->big_line = -1;
-  m->title = sg_text_of(lang, SG_T_SETUP_TITLE);
+  m->title = sg_text_of(lang, SG_T_MENU_SETUP); /* the name the menu's item has */
   if (app.setup.phase == SG_SETUP_OPEN) {
     snprintf(app.setup_text[0], sizeof app.setup_text[0], "%s: %s", sg_text_of(lang, SG_T_SETUP_NETWORK), app.setup.name);
     snprintf(app.setup_text[1], sizeof app.setup_text[1], sg_text_of(lang, SG_T_SETUP_LEFT), (app.setup.left_s + 59u) / 60u);
@@ -486,7 +486,10 @@ static const sg_ui_menu *setup_build(void) {
   } else if (app.setup_note == NOTE_UNAVAILABLE) {
     m->lines[0] = sg_text_of(lang, SG_T_SETUP_UNAVAILABLE);
   } else {
+    /* Asked for and not open yet (a request to the hub may be on its way back first): there is a way out. */
     m->lines[0] = sg_text_of(lang, SG_T_SETUP_OPENING);
+    m->items[0] = sg_text_of(lang, SG_T_RESET_NO);
+    m->count = 1;
   }
   return m;
 }
@@ -809,12 +812,13 @@ void sg_app_turn(const sg_raw_input *input) {
     if (setup_on) {
       /* The setup network has the screen and the keys. Its one item closes it; nothing else is an answer to
        * anything, and a menu that was open is not open behind it. */
-      if (did && app.setup.phase == SG_SETUP_OPEN &&
+      if (did && (app.setup.phase == SG_SETUP_OPEN || (app.setup.phase == SG_SETUP_CLOSED && app.setup_request != SETUP_IDLE)) &&
           (input->kind == SG_RAW_SELECT || input->kind == SG_RAW_BUTTON_LONG ||
            (input->kind == SG_RAW_TOUCH && sg_ui_menu_item_at(input->x, input->y) == 0))) {
         /* Gone from this screen at once, not when the service has got round to saying so. */
         setup_say("close");
         setup_forget();
+        app.setup_request = SETUP_IDLE;
       }
       if (app.menu != MENU_CLOSED) menu_close();
       acted = 1;

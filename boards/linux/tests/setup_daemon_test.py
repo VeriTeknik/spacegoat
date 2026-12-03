@@ -38,7 +38,8 @@ if ("down" in a or "delete" in a) and "spacegoat-setup" in a and os.path.exists(
 if a[:4] == ["-t", "-f", "DEVICE,TYPE", "device"]:
     print("eth0:ethernet\nwlan0:wifi\nlo:loopback")
 elif a[:4] == ["-t", "-f", "TYPE,STATE", "device"]:
-    print("ethernet:%s\nwifi:%s" % ("connected" if flag("cable") else "unavailable", "connected" if flag("wifi") else "disconnected"))
+    print("ethernet:%s\nwifi:%s" % ("connected" if flag("cable") else "connecting (getting IP configuration)" if flag("cable-coming") else "unavailable",
+                                    "connected" if flag("wifi") else "disconnected"))
 elif a[:5] == ["-t", "-f", "UUID,NAME", "connection", "show"]:
     print("11111111-0000-4000-8000-000000000001:Wired\n" + ("22222222-0000-4000-8000-000000000002:spacegoat-wifi\n" if flag("kept") else ""), end="")
 elif a[:2] == ["connection", "modify"]:
@@ -157,7 +158,7 @@ def calls(d):
 
 
 def start(binary, d, *flags):
-    for name in ("cable", "wifi", "saved", "join-ok", "calls", "secrets", "kept", "modify-fail", "no-hook", "hook-ok"):
+    for name in ("cable", "cable-coming", "wifi", "saved", "join-ok", "calls", "secrets", "kept", "modify-fail", "no-hook", "hook-ok"):
         try:
             os.unlink(d + "/" + name)
         except OSError:
@@ -292,14 +293,15 @@ def main():
     # ---- what it would open by itself ----
     for flags, wants, what in ((("cable",), False, "a cable: it never asks to open by itself"),
                                (("wifi", "saved"), False, "on its saved WiFi: it does not ask"),
-                               ((), True, "no cable and no saved WiFi: it asks the display"),
+                               (("cable-coming",), False, "a cable that is getting its address: it does not ask"),
+                               ((), True, "no cable and no saved WiFi, seen four times in a row: it asks the display"),
                                (("saved",), False, "a saved WiFi that is not up yet is waited for (five minutes) before it asks")):
         service = start(binary, d, *flags)
         try:
             until(lambda: os.path.exists(d + "/run/display.sock"))
             time.sleep(0.3)
             display = Display(d + "/run/display.sock")
-            got = display.line("want", 13.0)
+            got = display.line("want", 50.0 if wants else 45.0)
             check(what, (got == "want") == wants)
             check("  and opens nothing until the display says so", not form_open())
             display.close()

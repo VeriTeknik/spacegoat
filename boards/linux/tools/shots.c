@@ -240,7 +240,7 @@ static void fill_menu(sg_ui_menu *menu, int which, sg_lang lang, char text[8][16
     menu->focus = 5;
   } else if (which == 4 || which == 5) {
     /* The setup network, as the loop builds its screen; 5: after a network that could not be joined. */
-    menu->title = sg_text_of(lang, SG_T_SETUP_TITLE);
+    menu->title = sg_text_of(lang, SG_T_MENU_SETUP);
     menu->lines[0] = sg_text_of(lang, which == 5 ? SG_T_SETUP_FAILED : SG_T_SETUP_STEP);
     snprintf(text[0], 160, "%s: %s", sg_text_of(lang, SG_T_SETUP_NETWORK), "SpaceGoat-W8MW");
     menu->lines[1] = text[0];
@@ -252,11 +252,11 @@ static void fill_menu(sg_ui_menu *menu, int which, sg_lang lang, char text[8][16
     menu->items[0] = sg_text_of(lang, SG_T_RESET_NO);
     menu->count = 1;
   } else if (which == 6) {
-    menu->title = sg_text_of(lang, SG_T_SETUP_TITLE);
+    menu->title = sg_text_of(lang, SG_T_MENU_SETUP);
     menu->lines[0] = sg_text_of(lang, SG_T_SETUP_TRYING);
   } else if (which == 7) {
     /* The longest name a network can have, in the widest letters. */
-    menu->title = sg_text_of(lang, SG_T_SETUP_TITLE);
+    menu->title = sg_text_of(lang, SG_T_MENU_SETUP);
     snprintf(text[0], 160, sg_text_of(lang, SG_T_SETUP_JOINED), "WMWMWMWMWMWMWMWMWMWMWMWMWMWMWMWM");
     menu->lines[0] = text[0];
   } else if (which == 2) {
