@@ -1,36 +1,50 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# NetworkManager runs this (as root) when a connection changes. For the SpaceGoat setup network and no other:
-# what joins it reaches the setup form, DNS and DHCP on this machine and nothing else. NetworkManager's "shared"
-# mode would otherwise route a phone on the setup network to whatever this machine is plugged into, and would
-# leave every other port of this machine open to it. The rules name the setup network's own addresses, so that
-# rules left behind by a "down" that never came cannot get in the way of the network the device joins afterwards.
-[ "${CONNECTION_ID:-}" = "spacegoat-setup" ] || exit 0
+# NetworkManager runs this (as root) when a connection changes. For the SpaceGoat setup network: what joins it
+# reaches the setup form, DNS and DHCP on this machine and nothing else. NetworkManager's "shared" mode would
+# otherwise route a phone on the setup network to whatever this machine is plugged into, and would leave every
+# other port of this machine open to it.
+#
+# The rules are by interface, not by address: an address is whatever the other side says it is. So that rules left
+# behind by a "down" that never came cannot get in the way of the network the device joins afterwards, the
+# interface they were made for is noted, and they are taken away when any other connection comes up on it.
+note=/run/spacegoat-setup-hook.iface
 iface="$1"
 case "$iface" in *[!A-Za-z0-9_.-]* | "") exit 0 ;; esac
+clear_rules() {
+  /usr/sbin/nft delete table inet spacegoat_setup 2>/dev/null || true
+  rm -f "$note"
+}
+if [ "${CONNECTION_ID:-}" != "spacegoat-setup" ]; then
+  # Another connection on the interface the setup network had: the setup network is not there any more.
+  case "$2" in
+    pre-up | up) [ -f "$note" ] && [ "$(cat "$note" 2>/dev/null)" = "$iface" ] && clear_rules ;;
+  esac
+  exit 0
+fi
 case "$2" in
   pre-up | up)
+    umask 077
+    printf '%s' "$iface" > "$note"
     /usr/sbin/nft -f - <<RULES
 table inet spacegoat_setup
 delete table inet spacegoat_setup
 table inet spacegoat_setup {
   chain forward {
     type filter hook forward priority -200; policy accept;
-    iifname "$iface" ip saddr 10.42.0.0/24 drop
-    oifname "$iface" ip daddr 10.42.0.0/24 drop
+    iifname "$iface" drop
+    oifname "$iface" drop
   }
   chain input {
     type filter hook input priority -200; policy accept;
     iifname "$iface" ip daddr 10.42.0.1 tcp dport { 53, 80 } accept
     iifname "$iface" ip daddr 10.42.0.1 udp dport 53 accept
     iifname "$iface" udp dport 67 accept
-    iifname "$iface" ip saddr 10.42.0.0/24 drop
+    iifname "$iface" drop
   }
 }
 RULES
     ;;
-  down | pre-down)
-    /usr/sbin/nft delete table inet spacegoat_setup 2>/dev/null || true
-    ;;
+  down | pre-down) clear_rules ;;
 esac
 exit 0
