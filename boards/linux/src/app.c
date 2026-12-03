@@ -187,9 +187,10 @@ static void cards_pump(uint64_t now_ms) {
     memset(&addr, 0, sizeof addr);
     addr.sun_family = AF_UNIX;
     memcpy(addr.sun_path, app.config.cards_socket, strlen(app.config.cards_socket));
-    /* A local socket answers at once or not at all; then it is read without waiting. */
-    if (connect(fd, (const struct sockaddr *)&addr, sizeof addr) != 0 || fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) != 0 ||
-        fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+    /* Never waited for, not even the connecting: a card service whose queue someone filled must not hold up the
+     * loop that keeps the status honest. A connection that is not there at once is tried again later. */
+    if (fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) != 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) != 0 ||
+        connect(fd, (const struct sockaddr *)&addr, sizeof addr) != 0) {
       close(fd);
       return;
     }

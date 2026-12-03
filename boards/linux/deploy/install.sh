@@ -33,9 +33,14 @@ if [ ! -e /etc/spacegoat/display.conf ]; then
   chown root:root /etc/spacegoat/display.conf
   chmod 0644 /etc/spacegoat/display.conf
 else
-  # The program refuses a configuration that anyone but root could have written.
-  chown root:root /etc/spacegoat/display.conf
-  chmod go-w /etc/spacegoat/display.conf
+  # A configuration that someone other than root could have written is not made root's own here: that would make
+  # what they wrote trusted. It is for a person to read it and decide.
+  conf=/etc/spacegoat/display.conf
+  if [ -L "$conf" ] || [ ! -f "$conf" ] || [ "$(stat -c %u "$conf")" != 0 ] || [ -n "$(find "$conf" -maxdepth 0 -perm /022)" ]; then
+    echo "stop: $conf exists and is not a plain file that only root can write. Read it; then either remove it and run" >&2
+    echo "this again, or fix it yourself:  chown root:root $conf && chmod 0644 $conf" >&2
+    exit 1
+  fi
 fi
 if ! grep -Eq "^hub *= *$hub\$" /etc/spacegoat/display.conf; then
   echo "note: /etc/spacegoat/display.conf exists and names another hub; it was left as it is. Edit it to change the hub."

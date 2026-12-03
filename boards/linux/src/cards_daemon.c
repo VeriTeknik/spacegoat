@@ -240,10 +240,11 @@ int main(int argc, char **argv) {
     now = time(NULL);
     expire();
 
-    /* A sender. */
-    {
+    /* Senders: everyone who is waiting, so that the queue is never left full. */
+    for (;;) {
       int fd = accept4(cards_listen, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
-      if (fd >= 0) {
+      if (fd < 0) break;
+      {
         sender *s = NULL;
         for (i = 0; i < SENDERS; i++) if (senders[i].fd < 0) { s = &senders[i]; break; }
         if (!s) close(fd); /* all places taken: this one is turned away */
@@ -254,10 +255,11 @@ int main(int argc, char **argv) {
         }
       }
     }
-    /* The display. */
-    {
+    /* The display: everyone who knocked is looked at, and all but the display are turned away at once. */
+    for (;;) {
       int fd = accept4(display_listen, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
-      if (fd >= 0) {
+      if (fd < 0) break;
+      {
         struct ucred peer;
         socklen_t len = sizeof peer;
         if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0 || peer.uid != display_uid) {
