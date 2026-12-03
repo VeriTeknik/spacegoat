@@ -87,6 +87,7 @@ static void try_open(const char *node) {
   ioctl(fd, EVIOCGBIT(EV_ABS, sizeof abs_bits), abs_bits);
   ioctl(fd, EVIOCGNAME(sizeof name - 1), name);
   memset(d, 0, sizeof *d);
+  d->fd = -1; /* free until the device is really taken: 0 is a file of its own (the console) */
   if (has_bit(ev, EV_ABS) && has_bit(keys, BTN_TOUCH) && (has_bit(abs_bits, ABS_X) || has_bit(abs_bits, ABS_MT_POSITION_X))) {
     int mt = !has_bit(abs_bits, ABS_X);
     if (ioctl(fd, EVIOCGABS(mt ? ABS_MT_POSITION_X : ABS_X), &ax) < 0 || ioctl(fd, EVIOCGABS(mt ? ABS_MT_POSITION_Y : ABS_Y), &ay) < 0 ||

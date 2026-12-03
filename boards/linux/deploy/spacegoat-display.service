@@ -47,7 +47,8 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
-ProtectClock=yes
+# Not ProtectClock: it also forbids asking whether the clock is synchronised, which this program must know.
+# It cannot set the clock: it has no capabilities.
 ProtectHostname=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes

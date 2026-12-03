@@ -2,7 +2,7 @@
 /*
  * The display device on a real screen (Linux, DRM/KMS), as a service:
  *   sg-display [/etc/spacegoat/display.conf]
- * The configuration file has two lines, `hub = https://host[:port]` and optionally `lang = tr|en`.
+ * The configuration file: `hub = https://host[:port]`, and optionally `lang = tr|en` and `sound = <ALSA device>`.
  * The state directory is $STATE_DIRECTORY (the service manager makes it), or /var/lib/spacegoat-display.
  * The program opens no listening socket, sets no clock and configures no network.
  */
@@ -97,6 +97,8 @@ static int read_config(const char *path, sg_app_config *config) {
       have_hub = 1;
     } else if (strcmp(key, "lang") == 0) {
       config->lang = strcmp(value, "en") == 0 ? SG_LANG_EN : SG_LANG_TR;
+    } else if (strcmp(key, "sound") == 0) {
+      sg_tone_device(value);
     }
   }
   fclose(f);
@@ -108,7 +110,6 @@ int main(int argc, char **argv) {
   const char *conf = argc > 1 ? argv[1] : "/etc/spacegoat/display.conf", *state = getenv("STATE_DIRECTORY");
   struct sigaction sa;
   lv_display_t *disp;
-  char *card;
   uint32_t last_alive = 0;
 
   memset(&config, 0, sizeof config);
@@ -130,19 +131,19 @@ int main(int argc, char **argv) {
   lv_init();
   lv_log_register_print_cb(log_to_stderr);
   lv_tick_set_cb(tick_ms);
-  card = lv_linux_drm_find_device_path();
-  disp = lv_linux_drm_create();
-  if (!card || !disp || lv_linux_drm_set_file(disp, card, -1) != LV_RESULT_OK) {
+  disp = sg_backend_drm();
+  if (!disp) {
     fprintf(stderr, "sg: no display could be opened (is another program using it?)\n");
     return 3;
   }
-  fprintf(stderr, "sg: display %s, %dx%d\n", card, (int)lv_display_get_horizontal_resolution(disp), (int)lv_display_get_vertical_resolution(disp));
   if (lv_display_get_horizontal_resolution(disp) < 320 || lv_display_get_vertical_resolution(disp) < 240) {
     fprintf(stderr, "sg: the display is smaller than 320x240\n");
+    sg_backend_drm_close();
     return 3;
   }
   console_graphics(1);
   if (sg_ui_create(disp, sg_font_ttf, sg_font_ttf_len) != 0) {
+    sg_backend_drm_close();
     console_graphics(0);
     return 3;
   }
@@ -166,8 +167,7 @@ int main(int argc, char **argv) {
   }
 
   /* Nothing of the company stays on the glass after the program. */
-  lv_obj_clean(lv_display_get_screen_active(disp));
-  lv_refr_now(disp);
+  sg_backend_drm_close();
   console_graphics(0);
   if (sg_app_finished()) fprintf(stderr, "sg: the device was erased; it starts again as a new device\n");
   return 0;

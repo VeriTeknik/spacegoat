@@ -3,3 +3,6 @@
 hub = https://hub.example
 # The language of the screen: tr or en.
 lang = tr
+# Where the sounds go: an ALSA device name from `aplay -L`. Without this line, the system's default output.
+# On a Raspberry Pi the default is the headphone jack; for the HDMI screen's speakers:
+# sound = default:CARD=vc4hdmi

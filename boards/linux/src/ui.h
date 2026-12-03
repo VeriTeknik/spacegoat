@@ -37,4 +37,8 @@ extern const size_t sg_font_ttf_len;
 
 /* A display that draws into memory: `rgb` receives width*height*3 bytes after every lv_refr_now. */
 lv_display_t *sg_backend_headless(int32_t width, int32_t height, uint8_t *rgb);
+/* The machine's own screen (Linux, DRM/KMS). NULL when there is none to be had. Never waits for the kernel. */
+lv_display_t *sg_backend_drm(void);
+/* Blanks the screen and gives it back. */
+void sg_backend_drm_close(void);
 #endif

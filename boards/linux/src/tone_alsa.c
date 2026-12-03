@@ -23,6 +23,7 @@ static const note reminder[] = {{988, 120, 0}};
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
 static unsigned waiting; /* bits not yet played */
+static char device[64] = "default";
 static int started;
 
 static void play(snd_pcm_t *pcm, const note *notes, size_t count) {
@@ -57,7 +58,7 @@ static void *sound(void *arg) {
     waiting = 0;
     pthread_mutex_unlock(&lock);
     /* Opened for each sound and closed after it: the output is not held while the device is quiet. */
-    if (snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) < 0) continue;
+    if (snd_pcm_open(&pcm, device, SND_PCM_STREAM_PLAYBACK, 0) < 0) continue;
     if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16, SND_PCM_ACCESS_RW_INTERLEAVED, 1, RATE, 1, 200000) < 0) {
       snd_pcm_close(pcm);
       continue;
@@ -72,6 +73,17 @@ static void *sound(void *arg) {
     snd_pcm_close(pcm);
   }
   return NULL;
+}
+
+void sg_tone_device(const char *name) {
+  size_t i, len = name ? strlen(name) : 0;
+  if (!len || len >= sizeof device) return;
+  /* Letters, digits and the punctuation of a device name; nothing that could name a file or a program. */
+  for (i = 0; i < len; i++) {
+    char c = name[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ':' || c == '=' || c == ',' || c == '_' || c == '-')) return;
+  }
+  memcpy(device, name, len + 1);
 }
 
 void sg_tone_play(unsigned tones) {
