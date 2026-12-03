@@ -3,7 +3,7 @@
 # the host tests run.
 set(core "${CMAKE_CURRENT_LIST_DIR}/../../../../core")
 idf_component_register(
-  SRCS "${core}/src/sg_encode.c" "${core}/src/sg_enroll.c" "${core}/src/sg_identity.c" "${core}/src/sg_pairing.c" "${core}/src/sg_status.c" "${core}/src/sg_status_parse.c"
+  SRCS "${core}/src/sg_encode.c" "${core}/src/sg_enroll.c" "${core}/src/sg_flow.c" "${core}/src/sg_identity.c" "${core}/src/sg_pairing.c" "${core}/src/sg_status.c" "${core}/src/sg_status_parse.c"
        "${core}/src/sg_sha256.c" "${core}/third_party/monocypher/monocypher.c"
        "${core}/third_party/monocypher/monocypher-ed25519.c"
   INCLUDE_DIRS "${core}/include"

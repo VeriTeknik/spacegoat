@@ -2,6 +2,7 @@
 
 The display device firmware for the M5Stack CoreS3 (ESP32-S3, 16 MB flash, 320x240 touch screen, speaker).
 It is the thin layer around [`core/`](../../core/): storage, network, clock, the HTTPS client, the screen and the setup network.
+Which screen is shown, what a button on it means and what is stored when are the core's (`sg_flow`, [`spec/device.md`](../../spec/device.md) section 8), the same code the Linux board follows; what is this board's own is the setup network behind the 5-second hold.
 The contract is [`spec/device.md`](../../spec/device.md).
 
 > **Status: development.**
