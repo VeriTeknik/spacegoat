@@ -51,7 +51,9 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
-SystemCallFilter=~@privileged @resources io_uring_setup io_uring_enter io_uring_register
+# Not "@resources" as the other units have it: nmcli (GLib) sets its threads' scheduling when it starts and is
+# killed without that call. What those calls could raise needs a capability this program does not have.
+SystemCallFilter=~@privileged io_uring_setup io_uring_enter io_uring_register
 LimitCORE=0
 UMask=0077
 

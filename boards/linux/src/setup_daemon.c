@@ -264,7 +264,10 @@ static int ap_up(void) {
   const char *add[] = {"connection", "add", "save", "no", "type", "wifi", "ifname", wifi_dev, "con-name", AP_PROFILE, "autoconnect", "no",
                        "802-11-wireless.ssid", state.name, "802-11-wireless.mode", "ap", "802-11-wireless.band", "bg",
                        "ipv4.method", "shared", "ipv4.addresses", "10.42.0.1/24", "ipv6.method", "disabled", "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.proto", "rsn",
-                       "wifi-sec.pairwise", "ccmp", NULL};
+                       "wifi-sec.pairwise", "ccmp", "wifi-sec.group", "ccmp",
+                       /* Management frame protection off: with it advertised, the radio of a Raspberry Pi 3 in access
+                        * point mode lets no phone in. The network lives minutes and carries one form. */
+                       "wifi-sec.pmf", "1", NULL};
   const char *show[] = {"-t", "-f", "IP4.ADDRESS", "device", "show", wifi_dev, NULL};
   char path[128], out[256], *slash, *colon;
   const char *up[] = {"--wait", "20", "connection", "up", "id", AP_PROFILE, "passwd-file", path, NULL};
@@ -339,11 +342,13 @@ static void open_setup(const char *suffix) {
   /* 31 characters, none that is taken for another on a screen; 248 is the largest multiple of 31 in a byte. */
   if (find_wifi() != 0 || random_text(state.password, SG_SETUP_AP_PASS_LEN, "abcdefghjkmnpqrstuvwxyz23456789", 248) != 0 ||
       random_text(token, SG_SETUP_TOKEN_LEN, "0123456789abcdef", 256) != 0) {
+    fprintf(stderr, "sg-setup: NetworkManager names no wireless device (or could not be asked): nothing was opened\n");
     close_setup(SG_SETUP_UNAVAILABLE);
     return;
   }
   scan();
   if (ap_up() != 0) {
+    fprintf(stderr, "sg-setup: NetworkManager did not open the setup network\n");
     close_setup(SG_SETUP_UNAVAILABLE);
     return;
   }

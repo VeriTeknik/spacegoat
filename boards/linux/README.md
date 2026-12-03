@@ -149,6 +149,7 @@ sudo systemctl restart spacegoat-display
 - No password is put on a command line or in a log: it is handed to NetworkManager in a file only the service's user can read, removed at once. The setup network's own password is new each time and is not saved.
 - A phone on the setup network reaches the form, DNS and DHCP on the device and nothing else: a rule NetworkManager applies when that network comes up (`/etc/NetworkManager/dispatcher.d/90-spacegoat-setup`) drops the rest, including the route to the cable. The rule is by interface, not by address, so a phone that gives itself another address gains nothing.
 - Every name resolves to the device inside a network this machine shares (`/etc/NetworkManager/dnsmasq-shared.d/spacegoat-setup.conf`). That file applies to any network NetworkManager shares from this machine, not only this one.
+- On a Raspberry Pi 3 the same hook takes one of the two ways NetworkManager announces for proving the password (WPA2-PSK-SHA256) off the access point once it is up: the Pi's radio does not put it on the air, and a phone that sees the two disagree cannot join. The password and the cipher are unchanged. A phone that tries in the first second may have to try again.
 - The setup network is `10.42.0.1/24`. A device whose own network uses those addresses cannot use it.
 - There is no TLS on the form: what you type is protected by the setup network's WPA2, whose password is on the device's screen. Someone who can see the screen and is in radio range can read it.
 

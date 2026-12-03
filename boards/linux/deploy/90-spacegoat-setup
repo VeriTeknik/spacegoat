@@ -44,6 +44,23 @@ table inet spacegoat_setup {
   }
 }
 RULES
+    # NetworkManager (1.42) has the access point announce two ways of proving the password, WPA2-PSK and
+    # WPA2-PSK-SHA256, whatever the profile says. The radio of a Raspberry Pi 3 puts only the first on the air, and
+    # a phone that sees the two disagree leaves in the middle of joining (an iPhone says "could not join"). The
+    # second is taken off here, once the network is up; the password and the cipher stay as they were.
+    if [ "$2" = up ] && [ -x /usr/sbin/wpa_cli ]; then
+      id="$(/usr/sbin/wpa_cli -i "$iface" list_networks 2>/dev/null | awk -F'\t' '$4 ~ /CURRENT/ { print $1; exit }')"
+      case "$id" in
+        "" | *[!0-9]*) ;;
+        *)
+          if /usr/sbin/wpa_cli -i "$iface" get_network "$id" key_mgmt 2>/dev/null | grep -q "SHA256"; then
+            /usr/sbin/wpa_cli -i "$iface" set_network "$id" key_mgmt WPA-PSK >/dev/null 2>&1 &&
+              /usr/sbin/wpa_cli -i "$iface" disable_network "$id" >/dev/null 2>&1 &&
+              /usr/sbin/wpa_cli -i "$iface" enable_network "$id" >/dev/null 2>&1 || true
+          fi
+          ;;
+      esac
+    fi
     ;;
   down | pre-down) clear_rules ;;
 esac
