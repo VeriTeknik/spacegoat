@@ -859,6 +859,36 @@ static void test_hold_opens_reset_only_when_the_board_says_so(void) {
   CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
 }
 
+static void test_a_board_with_its_own_menu_asks_for_the_reset_question(void) {
+  rig r;
+  /* The hold is the board's; the question, and its answer, are still here. */
+  rig_init(&r, NULL, ID, ID, 0);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CALM);
+  press(&r, SG_IN_HOLD);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  sg_flow_ask_reset(&r.f);
+  view(&r);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_WIPE_ALL);
+  /* Asking is not answering: with the question asked and not yet drawn, a press erases nothing. */
+  rig_init(&r, NULL, ID, ID, 0);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CALM);
+  step(&r);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(press_undrawn(&r, SG_IN_SECONDARY), SG_JOB_NONE);
+  /* Nothing on a device that has stopped. */
+  rig_init(&r, NULL, NULL, NULL, 0);
+  CHECK_INT(step(&r), SG_JOB_STORE_CODE);
+  done_ok(&r, SG_JOB_STORE_CODE, 0);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_HALT);
+}
+
 static void test_status_keeps_being_read_behind_the_reset_question(void) {
   rig r;
   rig_reading(&r, CALM);
@@ -1355,6 +1385,7 @@ void test_flow(void) {
   test_shown_until_is_about_what_was_drawn();
   test_wipe_that_failed_halts();
   test_hold_opens_reset_only_when_the_board_says_so();
+  test_a_board_with_its_own_menu_asks_for_the_reset_question();
   test_status_keeps_being_read_behind_the_reset_question();
   test_cancel_after_refusal_shows_refused();
   test_refused_pairs_again_by_hand();

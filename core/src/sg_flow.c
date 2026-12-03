@@ -110,6 +110,10 @@ void sg_flow_init(sg_flow *f, const char *code, const char *device_id, const cha
 const char *sg_flow_code(const sg_flow *f) { return f->fresh_code[0] ? f->fresh_code : f->enroll.code; }
 const char *sg_flow_device_id(const sg_flow *f) { return f->enroll.device_id; }
 
+void sg_flow_ask_reset(sg_flow *f) {
+  if (!f->halted && !f->finished) f->asking_reset = 1;
+}
+
 unsigned sg_flow_take_tones(sg_flow *f) {
   unsigned tones = f->tones;
   f->tones = 0;

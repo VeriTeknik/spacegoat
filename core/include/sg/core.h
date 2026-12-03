@@ -438,6 +438,9 @@ void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out);
 /* Until when, on the monotonic clock, the screen last returned may stand; 0 when nothing on it ages. For a board
  * whose loop waits inside a job: it takes the screen down at that moment by other means. */
 uint64_t sg_flow_shown_until(const sg_flow *f);
+/* Asks "reset this device?", as a hold does on a board that passes hold_resets: for a board that has a menu of its
+ * own behind the hold. The answer is still the person's, on that screen. Nothing on a device that has stopped. */
+void sg_flow_ask_reset(sg_flow *f);
 /* SG_FLOW_TONE_* bits to play; reading clears them. */
 unsigned sg_flow_take_tones(sg_flow *f);
 const char *sg_flow_code(const sg_flow *f);
@@ -512,7 +515,8 @@ const sg_card *sg_cards_showing(sg_cards *t, uint64_t now_s, uint64_t mono_ms, i
 
 void sg_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *message, size_t message_len, uint8_t out[32]);
 
-#define SG_CARDNET_SECRET_LEN 32
+/* A sender's secret: 128 random bits, short enough to be typed once from the device's screen (32 hex digits). */
+#define SG_CARDNET_SECRET_LEN 16
 #define SG_CARDNET_SENDER_LEN 8
 /* The longest request head that is read. A longer one is not a request. */
 #define SG_CARDNET_HEAD_MAX 2048

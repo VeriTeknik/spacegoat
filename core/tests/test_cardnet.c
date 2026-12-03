@@ -4,12 +4,12 @@
 
 /* spec/vectors/card-signing.json */
 #define BODY "{\"title\":\"Claude\",\"value\":\"62%\",\"note\":\"resets 14:00\",\"bar\":62,\"ttl_s\":900}"
-#define PUT_SIG "f08701c5324ee1dbd6264a3bf372e3e1c1962dcc2329463e6b03ab219e1680d1"
-#define DEL_SIG "5fbb244c102d3c11fa41738a659029dd0f7f4a7203c5d4f649eab36a16dc7c63"
+#define PUT_SIG "20f68e5b3b89e9617c187f6b09205183b047f37574cec619e42500d633abb0f8"
+#define DEL_SIG "cc3500ab2dc57d3312db1dbc764edc310e144971665bf74f2aa8a368d99d91e5"
 #define PUT_TS "1796300000000"
 #define DEL_TS "1796300000001"
 
-static uint8_t secret[32];
+static uint8_t secret[SG_CARDNET_SECRET_LEN];
 
 static void test_hmac(void) {
   uint8_t mac[32];
@@ -105,7 +105,7 @@ static void test_refused_heads(void) {
     HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: 01796300000000\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"),
     HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: 17963000000000\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"), /* 14 digits */
     HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: 1796300000.5\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"),
-    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: F08701C5324EE1DBD6264A3BF372E3E1C1962DCC2329463E6B03AB219E1680D1\r\nContent-Length: 76\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: 20F68E5B3B89E9617C187F6B09205183B047F37574CEC619E42500D633ABB0F8\r\nContent-Length: 76\r\n"),
     HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: f08701\r\nContent-Length: 76\r\n"),
     HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\nBroken header line\r\n"),
     HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n folded: x\r\n"),
@@ -188,9 +188,9 @@ static void test_verify(void) {
   bad = put; bad.signature[0] = 'e';
   CHECK(sg_cardnet_verify(&bad, secret, (const uint8_t *)BODY, at, &last) != 0);
   {
-    uint8_t other[32];
-    memcpy(other, secret, 32);
-    other[31] ^= 1;
+    uint8_t other[SG_CARDNET_SECRET_LEN];
+    memcpy(other, secret, sizeof other);
+    other[SG_CARDNET_SECRET_LEN - 1] ^= 1;
     CHECK(sg_cardnet_verify(&put, other, (const uint8_t *)BODY, at, &last) != 0);
   }
   CHECK(last == 0);
@@ -210,7 +210,7 @@ static void test_sender_id(void) {
 
 void test_cardnet(void) {
   int i;
-  for (i = 0; i < 32; i++) secret[i] = (uint8_t)i;
+  for (i = 0; i < SG_CARDNET_SECRET_LEN; i++) secret[i] = (uint8_t)i;
   test_hmac();
   test_sign();
   test_parse();
