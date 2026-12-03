@@ -31,6 +31,7 @@
 #define SENDERS 8
 #define LINE_MAX_BYTES (SG_CARD_BODY_MAX + SG_CARD_ID_MAX + 16)
 #define SENDER_IDLE_S 5
+#define ACCEPTS_PER_TURN 16
 
 typedef struct {
   int fd; /* -1: free */
@@ -223,6 +224,7 @@ int main(int argc, char **argv) {
     struct pollfd fds[3 + SENDERS];
     nfds_t count = 0;
     time_t now;
+    int accepted;
     fds[count].fd = cards_listen;
     fds[count++].events = POLLIN;
     fds[count].fd = display_listen;
@@ -240,8 +242,9 @@ int main(int argc, char **argv) {
     now = time(NULL);
     expire();
 
-    /* Senders: everyone who is waiting, so that the queue is never left full. */
-    for (;;) {
+    /* Senders: those who are waiting, so that the queue does not stay full; but only so many in one turn, so that
+     * someone who keeps knocking cannot keep this program at its door. */
+    for (accepted = 0; accepted < ACCEPTS_PER_TURN; accepted++) {
       int fd = accept4(cards_listen, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
       if (fd < 0) break;
       {
@@ -255,8 +258,8 @@ int main(int argc, char **argv) {
         }
       }
     }
-    /* The display: everyone who knocked is looked at, and all but the display are turned away at once. */
-    for (;;) {
+    /* The display: those who knocked are looked at, and all but the display are turned away at once. */
+    for (accepted = 0; accepted < ACCEPTS_PER_TURN; accepted++) {
       int fd = accept4(display_listen, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
       if (fd < 0) break;
       {
