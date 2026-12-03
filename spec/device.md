@@ -81,7 +81,7 @@ To receive the name and password of the network it should join, it opens a netwo
 This is the one case in which a SpaceGoat device accepts a connection, and it is bounded as follows:
 
 - It opens only when the device has no saved network, cannot find its saved network when it starts, or a person holds the screen for 5 seconds. It cannot be opened remotely.
-- WPA2-PSK. The password is made once per device from its random generator and shown only on its screen, as text and as a QR code.
+- WPA2-PSK. The password is made by the device's random generator, anew each time the network opens, kept nowhere, and shown only on its screen, as text and as a QR code.
 - While it is open the device is joined to no other network: it sends nothing to the hub service and shows no status.
 - It serves one page with one form (network name, password, language), only on the setup network's own address.
 - The form carries a token made for that session; a submission without it is refused. The body is at most 1024 bytes.
@@ -97,7 +97,9 @@ On a board whose language is set elsewhere the form has no language field.
 - While it is open the device sends nothing to the hub service and shows no status, although the cable could carry it.
 - What joins the setup network reaches the form, name resolution and address assignment on the device, and nothing else: not the wired network behind the device, not the internet, not any other port of the device.
 - The program that opens the network and serves the form is not the one that holds the device key, and is not root. It opens the network only while the program that draws the screen is connected to it and has asked for it: a setup network whose password no screen shows is not open.
-- The setup network's password is new each time it opens and is kept nowhere.
+- A program on the device itself is not served the form: it is for what joined the setup network.
+- The network that was joined is named on the screen, and it becomes the saved network only after it was joined; a network that could not be joined takes nothing with it.
+- If the rules that fence the setup network cannot be put in place, it is not opened.
 
 ## 6. Reset
 

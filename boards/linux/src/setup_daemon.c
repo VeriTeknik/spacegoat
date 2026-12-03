@@ -10,7 +10,7 @@
  * password no screen shows is not opened. What it would open by itself (no saved network and no cable) it asks
  * the display for (`want`).
  *
- *   sg-setup [runtime-dir] [display-user] [nmcli]
+ *   sg-setup [runtime-dir] [display-user] [nmcli] [hook-file]
  */
 #include <arpa/inet.h>
 #include <errno.h>
@@ -50,6 +50,8 @@ typedef struct {
 } conn;
 
 static const char *nmcli = "/usr/bin/nmcli";
+/* Written by the root hook once its rules stand around the setup network, removed by it when the network goes. */
+static const char *hook_file = "/run/spacegoat-setup-hook.ok";
 static const char *run_dir;
 static sg_setup_state state;
 static char token[SG_SETUP_TOKEN_LEN + 1], own[INET_ADDRSTRLEN], wifi_dev[32];
@@ -87,10 +89,13 @@ static int nm(const char *const args[], char *out, size_t cap, unsigned timeout_
   size_t used = 0;
   uint64_t until = mono_ms() + (uint64_t)timeout_s * 1000u;
   pid_t pid;
-  argv[n++] = nmcli;
-  for (i = 0; args[i] && n < 39; i++) argv[n++] = args[i];
-  argv[n] = NULL;
   if (out && cap) out[0] = 0;
+  argv[n++] = nmcli;
+  for (i = 0; args[i]; i++) {
+    if (n >= 39) return -1; /* never a command with its end cut off */
+    argv[n++] = args[i];
+  }
+  argv[n] = NULL;
   if (pipe2(pipefd, O_CLOEXEC) != 0) return -1;
   pid = fork();
   if (pid < 0) {
@@ -139,7 +144,11 @@ static int secret_file(char *path, size_t cap, const char *secret) {
   unlink(path);
   fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
   if (fd < 0) return -1;
-  ok = dprintf(fd, "802-11-wireless-security.psk:%s\n", secret) > 0;
+  /* Every byte in octal: nmcli takes spaces off the ends of a value written plainly and reads a backslash as the
+   * start of something else, and a password is the bytes a person typed. */
+  ok = dprintf(fd, "802-11-wireless-security.psk:") > 0;
+  for (; ok && *secret; secret++) ok = dprintf(fd, "\\%03o", (unsigned char)*secret) > 0;
+  ok = ok && dprintf(fd, "\n") > 0;
   close(fd);
   if (!ok) unlink(path);
   return ok ? 0 : -1;
@@ -263,7 +272,9 @@ static void ap_down(void) {
 static int ap_up(void) {
   const char *add[] = {"connection", "add", "save", "no", "type", "wifi", "ifname", wifi_dev, "con-name", AP_PROFILE, "autoconnect", "no",
                        "802-11-wireless.ssid", state.name, "802-11-wireless.mode", "ap", "802-11-wireless.band", "bg",
-                       "ipv4.method", "shared", "ipv4.addresses", "10.42.0.1/24", "ipv6.method", "disabled", "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.proto", "rsn",
+                       /* What joins it talks to this device, not to the other phones on it. */
+                       "802-11-wireless.ap-isolation", "1",
+                       "ipv4.method", "shared", "ipv4.addresses", "10.97.83.1/24", "ipv6.method", "disabled", "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.proto", "rsn",
                        "wifi-sec.pairwise", "ccmp", "wifi-sec.group", "ccmp",
                        /* Management frame protection off: with it advertised, the radio of a Raspberry Pi 3 in access
                         * point mode lets no phone in. The network lives minutes and carries one form. */
@@ -284,7 +295,7 @@ static int ap_up(void) {
     ap_down();
     return -1;
   }
-  /* "IP4.ADDRESS[1]:10.42.0.1/24" */
+  /* "IP4.ADDRESS[1]:10.97.83.1/24" */
   colon = strchr(out, ':');
   slash = colon ? strchr(colon, '/') : NULL;
   memset(&addr, 0, sizeof addr);
@@ -303,6 +314,21 @@ static int ap_up(void) {
     if (fd >= 0) close(fd);
     ap_down();
     return -1;
+  }
+  /* Not open until the rules stand that keep what joins it away from everything but the form: the hook that
+   * NetworkManager runs as root says so, and without its word the network is taken down again. */
+  {
+    uint64_t until = mono_ms() + 5000u;
+    while (access(hook_file, F_OK) != 0) {
+      struct timespec nap = {0, 100000000};
+      if (mono_ms() >= until) {
+        close(fd);
+        ap_down();
+        fprintf(stderr, "sg-setup: the rules around the setup network are not in place; it was not opened\n");
+        return -1;
+      }
+      nanosleep(&nap, NULL);
+    }
   }
   http_fd = fd;
   return 0;
@@ -329,7 +355,7 @@ static void close_setup(sg_setup_phase to) {
   wipe(&pending, sizeof pending);
   have_pending = 0;
   state.phase = to;
-  tell();
+  if (to != SG_SETUP_JOINED) tell(); /* "joined" is said by the one who knows the network's name */
 }
 
 /* `suffix`: the last four characters of the device's key fingerprint, from the display: it tells two devices on
@@ -358,40 +384,101 @@ static void open_setup(const char *suffix) {
   tell();
 }
 
-/* A form was taken: the setup network closes and the network it named is tried. Saved only when it was joined. */
+/* The id NetworkManager gave the profile it just added: "Connection 'x' (<uuid>) successfully added." */
+static int added_uuid(const char *said, char uuid[40]) {
+  const char *open = strrchr(said, '('), *close = open ? strchr(open, ')') : NULL;
+  size_t i, len = close ? (size_t)(close - open - 1) : 0;
+  uuid[0] = 0;
+  if (len != 36) return -1;
+  for (i = 0; i < len; i++) {
+    char c = open[1 + i];
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == '-')) return -1;
+  }
+  memcpy(uuid, open + 1, len);
+  uuid[len] = 0;
+  return 0;
+}
+
+static void forget_uuid(const char *uuid) {
+  const char *args[] = {"connection", "delete", "uuid", uuid, NULL};
+  if (uuid[0]) (void)nm(args, NULL, 0, 10);
+}
+
+/* 1 while the display is there to show what happens next. */
+static int display_there(void) {
+  char byte;
+  ssize_t n;
+  if (display_fd < 0) return 0;
+  n = recv(display_fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+  return n > 0 || (n < 0 && (errno == EAGAIN || errno == EINTR));
+}
+
+/*
+ * A form was taken: the setup network closes and the network it named is tried.
+ *
+ * The try is a profile of its own that the device would never join by itself, and it is only ever deleted by the
+ * id NetworkManager gave it: a try can take nothing with it but itself. It becomes the saved network in one step
+ * (its name, and "join by itself"), after it was joined; the network saved before goes after that, never before.
+ * A try that was joined but could not be made the saved network is not called joined: it is deleted, and what was
+ * saved before is as it was.
+ */
 static void join(void) {
-  const char *add_open[] = {"connection", "add", "type", "wifi", "ifname", wifi_dev, "con-name", NEW_PROFILE, "autoconnect", "yes",
+  const char *add_open[] = {"connection", "add", "type", "wifi", "ifname", wifi_dev, "con-name", NEW_PROFILE, "autoconnect", "no",
                             "802-11-wireless.ssid", pending.ssid, NULL};
-  const char *add_psk[] = {"connection", "add", "type", "wifi", "ifname", wifi_dev, "con-name", NEW_PROFILE, "autoconnect", "yes",
+  const char *add_psk[] = {"connection", "add", "type", "wifi", "ifname", wifi_dev, "con-name", NEW_PROFILE, "autoconnect", "no",
                            "802-11-wireless.ssid", pending.ssid, "wifi-sec.key-mgmt", "wpa-psk", NULL};
-  char path[128] = "";
-  const char *up_open[] = {"--wait", "30", "connection", "up", "id", NEW_PROFILE, NULL};
-  const char *up_psk[] = {"--wait", "30", "connection", "up", "id", NEW_PROFILE, "passwd-file", path, NULL};
-  const char *rename[] = {"connection", "modify", "id", NEW_PROFILE, "connection.id", KEPT_PROFILE, NULL};
-  int has_pass = pending.pass[0] != 0, joined = 0;
+  static const char *const list[] = {"-t", "-f", "UUID,NAME", "connection", "show", NULL};
+  char path[128] = "", uuid[40] = "", said[256], before[4096], old[4][40];
+  const char *up_open[] = {"--wait", "30", "connection", "up", "uuid", uuid, NULL};
+  const char *up_psk[] = {"--wait", "30", "connection", "up", "uuid", uuid, "passwd-file", path, NULL};
+  const char *keep[] = {"connection", "modify", "uuid", uuid, "connection.id", KEPT_PROFILE, "connection.autoconnect", "yes", NULL};
+  int has_pass = pending.pass[0] != 0, joined = 0, old_count = 0, i;
   state.phase = SG_SETUP_TRYING;
   tell();
   ap_down();
-  forget(NEW_PROFILE);
-  if (nm(has_pass ? add_psk : add_open, NULL, 0, 15) == 0 && (!has_pass || secret_file(path, sizeof path, pending.pass) == 0)) {
+  if (nm(has_pass ? add_psk : add_open, said, sizeof said, 15) == 0 && added_uuid(said, uuid) == 0 &&
+      (!has_pass || secret_file(path, sizeof path, pending.pass) == 0)) {
     joined = nm(has_pass ? up_psk : up_open, NULL, 0, JOIN_WAIT_S + 5) == 0;
   }
   if (path[0]) unlink(path);
-  wipe(&pending, sizeof pending);
-  have_pending = 0;
   if (joined) {
-    /* The one before it, if this program saved one, gives its name to the new one. */
-    forget(KEPT_PROFILE);
-    (void)nm(rename, NULL, 0, 10);
+    /* What this program saved before, by id, read before the new one takes its name. */
+    char *line, *next;
+    joined = nm(list, before, sizeof before, 10) == 0;
+    for (line = before; joined && line && *line; line = next) {
+      next = strchr(line, '\n');
+      if (next) *next++ = 0;
+      if (strlen(line) > 37 && line[36] == ':' && strcmp(line + 37, KEPT_PROFILE) == 0 && old_count < 4) {
+        memcpy(old[old_count], line, 36);
+        old[old_count++][36] = 0;
+      }
+    }
+    joined = joined && nm(keep, NULL, 0, 10) == 0;
+  }
+  if (joined) {
+    for (i = 0; i < old_count; i++) forget_uuid(old[i]);
+    snprintf(state.joined, sizeof state.joined, "%s", pending.ssid);
+    wipe(&pending, sizeof pending);
+    have_pending = 0;
     fprintf(stderr, "sg-setup: a network was joined and saved\n");
-    close_setup(SG_SETUP_JOINED);
+    {
+      char name[sizeof state.joined];
+      memcpy(name, state.joined, sizeof name);
+      close_setup(SG_SETUP_JOINED);
+      memcpy(state.joined, name, sizeof name);
+      tell(); /* with its name, so that whoever is at the device sees which network it was */
+      wipe(state.joined, sizeof state.joined);
+      wipe(name, sizeof name);
+    }
     return;
   }
+  wipe(&pending, sizeof pending);
+  have_pending = 0;
   /* Nothing of a network that could not be joined is kept. The setup network opens again, with the same password
-   * and what is left of its time, and its form says so. */
-  forget(NEW_PROFILE);
+   * and what is left of its time, and its form says so; but only if there is still a screen to show it on. */
+  forget_uuid(uuid);
   fprintf(stderr, "sg-setup: the network could not be joined\n");
-  if (mono_ms() >= deadline_ms || ap_up() != 0) {
+  if (mono_ms() >= deadline_ms || !display_there() || ap_up() != 0) {
     close_setup(SG_SETUP_CLOSED);
     return;
   }
@@ -455,7 +542,10 @@ static void serve(conn *c, uint64_t now) {
 /* Only from the setup network itself: the same /24 as this machine's address on it. */
 static int from_setup_network(const struct sockaddr_in *peer) {
   struct in_addr mine;
-  return inet_pton(AF_INET, own, &mine) == 1 && (ntohl(peer->sin_addr.s_addr) & 0xffffff00u) == (ntohl(mine.s_addr) & 0xffffff00u);
+  /* And not this machine itself: a program on the device is not a phone that joined the setup network, and has
+   * not read the password off the screen. */
+  return inet_pton(AF_INET, own, &mine) == 1 && peer->sin_addr.s_addr != mine.s_addr &&
+         (ntohl(peer->sin_addr.s_addr) & 0xffffff00u) == (ntohl(mine.s_addr) & 0xffffff00u);
 }
 
 /* ---- the display ---- */
@@ -522,6 +612,7 @@ int main(int argc, char **argv) {
   run_dir = argc > 1 ? argv[1] : getenv("RUNTIME_DIRECTORY");
   if (!run_dir || !run_dir[0] || strchr(run_dir, ':')) run_dir = "/run/spacegoat-setup";
   if (argc > 3) nmcli = argv[3];
+  if (argc > 4) hook_file = argv[4];
   pw = getpwnam(display_user);
   if (!pw) {
     fprintf(stderr, "sg-setup: there is no user %s\n", display_user);
@@ -612,11 +703,16 @@ int main(int argc, char **argv) {
           close(fd);
           continue;
         }
-        /* With every place taken, the one that has waited longest gives way. */
+        /* With every place taken, the one that has waited longest gives way, unless it only just came: a phone in
+         * the middle of sending its form is not cut off by four others that knock at the same moment. */
         for (i = 0; i < CONNS; i++) if (conns[i].fd < 0) { c = &conns[i]; break; }
         if (!c) {
           c = &conns[0];
           for (i = 1; i < CONNS; i++) if (conns[i].since_ms < c->since_ms) c = &conns[i];
+          if (now - c->since_ms < 1000u) {
+            close(fd);
+            continue;
+          }
         }
         drop(c);
         c->fd = fd;
@@ -634,6 +730,7 @@ int main(int argc, char **argv) {
         tell(); /* the time left */
       }
     } else if (state.phase == SG_SETUP_JOINED || state.phase == SG_SETUP_UNAVAILABLE) {
+      wipe(state.joined, sizeof state.joined);
       /* Said once; from then on it is closed. */
       state.phase = SG_SETUP_CLOSED;
     } else if (now >= next_look_ms) {

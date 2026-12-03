@@ -53,7 +53,8 @@ static struct {
   /* The setup network (sg-setup): what the service last said, and what was asked of it. */
   int setup_fd, job_out;
   size_t setup_used;
-  char setup_line[96], setup_text[2][160], setup_qr[96];
+  char setup_line[96], setup_text[2][160], setup_qr[96], setup_joined[SG_SETUP_SSID_MAX + 1];
+  uint64_t setup_opened_ms; /* when this display first showed the setup network that is open now */
   sg_setup_state setup;
   enum { SETUP_IDLE, SETUP_WANTED, SETUP_ASKED } setup_request; /* wanted: asked for, waits for the flow to be idle */
   enum { NOTE_NONE, NOTE_JOINED, NOTE_UNAVAILABLE } setup_note;
@@ -309,13 +310,20 @@ static void cards_pump(uint64_t now_ms) {
 #define SETUP_ASK_MS 45000u  /* how long an answer to `open` is waited for: a scan and the radio's change of mode */
 #define SETUP_NOTE_MS 5000u
 
+/* The setup network is not on the screen any more: nothing of its password stays in this program. */
+static void setup_forget(void) {
+  sg_wipe(&app.setup, sizeof app.setup);
+  sg_wipe(app.setup_qr, sizeof app.setup_qr);
+  sg_wipe(app.setup_text, sizeof app.setup_text);
+}
+
 static void setup_lost(uint64_t now_ms) {
   if (app.setup_fd >= 0) close(app.setup_fd);
   app.setup_fd = -1;
   app.setup_used = 0;
   app.setup_retry_ms = now_ms + SETUP_RETRY_MS;
   app.setup_request = SETUP_IDLE;
-  sg_wipe(&app.setup, sizeof app.setup); /* closed: a network whose service is gone is not shown */
+  setup_forget(); /* closed: a network whose service is gone is not shown */
   sg_wipe(app.setup_line, sizeof app.setup_line);
 }
 
@@ -343,9 +351,11 @@ static void setup_line(char *line, uint64_t now_ms) {
       if (app.setup_request != SETUP_IDLE || app.setup.phase != SG_SETUP_CLOSED) {
         app.setup_note = said.phase == SG_SETUP_JOINED ? NOTE_JOINED : NOTE_UNAVAILABLE;
         app.setup_until_ms = now_ms + SETUP_NOTE_MS;
+        memcpy(app.setup_joined, said.joined, sizeof app.setup_joined);
       }
       app.setup_request = SETUP_IDLE;
-      sg_wipe(&app.setup, sizeof app.setup);
+      setup_forget();
+      sg_wipe(&said, sizeof said);
       return;
     case SG_SETUP_OPEN:
     case SG_SETUP_TRYING:
@@ -356,12 +366,13 @@ static void setup_line(char *line, uint64_t now_ms) {
         return;
       }
       app.setup_request = SETUP_IDLE;
+      if (app.setup.phase == SG_SETUP_CLOSED) app.setup_opened_ms = now_ms;
       app.setup = said;
       sg_wipe(&said, sizeof said);
       return;
     default:
       /* Closed. What was asked and not yet answered stays asked: "closed" is also what a new connection says. */
-      if (app.setup.phase != SG_SETUP_CLOSED) sg_wipe(&app.setup, sizeof app.setup);
+      if (app.setup.phase != SG_SETUP_CLOSED) setup_forget();
       return;
   }
 }
@@ -418,7 +429,16 @@ static void setup_pump(uint64_t now_ms) {
 /* 1 while the setup network has the screen: asked for, open, being tried, or its outcome being said. While it
  * does, the flow is not stepped: nothing is sent to the hub service and no status is shown, cable or no cable. */
 static int setup_has_screen(uint64_t now_ms) {
-  if (app.setup_note != NOTE_NONE && now_ms >= app.setup_until_ms) app.setup_note = NOTE_NONE;
+  if (app.setup_note != NOTE_NONE && now_ms >= app.setup_until_ms) {
+    app.setup_note = NOTE_NONE;
+    sg_wipe(app.setup_joined, sizeof app.setup_joined);
+  }
+  /* The setup network has the screen for as long as the service's own limit and a little more, whatever the
+   * service goes on saying: the status does not stay off the screen because another program says so. */
+  if (app.setup.phase != SG_SETUP_CLOSED && now_ms - app.setup_opened_ms > ((uint64_t)SG_SETUP_WINDOW_S + 120u) * 1000u) {
+    setup_say("close");
+    setup_forget();
+  }
   if (app.setup_request == SETUP_ASKED && now_ms >= app.setup_until_ms) {
     /* No answer: the service may be in the middle of opening. It is told to close, and the person is told. */
     setup_say("close");
@@ -461,7 +481,8 @@ static const sg_ui_menu *setup_build(void) {
   } else if (app.setup.phase == SG_SETUP_TRYING) {
     m->lines[0] = sg_text_of(lang, SG_T_SETUP_TRYING);
   } else if (app.setup_note == NOTE_JOINED) {
-    m->lines[0] = sg_text_of(lang, SG_T_SETUP_JOINED);
+    snprintf(app.setup_text[0], sizeof app.setup_text[0], sg_text_of(lang, SG_T_SETUP_JOINED), app.setup_joined);
+    m->lines[0] = app.setup_text[0];
   } else if (app.setup_note == NOTE_UNAVAILABLE) {
     m->lines[0] = sg_text_of(lang, SG_T_SETUP_UNAVAILABLE);
   } else {
@@ -790,7 +811,11 @@ void sg_app_turn(const sg_raw_input *input) {
        * anything, and a menu that was open is not open behind it. */
       if (did && app.setup.phase == SG_SETUP_OPEN &&
           (input->kind == SG_RAW_SELECT || input->kind == SG_RAW_BUTTON_LONG ||
-           (input->kind == SG_RAW_TOUCH && sg_ui_menu_item_at(input->x, input->y) == 0))) setup_say("close");
+           (input->kind == SG_RAW_TOUCH && sg_ui_menu_item_at(input->x, input->y) == 0))) {
+        /* Gone from this screen at once, not when the service has got round to saying so. */
+        setup_say("close");
+        setup_forget();
+      }
       if (app.menu != MENU_CLOSED) menu_close();
       acted = 1;
       tick.input = SG_IN_NONE;

@@ -59,6 +59,13 @@ int main(void) {
   CHECK(head("POST / HTTP/1.1\r\nHost: " OWN "\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 40\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_BAD);
   CHECK(head("POST /save HTTP/1.1\r\nHost: " OWN "\r\nContent-Type: text/plain\r\nContent-Length: 40\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_BAD);
   CHECK(head("POST /save HTTP/1.1\r\nHost: " OWN "\r\nContent-Type: application/x-www-form-urlencoded; charset=UTF-8\r\nContent-Length: 40\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_SAVE);
+  /* One Host and one Origin: with two, which one a browser meant is anyone's guess. A CR is the start of CR LF. */
+  CHECK(head("GET / HTTP/1.1\r\nHost: evil.example\r\nHost: " OWN "\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_BAD);
+  CHECK(head("GET / HTTP/1.1\r\nHost: " OWN "\r\nHost: " OWN "\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_BAD);
+  CHECK(head(POST_HEAD("Content-Length: 40\r\nOrigin: http://" OWN "\r\nOrigin: http://" OWN "\r\n"), &hl, &bl) == SG_SETUP_REQ_BAD);
+  CHECK(head("GET / HTTP/1.1\r\nHost: " OWN "\r\nX-A: b\rHost: evil\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_BAD);
+  CHECK(head("GET / HTTP/1.1\r\nHost: " OWN "\r\nTransfer-Encoding : chunked\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_BAD);
+  CHECK(head("GET / HTTP/1.1\r\nHost: " OWN "\r\nno colon here\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_BAD);
   /* No other verb; nothing that is not a request. */
   CHECK(head("PUT /save HTTP/1.1\r\nHost: " OWN "\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_BAD);
   CHECK(head("DELETE / HTTP/1.1\r\nHost: " OWN "\r\n\r\n", &hl, &bl) == SG_SETUP_REQ_BAD);
@@ -148,7 +155,18 @@ int main(void) {
     CHECK(sg_setup_state_parse("closed", &s) == 0 && s.phase == SG_SETUP_CLOSED);
     CHECK(sg_setup_state_parse("want", &s) == 0 && s.phase == SG_SETUP_WANTED);
     CHECK(sg_setup_state_parse("trying", &s) == 0 && s.phase == SG_SETUP_TRYING);
-    CHECK(sg_setup_state_parse("joined", &s) == 0 && s.phase == SG_SETUP_JOINED);
+    CHECK(sg_setup_state_parse("joined", &s) != 0);
+    /* "joined" names the network that was joined, in hex: whoever is at the device sees which one it was. */
+    CHECK(sg_setup_state_parse("joined 4576204167c4b1", &s) == 0 && s.phase == SG_SETUP_JOINED && strcmp(s.joined, "Ev Ag\xc4\xb1") == 0);
+    CHECK(sg_setup_state_parse("joined 4576", &s) == 0 && strcmp(s.joined, "Ev") == 0);
+    CHECK(sg_setup_state_parse("joined ", &s) != 0);
+    CHECK(sg_setup_state_parse("joined 457", &s) != 0);
+    CHECK(sg_setup_state_parse("joined 45zz", &s) != 0);
+    CHECK(sg_setup_state_parse("joined 450a76", &s) != 0); /* nothing a screen would act on */
+    CHECK(sg_setup_state_parse("joined 457f", &s) != 0);
+    CHECK(sg_setup_state_parse("joined 4576 x", &s) != 0);
+    CHECK(sg_setup_state_parse("joined 414141414141414141414141414141414141414141414141414141414141414141", &s) != 0); /* 33 bytes */
+    CHECK(s.joined[0] == 0);
     CHECK(sg_setup_state_parse("unavailable", &s) == 0 && s.phase == SG_SETUP_UNAVAILABLE);
     CHECK(sg_setup_state_parse("open SpaceGoat-1234 abcdefghjkmn 900 0", &s) == 0 && s.phase == SG_SETUP_OPEN);
     CHECK(strcmp(s.name, "SpaceGoat-1234") == 0 && strcmp(s.password, "abcdefghjkmn") == 0 && s.left_s == 900 && s.failed == 0);
@@ -177,6 +195,10 @@ int main(void) {
     CHECK(strcmp(line, "open SpaceGoat-0042 abcdefghjkmn 77 1\n") == 0);
     s.phase = SG_SETUP_TRYING;
     CHECK(sg_setup_state_line(line, sizeof line, &s) == 6 && strcmp(line, "trying\n") == 0);
+    memset(&s, 0, sizeof s);
+    s.phase = SG_SETUP_JOINED;
+    strcpy(s.joined, "Ev Ag\xc4\xb1");
+    CHECK(sg_setup_state_line(line, sizeof line, &s) == strlen("joined 4576204167c4b1") && strcmp(line, "joined 4576204167c4b1\n") == 0);
     CHECK(sg_setup_state_line(line, 4, &s) == 0);
   }
 

@@ -206,6 +206,9 @@ static size_t make_shots(shot *out) {
   s.name = "setup-trying";
   s.menu = 6;
   out[n++] = s;
+  s.name = "setup-joined";
+  s.menu = 7;
+  out[n++] = s;
   s = plain("status-net-open", SG_SCREEN_STATUS, SG_REASON_NONE);
   s.body = status(SG_LEVEL_CALM, SG_LABEL_ALL_CALM, 7, 0, 1, "Örnek Bilişim A.Ş.");
   s.net_open = 1;
@@ -251,6 +254,11 @@ static void fill_menu(sg_ui_menu *menu, int which, sg_lang lang, char text[8][16
   } else if (which == 6) {
     menu->title = sg_text_of(lang, SG_T_SETUP_TITLE);
     menu->lines[0] = sg_text_of(lang, SG_T_SETUP_TRYING);
+  } else if (which == 7) {
+    /* The longest name a network can have, in the widest letters. */
+    menu->title = sg_text_of(lang, SG_T_SETUP_TITLE);
+    snprintf(text[0], 160, sg_text_of(lang, SG_T_SETUP_JOINED), "WMWMWMWMWMWMWMWMWMWMWMWMWMWMWMWM");
+    menu->lines[0] = text[0];
   } else if (which == 2) {
     menu->title = sg_text_of(lang, SG_T_SENDER_NEW_TITLE);
     menu->lines[0] = sg_text_of(lang, SG_T_SENDER_NEW_BODY);

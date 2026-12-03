@@ -87,7 +87,7 @@ static const char *const tr[] = {
   [SG_T_NET_BADGE] = "Ağdan kart girişi açık",
   [SG_T_MENU_SETUP] = "WiFi kurulumu",
   [SG_T_SETUP_LEFT] = "Kalan süre: %u dk",
-  [SG_T_SETUP_JOINED] = "Ağa bağlanıldı ve ağ kaydedildi.",
+  [SG_T_SETUP_JOINED] = "Bu ağa bağlanıldı ve ağ kaydedildi: %s",
   [SG_T_SETUP_UNAVAILABLE] = "Kurulum ağı açılamadı.",
   [SG_T_SETUP_OPENING] = "Kurulum ağı açılıyor",
 };
@@ -176,7 +176,7 @@ static const char *const en[] = {
   [SG_T_NET_BADGE] = "Cards from the network are on",
   [SG_T_MENU_SETUP] = "WiFi setup",
   [SG_T_SETUP_LEFT] = "Time left: %u min",
-  [SG_T_SETUP_JOINED] = "Joined the network; it was saved.",
+  [SG_T_SETUP_JOINED] = "Joined this network and saved it: %s",
   [SG_T_SETUP_UNAVAILABLE] = "The setup network could not be opened.",
   [SG_T_SETUP_OPENING] = "Opening the setup network",
 };

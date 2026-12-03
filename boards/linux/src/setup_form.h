@@ -27,7 +27,7 @@ typedef enum {
   SG_SETUP_REQ_SAVE      /* POST /save, from this page; `body_len` bytes follow the head */
 } sg_setup_req;
 
-/* Reads the head of a request. `own` is the setup network's own address as a host name ("10.42.0.1").
+/* Reads the head of a request. `own` is the setup network's own address as a host name ("10.97.83.1").
  * `head_len` and `body_len` are set for SG_SETUP_REQ_SAVE (and head_len for the two GETs). */
 sg_setup_req sg_setup_parse_head(const char *buf, size_t len, const char *own, size_t *head_len, size_t *body_len);
 
@@ -68,9 +68,10 @@ typedef struct {
   char password[SG_SETUP_AP_PASS_LEN + 1];
   unsigned left_s;
   int failed;
+  char joined[SG_SETUP_SSID_MAX + 1]; /* SG_SETUP_JOINED: the name of the network that was joined */
 } sg_setup_state;
 
-/* "closed" | "want" | "open <name> <password> <seconds> <0|1>" | "trying" | "joined" | "unavailable".
+/* "closed" | "want" | "open <name> <password> <seconds> <0|1>" | "trying" | "joined <name in hex>" | "unavailable".
  * 0, or -1 for anything else; then `out` says closed. */
 int sg_setup_state_parse(const char *line, sg_setup_state *out);
 /* The same line, written. Returns its length without the newline it ends with; 0 when it does not fit. */

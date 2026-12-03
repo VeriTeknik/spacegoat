@@ -35,7 +35,7 @@ sg_setup_req sg_setup_parse_head(const char *buf, size_t len, const char *own, s
   const char *end = NULL, *line, *line_end, *path, *path_end;
   char origin[80];
   size_t i, declared = 0;
-  int is_get, own_host = 0, have_length = 0, form_type = 0, foreign = 0, chunked = 0;
+  int is_get, own_host = 0, have_host = 0, have_origin = 0, have_length = 0, form_type = 0, foreign = 0;
   *head_len = 0;
   *body_len = 0;
   for (i = 0; i + 3 < len && i < SG_SETUP_HEAD_MAX; i++) {
@@ -48,6 +48,7 @@ sg_setup_req sg_setup_parse_head(const char *buf, size_t len, const char *own, s
   }
   *head_len = (size_t)(end - buf) + 4;
   line_end = memchr(buf, '\r', (size_t)(end - buf) + 1);
+  if (line_end[1] != '\n') return SG_SETUP_REQ_BAD;
   /* "GET <path> HTTP/1.x" or "POST <path> HTTP/1.x". */
   if (line_end - buf > 4 && memcmp(buf, "GET ", 4) == 0) { is_get = 1; path = buf + 4; }
   else if (line_end - buf > 5 && memcmp(buf, "POST ", 5) == 0) { is_get = 0; path = buf + 5; }
@@ -58,10 +59,20 @@ sg_setup_req sg_setup_parse_head(const char *buf, size_t len, const char *own, s
   for (line = line_end + 2; line < end + 2; line = line_end + 2) {
     const char *value;
     size_t value_len, line_len;
+    const char *colon;
     line_end = memchr(line, '\r', (size_t)(end + 1 - line));
-    if (!line_end) return SG_SETUP_REQ_BAD;
+    /* A CR is the start of CR LF and nothing else: a line cannot hide a second line in itself. */
+    if (!line_end || line_end[1] != '\n') return SG_SETUP_REQ_BAD;
     line_len = (size_t)(line_end - line);
-    if (header_value(line, line_len, "host", &value, &value_len)) own_host = is(value, value_len, own);
+    /* "name: value", the name right before its colon: a header this parser would not know by its name is not let
+     * through under another spelling of it. */
+    colon = memchr(line, ':', line_len);
+    if (!colon || colon == line || colon[-1] == ' ' || colon[-1] == '\t') return SG_SETUP_REQ_BAD;
+    if (header_value(line, line_len, "host", &value, &value_len)) {
+      if (have_host) return SG_SETUP_REQ_BAD;
+      have_host = 1;
+      own_host = is(value, value_len, own);
+    }
     else if (header_value(line, line_len, "content-length", &value, &value_len)) {
       if (have_length || value_len == 0 || value_len > 4) return SG_SETUP_REQ_BAD;
       for (i = 0, declared = 0; i < value_len; i++) {
@@ -69,17 +80,18 @@ sg_setup_req sg_setup_parse_head(const char *buf, size_t len, const char *own, s
         declared = declared * 10 + (size_t)(value[i] - '0');
       }
       have_length = 1;
-    } else if (header_value(line, line_len, "transfer-encoding", &value, &value_len)) chunked = 1;
+    } else if (header_value(line, line_len, "transfer-encoding", &value, &value_len)) return SG_SETUP_REQ_BAD;
     else if (header_value(line, line_len, "content-type", &value, &value_len)) {
       form_type = starts(value, value_len, "application/x-www-form-urlencoded") &&
                   (value_len == 33 || value[33] == ';' || value[33] == ' ');
     } else if (header_value(line, line_len, "origin", &value, &value_len)) {
+      if (have_origin) return SG_SETUP_REQ_BAD;
+      have_origin = 1;
       if (!is(value, value_len, origin)) foreign = 1;
     } else if (header_value(line, line_len, "sec-fetch-site", &value, &value_len)) {
       if (!is(value, value_len, "same-origin") && !is(value, value_len, "none")) foreign = 1;
     }
   }
-  if (chunked) return SG_SETUP_REQ_BAD;
   if (is_get) {
     if (have_length && declared != 0) return SG_SETUP_REQ_BAD;
     return own_host && path_end - path == 1 && path[0] == '/' ? SG_SETUP_REQ_PAGE : SG_SETUP_REQ_ELSEWHERE;
@@ -271,8 +283,7 @@ static int name_ok(const char *s, size_t len) {
 
 int sg_setup_state_parse(const char *line, sg_setup_state *out) {
   static const struct { const char *word; sg_setup_phase phase; } plain[] = {
-    {"closed", SG_SETUP_CLOSED}, {"want", SG_SETUP_WANTED}, {"trying", SG_SETUP_TRYING},
-    {"joined", SG_SETUP_JOINED}, {"unavailable", SG_SETUP_UNAVAILABLE},
+    {"closed", SG_SETUP_CLOSED}, {"want", SG_SETUP_WANTED}, {"trying", SG_SETUP_TRYING}, {"unavailable", SG_SETUP_UNAVAILABLE},
   };
   const char *name, *pass, *left, *flag;
   size_t i;
@@ -283,6 +294,21 @@ int sg_setup_state_parse(const char *line, sg_setup_state *out) {
       out->phase = plain[i].phase;
       return 0;
     }
+  }
+  if (strncmp(line, "joined ", 7) == 0) {
+    /* The joined network's name, two hex digits a byte: 1 to 32 bytes, none that a screen would act on. */
+    size_t digits = strlen(line + 7);
+    if (digits < 2 || digits % 2 || digits > 2 * SG_SETUP_SSID_MAX) return -1;
+    for (i = 0; i < digits / 2; i++) {
+      int hi = hex_value(line[7 + 2 * i]), lo = hex_value(line[8 + 2 * i]), ch = hi * 16 + lo;
+      if (hi < 0 || lo < 0 || ch < 0x20 || ch == 0x7f) {
+        memset(out, 0, sizeof *out);
+        return -1;
+      }
+      out->joined[i] = (char)ch;
+    }
+    out->phase = SG_SETUP_JOINED;
+    return 0;
   }
   if (strncmp(line, "open ", 5) != 0) return -1;
   name = line + 5;
@@ -313,7 +339,14 @@ size_t sg_setup_state_line(char *out, size_t cap, const sg_setup_state *state) {
   switch (state->phase) {
     case SG_SETUP_WANTED: n = snprintf(out, cap, "want\n"); break;
     case SG_SETUP_TRYING: n = snprintf(out, cap, "trying\n"); break;
-    case SG_SETUP_JOINED: n = snprintf(out, cap, "joined\n"); break;
+    case SG_SETUP_JOINED: {
+      size_t i, len = strlen(state->joined);
+      n = snprintf(out, cap, "joined ");
+      for (i = 0; n > 0 && (size_t)n + 3 < cap && i < len; i++) n += snprintf(out + n, cap - (size_t)n, "%02x", (unsigned char)state->joined[i]);
+      if (len == 0 || i < len || n <= 0 || (size_t)n + 1 >= cap) n = 0;
+      else out[n++] = '\n', out[n] = 0;
+      break;
+    }
     case SG_SETUP_UNAVAILABLE: n = snprintf(out, cap, "unavailable\n"); break;
     case SG_SETUP_OPEN: n = snprintf(out, cap, "open %s %s %u %d\n", state->name, state->password, state->left_s, state->failed ? 1 : 0); break;
     default: n = snprintf(out, cap, "closed\n"); break;
