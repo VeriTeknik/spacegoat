@@ -96,7 +96,7 @@ target_link_libraries(sg-card sg_core)
 target_compile_options(sg-card PRIVATE -Wall -Wextra -Werror -Wshadow)
 # The card service: Linux only (it asks the kernel who connected).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  add_executable(sg-cards src/cards_daemon.c)
+  add_executable(sg-cards src/cards_daemon.c src/cards_net.c)
   target_link_libraries(sg-cards sg_core)
   target_compile_options(sg-cards PRIVATE -Wall -Wextra -Werror -Wshadow)
   target_compile_definitions(sg-cards PRIVATE _GNU_SOURCE)

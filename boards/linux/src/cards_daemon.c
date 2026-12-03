@@ -1,16 +1,19 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * sg-cards: takes cards from programs on this machine and hands them to the display.
- *   sg-cards [runtime-dir] [display-user]
+ *   sg-cards [runtime-dir] [display-user] [state-dir]
  * A process of its own, under a user of its own, so that whatever reads bytes other programs send is not the
  * program that holds the device key. It listens on two sockets in its runtime directory:
  *   cards.sock    for senders: any member of this program's group (the socket file's permission is the gate);
  *   display.sock  for the display alone: the kernel says who connected, and only the display's user is let in.
  * The display connects here; it listens to nothing. Nothing about the device, its company or its status ever
- * comes this way: the display sends no data on this connection, and what it does send is not read.
+ * comes this way: all the display says on this connection is one of four commands about cards from the network
+ * (cards_net.h), given by a person at the device.
  *
  * A sender says:        set <id> <json>      clear <id>          and is answered  ok | refused | full
  * The display is told:  set <id> <seconds left> <json>      clear <id>
+ *                       state on|off <sender ids>          secret <id> <hex>   (once, when a sender is made)
+ * The display says:     net on | net off | sender new | sender del <id>
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -26,6 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "cards_net.h"
 #include "sg/core.h"
 
 #define SENDERS 8
@@ -42,6 +46,8 @@ typedef struct {
 
 static sender senders[SENDERS];
 static int display_fd = -1;
+static char display_line[48]; /* what the display is saying; its commands are short */
+static size_t display_used;
 static sg_cards table;
 /* The body of each card as it was sent, to give to a display that connects later. */
 static char bodies[SG_CARDS_MAX][SG_CARD_BODY_MAX + 1];
@@ -100,6 +106,25 @@ static void to_display(const char *verb, const char *id, uint64_t left_s, const 
   }
 }
 
+/* A line that is not a card: the state of the network door, or a new sender's secret. */
+static void tell_display(const char *text) {
+  char line[160];
+  int n;
+  if (display_fd < 0) return;
+  n = snprintf(line, sizeof line, "%s\n", text);
+  if (n <= 0 || (size_t)n >= sizeof line || send_all(display_fd, line, (size_t)n) != 0) {
+    close(display_fd);
+    display_fd = -1;
+  }
+  sg_wipe(line, sizeof line);
+}
+
+static void tell_state(void) {
+  char state[96];
+  sg_net_state_line(state, sizeof state);
+  tell_display(state);
+}
+
 static int body_slot(const char *id) {
   int i;
   for (i = 0; i < SG_CARDS_MAX; i++) if (strcmp(body_ids[i], id) == 0) return i;
@@ -129,25 +154,10 @@ static void expire(void) {
   sg_cards_expire(&table, now);
 }
 
-/* One line from a sender. Returns the answer. */
-static const char *handle(char *line) {
-  char *id, *body;
+/* A card that passed whoever brought it: from a local sender, or believed from the network. */
+static sg_net_result take(const char *id, const char *body) {
   sg_card card;
-  if (strncmp(line, "clear ", 6) == 0) {
-    id = line + 6;
-    if (!sg_card_id_ok(id)) return "refused\n";
-    if (sg_cards_clear(&table, id)) {
-      forget_body(id);
-      to_display("clear", id, 0, NULL);
-    }
-    return "ok\n";
-  }
-  if (strncmp(line, "set ", 4) != 0) return "refused\n";
-  id = line + 4;
-  body = strchr(id, ' ');
-  if (!body) return "refused\n";
-  *body++ = 0;
-  if (!sg_card_id_ok(id) || sg_card_parse(body, strlen(body), &card) != 0) return "refused\n";
+  if (!sg_card_id_ok(id) || sg_card_parse(body, strlen(body), &card) != 0) return SG_NET_NOT_A_CARD;
   /* The table forgets cards that have had their time when a card is set; what is kept beside the table is brought
    * to the same moment first, so that the two never disagree about which places are free. */
   expire();
@@ -155,13 +165,41 @@ static const char *handle(char *line) {
     case SG_CARDS_OK: {
       int slot = body_slot(id), i;
       for (i = 0; slot < 0 && i < SG_CARDS_MAX; i++) if (!body_ids[i][0]) slot = i;
-      if (slot < 0) return "full\n"; /* cannot happen: the table and the bodies have the same room */
+      if (slot < 0) return SG_NET_FULL; /* cannot happen: the table and the bodies have the same room */
       snprintf(body_ids[slot], sizeof body_ids[slot], "%s", id);
       snprintf(bodies[slot], sizeof bodies[slot], "%s", body);
       to_display("set", id, card.ttl_s, body);
-      return "ok\n";
+      return SG_NET_TAKEN;
     }
-    case SG_CARDS_FULL: return "full\n";
+    case SG_CARDS_FULL: return SG_NET_FULL;
+    default: return SG_NET_NOT_A_CARD;
+  }
+}
+
+static void untake(const char *id) {
+  if (!sg_card_id_ok(id)) return;
+  if (sg_cards_clear(&table, id)) {
+    forget_body(id);
+    to_display("clear", id, 0, NULL);
+  }
+}
+
+/* One line from a local sender. Returns the answer. */
+static const char *handle(char *line) {
+  char *id, *body;
+  if (strncmp(line, "clear ", 6) == 0) {
+    if (!sg_card_id_ok(line + 6)) return "refused\n";
+    untake(line + 6);
+    return "ok\n";
+  }
+  if (strncmp(line, "set ", 4) != 0) return "refused\n";
+  id = line + 4;
+  body = strchr(id, ' ');
+  if (!body) return "refused\n";
+  *body++ = 0;
+  switch (take(id, body)) {
+    case SG_NET_TAKEN: return "ok\n";
+    case SG_NET_FULL: return "full\n";
     default: return "refused\n";
   }
 }
@@ -203,6 +241,8 @@ static void read_sender(sender *s) {
 
 int main(int argc, char **argv) {
   const char *dir = argc > 1 ? argv[1] : getenv("RUNTIME_DIRECTORY"), *display_user = argc > 2 ? argv[2] : "spacegoat-display";
+  const char *state = argc > 3 ? argv[3] : getenv("STATE_DIRECTORY");
+  static const sg_net_sink sink = {take, untake};
   struct passwd *pw;
   uid_t display_uid;
   int cards_listen, display_listen, i;
@@ -224,9 +264,10 @@ int main(int argc, char **argv) {
     return 2;
   }
   fprintf(stderr, "sg-cards: ready in %s\n", dir);
+  sg_net_start(state && state[0] && !strchr(state, ':') ? state : NULL, &sink);
 
   for (;;) {
-    struct pollfd fds[3 + SENDERS];
+    struct pollfd fds[3 + SENDERS + 1 + SG_NET_CONNS];
     nfds_t count = 0;
     uint64_t now;
     int accepted;
@@ -243,9 +284,11 @@ int main(int argc, char **argv) {
       fds[count].fd = senders[i].fd;
       fds[count++].events = POLLIN;
     }
+    count += (nfds_t)sg_net_poll_fds(fds + count);
     (void)poll(fds, count, 1000);
     now = now_s();
     expire();
+    sg_net_turn();
 
     /* Senders: those who are waiting, so that the queue does not stay full; but only so many in one turn, so that
      * someone who keeps knocking cannot keep this program at its door. */
@@ -275,6 +318,8 @@ int main(int argc, char **argv) {
         } else {
           if (display_fd >= 0) close(display_fd); /* the display started again: the new connection is the one */
           display_fd = fd;
+          display_used = 0;
+          tell_state();
           for (i = 0; i < SG_CARDS_MAX; i++) {
             int k;
             uint64_t at = now_s();
@@ -286,13 +331,39 @@ int main(int argc, char **argv) {
         }
       }
     }
-    /* The display says nothing that is read; when it goes, it is gone. */
+    /* The display: a command or nothing. When it goes, it is gone. */
     if (display_fd >= 0) {
-      char sink[64];
-      ssize_t n = recv(display_fd, sink, sizeof sink, MSG_DONTWAIT);
+      ssize_t n = recv(display_fd, display_line + display_used, sizeof display_line - 1 - display_used, MSG_DONTWAIT);
       if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
         close(display_fd);
         display_fd = -1;
+        display_used = 0;
+      } else if (n > 0) {
+        char *end;
+        display_used += (size_t)n;
+        display_line[display_used] = 0;
+        while (display_fd >= 0 && (end = strchr(display_line, '\n')) != NULL) {
+          char secret[80];
+          size_t rest;
+          *end = 0;
+          if (sg_net_command(display_line, secret, sizeof secret)) {
+            if (secret[0]) tell_display(secret);
+            tell_state();
+          } else {
+            tell_state(); /* nothing changed; the display is told how things stand */
+          }
+          sg_wipe(secret, sizeof secret);
+          rest = display_used - (size_t)(end + 1 - display_line);
+          memmove(display_line, end + 1, rest);
+          display_used = rest;
+          display_line[display_used] = 0;
+        }
+        /* Longer than any command: not the display's language. */
+        if (display_fd >= 0 && display_used >= sizeof display_line - 1) {
+          close(display_fd);
+          display_fd = -1;
+          display_used = 0;
+        }
       }
     }
     for (i = 0; i < SENDERS; i++) {
