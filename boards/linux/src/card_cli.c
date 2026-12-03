@@ -14,7 +14,9 @@
  * cannot be reached, 64 the command was not used as it should be. Taken is not shown: a card is on the screen only in turn, and only while the status is calm.
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <netdb.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,9 +91,19 @@ static int over_network(const char *to, const char *sender, const uint8_t *secre
     if (fd < 0) continue;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait);
-    if (connect(fd, it->ai_addr, it->ai_addrlen) != 0) {
-      close(fd);
-      fd = -1;
+    /* The connecting is given five seconds too, whatever the system's own patience with an address nobody is at. */
+    {
+      struct pollfd ready = {fd, POLLOUT, 0};
+      int flags = fcntl(fd, F_GETFL), failed = 0;
+      socklen_t size = sizeof failed;
+      (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+      if (connect(fd, it->ai_addr, it->ai_addrlen) != 0 &&
+          (errno != EINPROGRESS || poll(&ready, 1, 5000) != 1 || getsockopt(fd, SOL_SOCKET, SO_ERROR, &failed, &size) != 0 || failed)) {
+        close(fd);
+        fd = -1;
+      } else {
+        (void)fcntl(fd, F_SETFL, flags);
+      }
     }
   }
   freeaddrinfo(list);
