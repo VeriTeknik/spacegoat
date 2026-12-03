@@ -44,25 +44,30 @@ static int quoted(char *out, size_t cap, const char *text) {
 }
 
 /* 64 ("used wrongly") is apart from 1 ("refused"), so that a script can tell its own mistake from a full table. */
-/* Sends one signed request and reads its status line. Returns the HTTP status, or 0 when nothing came back. */
+/* Sends one signed request and reads its status line. Returns the HTTP status; 0 when nothing came back, NO_HOST
+ * when the name is not one, NO_CONNECTION when nothing there took the connection. */
+#define NO_HOST (-1)
+#define NO_CONNECTION (-2)
 static int over_network(const char *to, const char *sender, const uint8_t *secret, const char *method, const char *id,
                         const char *body) {
   char host[128], port[8] = "8765", path[40], timestamp[24], signature[65], request[SG_CARD_BODY_MAX + 512], answer[64];
   struct addrinfo hints, *list = NULL, *it;
   struct timeval wait = {5, 0};
   struct timespec now;
-  const char *colon = strrchr(to, ':');
-  size_t host_len = colon && !strchr(colon, ']') ? (size_t)(colon - to) : strlen(to), body_len = body ? strlen(body) : 0;
+  /* host, host:port, [v6]:port, or a bare IPv6 address (more than one colon and no brackets: all of it is the host). */
+  const char *last = strrchr(to, ':');
+  const char *colon = last && !strchr(last, ']') && (to[0] == '[' || strchr(to, ':') == last) ? last : NULL;
+  size_t host_len = colon ? (size_t)(colon - to) : strlen(to), body_len = body ? strlen(body) : 0;
   ssize_t got;
   int fd = -1, n, status = 0;
-  if (host_len == 0 || host_len >= sizeof host) return 0;
+  if (host_len == 0 || host_len >= sizeof host) return NO_HOST;
   memcpy(host, to, host_len);
   host[host_len] = 0;
   if (host[0] == '[' && host[host_len - 1] == ']') { /* an IPv6 address in brackets */
     memmove(host, host + 1, host_len - 2);
     host[host_len - 2] = 0;
   }
-  if (colon && !strchr(colon, ']')) snprintf(port, sizeof port, "%s", colon + 1);
+  if (colon) snprintf(port, sizeof port, "%s", colon + 1);
   clock_gettime(CLOCK_REALTIME, &now);
   snprintf(timestamp, sizeof timestamp, "%lld", (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000);
   snprintf(path, sizeof path, "/cards/%s", id);
@@ -78,7 +83,7 @@ static int over_network(const char *to, const char *sender, const uint8_t *secre
   if (n <= 0 || (size_t)n >= sizeof request) return 0;
   memset(&hints, 0, sizeof hints);
   hints.ai_socktype = SOCK_STREAM;
-  if (getaddrinfo(host, port, &hints, &list) != 0) return 0;
+  if (getaddrinfo(host, port, &hints, &list) != 0) return NO_HOST;
   for (it = list; it && fd < 0; it = it->ai_next) {
     fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
     if (fd < 0) continue;
@@ -90,16 +95,30 @@ static int over_network(const char *to, const char *sender, const uint8_t *secre
     }
   }
   freeaddrinfo(list);
-  if (fd < 0) return 0;
-  if (write(fd, request, (size_t)n) == n) {
-    got = read(fd, answer, sizeof answer - 1);
-    if (got > 12) {
-      answer[got] = 0;
-      if (strncmp(answer, "HTTP/1.1 ", 9) == 0) status = atoi(answer + 9);
-    }
+  if (fd < 0) return NO_CONNECTION;
+  /* The answer is read even when the request could not be written whole: a device that has had enough of this
+   * address says so before it reads anything. */
+  (void)!write(fd, request, (size_t)n);
+  got = read(fd, answer, sizeof answer - 1);
+  if (got > 12) {
+    answer[got] = 0;
+    if (strncmp(answer, "HTTP/1.1 ", 9) == 0) status = atoi(answer + 9);
   }
+  sg_wipe(request, sizeof request);
   close(fd);
   return status;
+}
+
+/* What an answer other than "taken" means, said once for both commands. The exit code. */
+static int refused(int status, const char *to) {
+  if (status == NO_HOST) { fprintf(stderr, "sg-card: %s is not a host this machine can find\n", to); return 2; }
+  if (status == NO_CONNECTION) { fprintf(stderr, "sg-card: nothing at %s takes cards: the device is off, elsewhere, or its door is closed\n", to); return 2; }
+  if (status == 0) { fprintf(stderr, "sg-card: no answer from %s\n", to); return 2; }
+  if (status == 409) fprintf(stderr, "sg-card: the card service already holds %d cards\n", SG_CARDS_MAX);
+  else if (status == 429) fprintf(stderr, "sg-card: too many requests from this address this minute\n");
+  else if (status == 400) fprintf(stderr, "sg-card: refused: not a card\n");
+  else fprintf(stderr, "sg-card: not accepted (%d): the sender is not known there, the secret is wrong, or the clocks differ\n", status);
+  return 1;
 }
 
 static int hex_digit(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
@@ -156,18 +175,26 @@ int main(int argc, char **argv) {
       return 64;
     }
     if (secret_file) {
+      /* All of the file: the secret may be in it as the screen showed it, on two lines. */
       FILE *f = fopen(secret_file, "r");
-      if (!f || !fgets(text, sizeof text, f)) {
+      size_t had = f ? fread(text, 1, sizeof text - 1, f) : 0;
+      if (f) fclose(f);
+      text[had] = 0;
+      if (!f || had == 0) {
         fprintf(stderr, "sg-card: cannot read %s\n", secret_file);
         return 64;
       }
-      fclose(f);
     } else if (from_env) {
       snprintf(text, sizeof text, "%s", from_env);
     }
-    if (read_secret(text, secret) != 0) {
-      fprintf(stderr, "sg-card: the secret is the 32 hex digits the device showed, in --secret-file or $SG_CARD_SECRET\n");
-      return 64;
+    {
+      int read_ok = read_secret(text, secret) == 0;
+      sg_wipe(text, sizeof text);
+      if (!read_ok) {
+        sg_wipe(secret, sizeof secret);
+        fprintf(stderr, "sg-card: the secret is the 32 hex digits the device showed, in --secret-file or $SG_CARD_SECRET\n");
+        return 64;
+      }
     }
   } else if (net_sender || secret_file) {
     return usage();
@@ -180,10 +207,8 @@ int main(int argc, char **argv) {
   if (strcmp(argv[1], "clear") == 0 && argc == 3) {
     if (to) {
       int status = over_network(to, net_sender, secret, "DELETE", argv[2], NULL);
-      if (status == 204) return 0;
-      if (status == 0) { fprintf(stderr, "sg-card: no answer from %s\n", to); return 2; }
-      fprintf(stderr, "sg-card: not accepted (%d): the door is closed to this sender, the secret is wrong, or the clocks differ\n", status);
-      return 1;
+      sg_wipe(secret, sizeof secret);
+      return status == 204 ? 0 : refused(status, to);
     }
     n = snprintf(line, sizeof line, "clear %s\n", argv[2]);
   } else if (strcmp(argv[1], "set") == 0) {
@@ -212,13 +237,8 @@ int main(int argc, char **argv) {
     }
     if (to) {
       int status = over_network(to, net_sender, secret, "PUT", argv[2], body);
-      if (status == 204) return 0;
-      if (status == 0) { fprintf(stderr, "sg-card: no answer from %s\n", to); return 2; }
-      if (status == 409) fprintf(stderr, "sg-card: the card service already holds %d cards\n", SG_CARDS_MAX);
-      else if (status == 429) fprintf(stderr, "sg-card: too many requests from this address this minute\n");
-      else if (status == 400) fprintf(stderr, "sg-card: refused: not a card\n");
-      else fprintf(stderr, "sg-card: not accepted (%d): the door is closed to this sender, the secret is wrong, or the clocks differ\n", status);
-      return 1;
+      sg_wipe(secret, sizeof secret);
+      return status == 204 ? 0 : refused(status, to);
     }
     n = snprintf(line, sizeof line, "set %s %s\n", argv[2], body);
   } else {

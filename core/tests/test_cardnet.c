@@ -9,6 +9,11 @@
 #define PUT_TS "1796300000000"
 #define DEL_TS "1796300000001"
 
+/* Computed apart from this code (Python, hmac + hashlib). */
+#define HMAC_K64 "3b7a8d453e76edb519238a515105a57508d0f169f480ebeee120a9e7803289fa"
+#define HMAC_K65 "c2d7d4c2256ddb097409ec0c67e1d58fa1a007fc6932cac0d892a525d08af7cc"
+#define HMAC_M512 "3f26da44f7d4cd2baec4a42d992c014d6d9ed35b8009297bfa797e59f324a021"
+
 static uint8_t secret[SG_CARDNET_SECRET_LEN];
 
 static void test_hmac(void) {
@@ -26,6 +31,31 @@ static void test_hmac(void) {
     sg_hex(hex, mac, 32);
     CHECK_STR(hex, "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
   }
+  /* A key of exactly one block is used as it is; one byte more and it is hashed first. */
+  {
+    uint8_t key[65];
+    memset(key, 'k', sizeof key);
+    CHECK_INT(sg_hmac_sha256(key, 64, (const uint8_t *)"m", 1, mac), 0);
+    sg_hex(hex, mac, 32);
+    CHECK_STR(hex, HMAC_K64);
+    CHECK_INT(sg_hmac_sha256(key, 65, (const uint8_t *)"m", 1, mac), 0);
+    sg_hex(hex, mac, 32);
+    CHECK_STR(hex, HMAC_K65);
+  }
+  /* The longest message it takes, and one byte more: refused, never signed short. */
+  {
+    uint8_t key[16], message[SG_HMAC_MESSAGE_MAX + 1];
+    int i, zero = 1;
+    memset(key, 'k', sizeof key);
+    memset(message, 'm', sizeof message);
+    CHECK_INT(sg_hmac_sha256(key, sizeof key, message, SG_HMAC_MESSAGE_MAX, mac), 0);
+    sg_hex(hex, mac, 32);
+    CHECK_STR(hex, HMAC_M512);
+    memset(mac, 0xee, sizeof mac);
+    CHECK(sg_hmac_sha256(key, sizeof key, message, SG_HMAC_MESSAGE_MAX + 1, mac) != 0);
+    for (i = 0; i < 32; i++) zero &= mac[i] == 0;
+    CHECK(zero);
+  }
 }
 
 static void test_sign(void) {
@@ -38,6 +68,79 @@ static void test_sign(void) {
   CHECK(sg_cardnet_sign(secret, "PUT", "/cards/a\nb", PUT_TS, NULL, 0, sig) != 0);
   CHECK(sg_cardnet_sign(secret, "PUT\n", "/cards/a", PUT_TS, NULL, 0, sig) != 0);
   CHECK(sg_cardnet_sign(secret, "PUT", "/cards/a", "12\n3", NULL, 0, sig) != 0);
+  /* The edges of each part. */
+  {
+    char path[200];
+    memset(path, 'a', sizeof path - 1);
+    path[sizeof path - 1] = 0;
+    CHECK(sg_cardnet_sign(secret, "PUT", path, "1", NULL, 0, sig) != 0);
+  }
+  CHECK_INT(sg_cardnet_sign(secret, "PUT", "/cards/a", "5", NULL, 0, sig), 0);
+  CHECK_INT(sg_cardnet_sign(secret, "PUT", "/cards/a", "1234567890123", NULL, 0, sig), 0);
+  CHECK(sg_cardnet_sign(secret, "PUT", "/cards/a", "12345678901234", NULL, 0, sig) != 0);
+  CHECK(sg_cardnet_sign(secret, "", "/cards/a", "1", NULL, 0, sig) != 0);
+  CHECK(sg_cardnet_sign(secret, "PUT", "", "1", NULL, 0, sig) != 0);
+  CHECK(sg_cardnet_sign(secret, "PUT", "/cards/a b", "1", NULL, 0, sig) != 0);
+  CHECK(sg_cardnet_sign(secret, "PUT", "/cards/a\x7f", "1", NULL, 0, sig) != 0);
+  CHECK(sg_cardnet_sign(secret, "PUT", "/cards/a", "1", NULL, 3, sig) != 0);
+  CHECK(sg_cardnet_sign(secret, "PUT", "/cards/a", NULL, NULL, 0, sig) != 0);
+}
+
+#define EDGE(first, extra) first "\r\nX-SG-Sender: testsend\r\nX-SG-Timestamp: 1796300000000\r\nX-SG-Signature: " PUT_SIG "\r\n" extra "\r\n"
+static sg_req_state head_of(const char *text) {
+  sg_card_request r;
+  return sg_cardnet_parse_head(text, strlen(text), &r);
+}
+
+static void test_head_edges(void) {
+  char text[400], id[40];
+  memset(id, 'a', sizeof id);
+  id[SG_CARD_ID_MAX] = 0;
+  snprintf(text, sizeof text, EDGE("PUT /cards/%s HTTP/1.1", "Content-Length: 5\r\n"), id);
+  CHECK_INT(head_of(text), SG_REQ_OK);
+  id[SG_CARD_ID_MAX] = 'a';
+  id[SG_CARD_ID_MAX + 1] = 0;
+  snprintf(text, sizeof text, EDGE("PUT /cards/%s HTTP/1.1", "Content-Length: 5\r\n"), id);
+  CHECK_INT(head_of(text), SG_REQ_BAD);
+  CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 1\r\n")), SG_REQ_OK);
+  CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 1024\r\n")), SG_REQ_OK);
+  CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 1025\r\n")), SG_REQ_BAD);
+  CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 10240\r\n")), SG_REQ_BAD);
+  CHECK_INT(head_of(EDGE("DELETE /cards/a HTTP/1.1", "Content-Length: 0\r\n")), SG_REQ_OK);
+  /* Each of the three headers once. */
+  CHECK_INT(head_of("PUT /cards/a HTTP/1.1\r\nX-SG-Sender: testsend\r\nX-SG-Timestamp: 1\r\nX-SG-Timestamp: 2\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 5\r\n\r\n"), SG_REQ_BAD);
+  CHECK_INT(head_of("PUT /cards/a HTTP/1.1\r\nX-SG-Sender: testsend\r\nX-SG-Timestamp: 1\r\nX-SG-Signature: " PUT_SIG "\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 5\r\n\r\n"), SG_REQ_BAD);
+  /* Header lines that are not header lines. */
+  CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 5\r\n: x\r\n")), SG_REQ_BAD);
+  CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 5\r\n\tfold: x\r\n")), SG_REQ_BAD);
+  CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 5\r\nX-A: b\rc\r\n")), SG_REQ_BAD);
+  CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 5\r\nX-A: b\x01\r\n")), SG_REQ_BAD);
+  CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 5\r\nX\x7f: b\r\n")), SG_REQ_BAD);
+  /* A signature is 64 hex digits to the last one. */
+  CHECK_INT(head_of("PUT /cards/a HTTP/1.1\r\nX-SG-Sender: testsend\r\nX-SG-Timestamp: 1\r\nX-SG-Signature: 20f68e5b3b89e9617c187f6b09205183b047f37574cec619e42500d633abb0g8\r\nContent-Length: 5\r\n\r\n"), SG_REQ_BAD);
+  CHECK_INT(head_of("PUT /cards/a HTTP/1.1\r\nX-SG-Sender: testsend\r\nX-SG-Timestamp: 1\r\nX-SG-Signature: 20f68e5b3b89e9617c187f6b09205183b047f37574cec619e42500d633abb0f:\r\nContent-Length: 5\r\n\r\n"), SG_REQ_BAD);
+  CHECK_INT(head_of("PUT /cards/a HTTP/1.1\r\nX-SG-Sender: testsend\r\nX-SG-Timestamp: 1\r\nX-SG-Signature: 20f68e5b3b89e9617c187f6b09205183b047f37574cec619e42500d633abb0f`\r\nContent-Length: 5\r\n\r\n"), SG_REQ_BAD);
+  /* What can never become a request is refused at once, not waited for. */
+  CHECK_INT(head_of("\nPUT"), SG_REQ_BAD);
+  CHECK_INT(head_of("PUT /cards/a HTTP/1.1\r\nX-SG-Sender:\ttestsend\t\r\nX-SG-Timestamp: 1\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 5\r\n\r\n"), SG_REQ_OK);
+}
+
+/* A request that did not come through the parser is checked as if it had not been. */
+static void test_verify_handmade(void) {
+  sg_card_request q;
+  uint64_t last = 0;
+  uint8_t body[1] = {0};
+  memset(&q, 0, sizeof q);
+  strcpy(q.id, "a");
+  strcpy(q.sender, "testsend");
+  strcpy(q.timestamp, PUT_TS);
+  memset(q.signature, '0', 64);
+  q.body_len = 2000;
+  CHECK(sg_cardnet_verify(&q, secret, body, 1796300000000ull, &last) != 0);
+  q.body_len = 1;
+  strcpy(q.id, "A");
+  CHECK(sg_cardnet_verify(&q, secret, body, 1796300000000ull, &last) != 0);
+  CHECK(last == 0);
 }
 
 #define HEAD(method, path, extra) method " " path " HTTP/1.1\r\nHost: 192.168.1.5:8765\r\n" extra "\r\n"
@@ -47,14 +150,14 @@ static sg_req_state head(const char *text, sg_card_request *r) { return sg_cardn
 
 static void test_parse(void) {
   sg_card_request r;
-  const char *put = HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\nContent-Type: application/json\r\n");
+  const char *put = HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\nContent-Type: application/json\r\n");
   CHECK_INT(head(put, &r), SG_REQ_OK);
   CHECK_INT(r.is_delete, 0);
   CHECK_STR(r.id, "claude");
   CHECK_STR(r.sender, "testsend");
   CHECK_STR(r.timestamp, PUT_TS);
   CHECK_STR(r.signature, PUT_SIG);
-  CHECK_INT(r.body_len, 76);
+  CHECK_INT(r.body_len, 75);
   CHECK_INT(r.head_len, strlen(put));
   /* Header names in any case, spaces around the value. */
   CHECK_INT(head("DELETE /cards/x HTTP/1.1\r\nx-sg-sender:testsend\r\nX-SG-TIMESTAMP:  " DEL_TS "  \r\nx-sg-signature: " DEL_SIG "\r\n\r\n", &r), SG_REQ_OK);
@@ -77,38 +180,38 @@ static void test_parse(void) {
 static void test_refused_heads(void) {
   static const char *const bad[] = {
     HEAD("GET", "/cards/claude", AUTH(PUT_TS, PUT_SIG)),                                         /* nothing is read */
-    HEAD("POST", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),
+    HEAD("POST", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\n"),
     HEAD("OPTIONS", "/cards/claude", ""),
-    HEAD("PUT", "/cards/claude?x=1", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),          /* no query */
-    HEAD("PUT", "/cards/Claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),              /* not an id */
-    HEAD("PUT", "/cards/", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),
-    HEAD("PUT", "/cards/a/b", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),
-    HEAD("PUT", "/card/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),
-    HEAD("PUT", "http://x/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),
-    "PUT /cards/claude HTTP/1.0\r\n" AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n\r\n",
-    "PUT  /cards/claude HTTP/1.1\r\n" AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n\r\n",
-    "PUT /cards/claude HTTP/1.1\n" AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n\r\n",          /* a bare line feed */
+    HEAD("PUT", "/cards/claude?x=1", AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\n"),          /* no query */
+    HEAD("PUT", "/cards/Claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\n"),              /* not an id */
+    HEAD("PUT", "/cards/", AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\n"),
+    HEAD("PUT", "/cards/a/b", AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\n"),
+    HEAD("PUT", "/card/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\n"),
+    HEAD("PUT", "http://x/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\n"),
+    "PUT /cards/claude HTTP/1.0\r\n" AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\n\r\n",
+    "PUT  /cards/claude HTTP/1.1\r\n" AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\n\r\n",
+    "PUT /cards/claude HTTP/1.1\n" AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\n\r\n",          /* a bare line feed */
     HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG)),                                         /* no length */
     HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 1025\r\n"),            /* too long */
     HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 0\r\n"),               /* a card has a body */
-    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\nContent-Length: 76\r\n"),
+    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\nContent-Length: 75\r\n"),
     HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: +76\r\n"),
     HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 076\r\n"),
-    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\nTransfer-Encoding: chunked\r\n"),
+    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\nTransfer-Encoding: chunked\r\n"),
     HEAD("DELETE", "/cards/claude", AUTH(DEL_TS, DEL_SIG) "Content-Length: 5\r\n"),            /* a delete has none */
-    HEAD("PUT", "/cards/claude", "X-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"), /* no sender */
-    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"),
-    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: " PUT_TS "\r\nContent-Length: 76\r\n"),
-    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\n" AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),           /* twice */
-    HEAD("PUT", "/cards/claude", "X-SG-Sender: TESTSEND\r\nX-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"),
-    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsen\r\nX-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"),
-    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: 01796300000000\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"),
-    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: 17963000000000\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"), /* 14 digits */
-    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: 1796300000.5\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"),
-    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: 20F68E5B3B89E9617C187F6B09205183B047F37574CEC619E42500D633ABB0F8\r\nContent-Length: 76\r\n"),
-    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: f08701\r\nContent-Length: 76\r\n"),
-    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\nBroken header line\r\n"),
-    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n folded: x\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 75\r\n"), /* no sender */
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 75\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: " PUT_TS "\r\nContent-Length: 75\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\n" AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\n"),           /* twice */
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: TESTSEND\r\nX-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 75\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsen\r\nX-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 75\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: 01796300000000\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 75\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: 17963000000000\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 75\r\n"), /* 14 digits */
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: 1796300000.5\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 75\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: 20F68E5B3B89E9617C187F6B09205183B047F37574CEC619E42500D633ABB0F8\r\nContent-Length: 75\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: f08701\r\nContent-Length: 75\r\n"),
+    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\nBroken header line\r\n"),
+    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\n folded: x\r\n"),
   };
   sg_card_request r;
   size_t i, k;
@@ -120,7 +223,7 @@ static void test_refused_heads(void) {
   }
   /* A zero byte anywhere in the head. */
   {
-    char z[] = HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n");
+    char z[] = HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 75\r\n");
     z[30] = 0;
     CHECK_INT(sg_cardnet_parse_head(z, sizeof z - 1, &r), SG_REQ_BAD);
   }
@@ -213,6 +316,8 @@ void test_cardnet(void) {
   for (i = 0; i < SG_CARDNET_SECRET_LEN; i++) secret[i] = (uint8_t)i;
   test_hmac();
   test_sign();
+  test_head_edges();
+  test_verify_handmade();
   test_parse();
   test_refused_heads();
   test_verify();

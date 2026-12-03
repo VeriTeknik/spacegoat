@@ -30,6 +30,7 @@ typedef struct {
 typedef struct {
   int fd; /* -1: free */
   uint64_t since_ms;
+  uint8_t addr[16]; /* whose it is: an address holds one place */
   size_t used;
   char buf[SG_CARDNET_HEAD_MAX + SG_CARD_BODY_MAX + 1];
 } conn;
@@ -228,8 +229,15 @@ static int within_rate(const struct in6_addr *a, uint64_t now) {
   return 1;
 }
 
-static void answer(conn *c, int status) {
-  /* A status line and nothing else: no body, ever, and the same few bytes whoever asks. */
+static void drop(conn *c) {
+  if (c->fd >= 0) close(c->fd);
+  c->fd = -1;
+  c->used = 0;
+  sg_wipe(c->buf, sizeof c->buf);
+}
+
+/* A status line and nothing else: no body, ever, and the same few bytes whoever asks. */
+static void say(int fd, int status) {
   static const char *const lines[] = {
     "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
     "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -238,11 +246,16 @@ static void answer(conn *c, int status) {
     "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
   };
   const char *text = lines[status == 204 ? 0 : status == 400 ? 1 : status == 409 ? 3 : status == 429 ? 4 : 2];
-  (void)send(c->fd, text, strlen(text), MSG_NOSIGNAL | MSG_DONTWAIT);
-  close(c->fd);
-  c->fd = -1;
-  c->used = 0;
-  sg_wipe(c->buf, sizeof c->buf);
+  char unread[512];
+  (void)send(fd, text, strlen(text), MSG_NOSIGNAL | MSG_DONTWAIT);
+  /* What the other side already sent is taken off the line and thrown away: closed with it unread, the answer
+   * would reach the other side as a reset instead of as these words. */
+  while (recv(fd, unread, sizeof unread, MSG_DONTWAIT) > 0) {}
+}
+
+static void answer(conn *c, int status) {
+  say(c->fd, status);
+  drop(c);
 }
 
 /* A whole request is in the buffer. */
@@ -289,10 +302,7 @@ static void read_conn(conn *c, uint64_t now) {
   sg_card_request request;
   ssize_t n = recv(c->fd, c->buf + c->used, sizeof c->buf - 1 - c->used, MSG_DONTWAIT);
   if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
-    close(c->fd);
-    c->fd = -1;
-    c->used = 0;
-    sg_wipe(c->buf, sizeof c->buf);
+    drop(c);
     return;
   }
   if (n > 0) c->used += (size_t)n;
@@ -309,12 +319,7 @@ static void read_conn(conn *c, uint64_t now) {
     case SG_REQ_MORE: break;
   }
   /* Slow, or more than a request can be: dropped without a word. */
-  if (now - c->since_ms > REQUEST_MS || c->used >= sizeof c->buf - 1) {
-    close(c->fd);
-    c->fd = -1;
-    c->used = 0;
-    sg_wipe(c->buf, sizeof c->buf);
-  }
+  if (now - c->since_ms > REQUEST_MS || c->used >= sizeof c->buf - 1) drop(c);
 }
 
 void sg_net_start(const char *state_dir, const sg_net_sink *to) {
@@ -337,8 +342,8 @@ void sg_net_start(const char *state_dir, const sg_net_sink *to) {
   }
   load_senders();
   set_floor();
+  /* What a person chose is remembered; the port itself opens only while a display is there to say it is open. */
   is_open = load_file("net", setting, sizeof setting) == 0 && strcmp(setting, "on\n") == 0;
-  if (is_open && open_door() != 0) fprintf(stderr, "sg-cards: port %d could not be opened\n", SG_NET_PORT);
   fprintf(stderr, "sg-cards: cards from the network are %s\n", is_open ? "open" : "closed");
 }
 
@@ -356,12 +361,17 @@ int sg_net_poll_fds(struct pollfd *fds) {
   return n;
 }
 
-void sg_net_turn(void) {
+void sg_net_turn(int display_present) {
   uint64_t now = mono_ms();
   int i, accepted;
   set_floor();
-  /* A door that could not be opened when it was asked for is tried again. */
-  if (is_open && listen_fd < 0) (void)open_door();
+  /* The door is open when a person opened it and a display is connected: an open door is one a screen says is
+   * open, and has an item on it to close it. A door that could not be opened is tried again. */
+  if (is_open && display_present) {
+    if (listen_fd < 0) (void)open_door();
+  } else if (listen_fd >= 0) {
+    close_door();
+  }
   for (accepted = 0; listen_fd >= 0 && accepted < ACCEPTS_PER_TURN; accepted++) {
     struct sockaddr_in6 peer;
     socklen_t len = sizeof peer;
@@ -373,16 +383,30 @@ void sg_net_turn(void) {
       close(fd);
       continue;
     }
-    for (i = 0; i < SG_NET_CONNS; i++) if (conns[i].fd < 0) { c = &conns[i]; break; }
-    if (!c) {
-      close(fd); /* all four places taken */
+    /* Too many from this address: told so before anything it sent is looked at, and no place is taken. */
+    if (!within_rate(&peer.sin6_addr, now)) {
+      say(fd, 429);
+      close(fd);
       continue;
     }
+    /*
+     * A place for it. An address holds one: its new connection takes the place of its old one. With every place
+     * taken, the one that has waited longest goes: a connection that says nothing cannot keep the others out, it
+     * can only be here until the next one comes. What protects a real request is that it is read at once, below.
+     */
+    for (i = 0; i < SG_NET_CONNS; i++) {
+      if (conns[i].fd >= 0 && memcmp(conns[i].addr, peer.sin6_addr.s6_addr, 16) == 0) c = &conns[i];
+    }
+    for (i = 0; !c && i < SG_NET_CONNS; i++) if (conns[i].fd < 0) c = &conns[i];
+    if (!c) {
+      c = &conns[0];
+      for (i = 1; i < SG_NET_CONNS; i++) if (conns[i].since_ms < c->since_ms) c = &conns[i];
+    }
+    drop(c);
     c->fd = fd;
-    c->used = 0;
     c->since_ms = now;
-    /* Too many from this address: told so before anything it sent is read. */
-    if (!within_rate(&peer.sin6_addr, now)) answer(c, 429);
+    memcpy(c->addr, peer.sin6_addr.s6_addr, 16);
+    read_conn(c, now);
   }
   for (i = 0; i < SG_NET_CONNS; i++) if (conns[i].fd >= 0) read_conn(&conns[i], now);
 }
@@ -403,8 +427,7 @@ int sg_net_command(const char *line, char *secret_line, size_t cap) {
      * is done are the same after a restart. */
     if (save_file("net", want ? "on\n" : "off\n") != 0) return 0;
     is_open = want;
-    if (want) (void)open_door();
-    else close_door();
+    if (!want) close_door(); /* at once; opened on the next turn, if a display is there */
     fprintf(stderr, "sg-cards: cards from the network are %s\n", is_open ? "open" : "closed");
     return 1;
   }

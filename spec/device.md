@@ -306,9 +306,9 @@ A device may also take cards from other machines of the network it sits on.
 This is a door into the device, and it is treated as one:
 
 - It is closed until a person opens it at the device, and only a person at the device can open or close it, add a sender or remove one. Nothing that arrives over a network, and nothing the hub service says, does any of these.
-- While it is open, every screen says so.
+- While it is open, every screen says so. The port is open only while the program that draws the screen is connected to the one that listens: a door no screen can announce is not open, whatever was chosen before.
 - The program that listens is the one that takes cards (9.3), never the one that holds the device key.
-- It takes cards and gives nothing back: no answer has a body, and no request reads anything.
+- It takes cards and gives nothing back: no answer has a body, and no request reads anything. The one thing an answer tells a holder of a secret, beyond "taken", is that eight cards are already held (409).
 
 **The request.** TCP port 8765, HTTP/1.1 without TLS, one request per connection:
 
@@ -322,14 +322,17 @@ with three headers:
 | Header | Value |
 |---|---|
 | `X-SG-Sender` | the sender's name: 8 characters of `a-z` and `0-9`, made by the device |
-| `X-SG-Timestamp` | Unix time in milliseconds, in digits |
+| `X-SG-Timestamp` | Unix time in milliseconds: 1 to 13 digits, no leading zero |
 | `X-SG-Signature` | 64 lower-case hex digits: `HMAC-SHA256(secret, "sg-card/v1\n" METHOD " " path "\n" timestamp "\n" sha256hex(body))` |
 
 The secret is 16 random bytes made by the device and shown once on its screen, as 32 hex digits.
-`Content-Length` is required for a `PUT` (1 to 1024). There is no query, no other verb, no `Transfer-Encoding`; lines end in CR LF.
+`Content-Length` is required for a `PUT` (1 to 1024); a `DELETE` has none, or 0. There is no query, no other verb, no `Transfer-Encoding`; lines end in CR LF, and the head is at most 2048 bytes.
+Header names are read in any case, spaces around a value are not part of it, and each of the three headers is there once. Other headers are allowed and not read.
+Not a byte follows the request: a connection that sends more than the one request is answered 401.
 Vectors: [`vectors/card-signing.json`](vectors/card-signing.json).
 
 **When a request is believed.** Its signature is right for its exact verb, path, time and body, compared in constant time; its time is within 300 seconds of the device's clock; and its time is later than that of the last request taken from the same sender.
+A request that is believed counts as the sender's last even when its answer is 400 or 409.
 What the device remembers of that last request does not outlive the program: when it starts it takes nothing older than the moment it first knows the time, and while the device's clock is not synchronised it takes nothing at all.
 
 **The answers.** A status line and no body:
@@ -339,10 +342,26 @@ What the device remembers of that last request does not outlive the program: whe
 | 204 | taken (or cleared) |
 | 400 | signed rightly, but the body is not a card |
 | 409 | signed rightly, but eight cards are held |
-| 401 | anything else: not a request of this section, an unknown sender, a wrong signature, a time that is not believed. Always the same answer; which of these it was is not said |
-| 429 | more than 30 requests from this address this minute; said before anything of the request is read |
+| 401 | anything else: not a request of this section (another verb, a query, a body longer than 1024), an unknown sender, a wrong signature, a time that is not believed. Always the same answer; which of these it was is not said |
+| 429 | more than 30 connections from this address this minute; said before anything of the request is looked at |
 
-A request that is not whole within 2 seconds is dropped without an answer. At most 4 connections are served at a time, and only from addresses of a local network (private and link-local ranges); anyone else is not answered.
+A request that is not whole within about 2 seconds is dropped without an answer.
+At most 4 connections are held at a time, one for an address: an address's new connection takes the place of its old one, and when all four are taken the one that has waited longest gives way to the newcomer. A connection that says nothing therefore cannot keep others out; a sender whose request arrives in one piece is read the moment it is accepted.
+Only addresses of a local network are answered (private and link-local ranges, and the device itself); a connection from anywhere else is closed without a word.
 
-**What this does not protect.** There is no TLS: the text of a card can be read by anyone on the same network, and it is on a screen in a room anyway. The secret itself never travels. Whoever holds a sender's secret can put any text on the screen as a card, and can keep the card service busy; they cannot read anything from the device, and they cannot reach the program that holds the device key.
+**What a sender should know.**
+
+- Its clock has to agree with the device's to within 300 seconds, and its times only go up: two requests in the same millisecond, or a second machine with the same secret and a slower clock, get 401. One secret for one machine.
+- A sender whose clock ran ahead and was then corrected is refused until the device's clock passes the last time it sent.
+- 401 says nothing about why. The usual reasons, in order: the door is open but this sender was removed; the secret was typed wrongly; the clocks differ; the device's own clock is not synchronised yet (just after it starts).
+
+**What this does not protect.**
+
+- There is no TLS: the text of a card can be read by anyone on the same network, and it is on a screen in a room anyway. The secret itself never travels.
+- Whoever holds a sender's secret can put any text on the screen as a card. They cannot read anything from the device, and they cannot reach the program that holds the device key.
+- Anyone on the same network, with no secret, can make cards from the network slow or keep them from arriving, by opening connections faster than senders do; the count per address does not stop someone who has many addresses. They cannot do that to the status, to cards sent on the device itself, or to the screen: those do not pass through the door.
+- A request that was seen on the network can be sent again in one case: its time was ahead of the device's clock (by up to 300 seconds) and the card service started again before that time came. It shows the same card again; it cannot be changed.
+- The device believes its clock when the system says it is synchronised. Someone who can answer the device's time requests falsely when it starts can make old requests believable again, in the order they were made.
+- The line on the screen that says the door is open is drawn from what the card service reports. A card service that was itself taken over can report a closed door; it still cannot read the device key or the status.
+- The card service may open connections of its own to addresses of the local network (the rule that lets cards in lets those out); it has no reason to and no code that does.
 

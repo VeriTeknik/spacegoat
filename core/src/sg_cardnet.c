@@ -13,15 +13,17 @@
 /* "sg-card/v1\n" + method + " " + path + "\n" + timestamp + "\n" + 64 hex digits. */
 #define MESSAGE_MAX 160
 
-void sg_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *message, size_t message_len, uint8_t out[32]) {
-  /* The two hashes are made over one buffer each; the messages here are short. A longer one is cut into the
-   * buffer's room by the callers' own limits, never here: this function is given what fits. */
-  uint8_t block[BLOCK], inner[BLOCK + 512], outer[BLOCK + 32];
+int sg_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *message, size_t message_len, uint8_t out[32]) {
+  /* The two hashes are made over one buffer each; the messages here are short. A longer one is refused. */
+  uint8_t block[BLOCK], inner[BLOCK + SG_HMAC_MESSAGE_MAX], outer[BLOCK + 32];
   size_t i;
+  if (message_len > SG_HMAC_MESSAGE_MAX) {
+    memset(out, 0, 32);
+    return -1;
+  }
   memset(block, 0, sizeof block);
   if (key_len > BLOCK) sg_sha256(key, key_len, block);
   else memcpy(block, key, key_len);
-  if (message_len > sizeof inner - BLOCK) message_len = sizeof inner - BLOCK;
   for (i = 0; i < BLOCK; i++) {
     inner[i] = (uint8_t)(block[i] ^ 0x36);
     outer[i] = (uint8_t)(block[i] ^ 0x5c);
@@ -32,6 +34,7 @@ void sg_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *message, 
   sg_wipe(block, sizeof block);
   sg_wipe(inner, sizeof inner);
   sg_wipe(outer, sizeof outer);
+  return 0;
 }
 
 int sg_cardnet_sender_ok(const char *sender) {
@@ -82,7 +85,10 @@ int sg_cardnet_sign(const uint8_t secret[SG_CARDNET_SECRET_LEN], const char *met
   message[n++] = '\n';
   memcpy(message + n, body_hex, 64);
   n += 64;
-  sg_hmac_sha256(secret, SG_CARDNET_SECRET_LEN, (const uint8_t *)message, n, mac);
+  if (sg_hmac_sha256(secret, SG_CARDNET_SECRET_LEN, (const uint8_t *)message, n, mac) != 0) {
+    sg_wipe(message, sizeof message);
+    return -1;
+  }
   sg_hex(signature, mac, 32);
   sg_wipe(mac, sizeof mac);
   sg_wipe(message, sizeof message);

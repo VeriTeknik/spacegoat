@@ -288,7 +288,7 @@ int main(int argc, char **argv) {
     (void)poll(fds, count, 1000);
     now = now_s();
     expire();
-    sg_net_turn();
+    sg_net_turn(display_fd >= 0);
 
     /* Senders: those who are waiting, so that the queue does not stay full; but only so many in one turn, so that
      * someone who keeps knocking cannot keep this program at its door. */

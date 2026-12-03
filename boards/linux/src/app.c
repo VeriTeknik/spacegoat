@@ -56,7 +56,7 @@ static struct {
   /* Cards from the network, as the card service says they stand; and the menu at the device that changes it. */
   int net_open, sender_count;
   char senders[4][SG_CARDNET_SENDER_LEN + 1];
-  char secret_id[SG_CARDNET_SENDER_LEN + 1], secret[2 * SG_CARDNET_SECRET_LEN + 8]; /* shown once, then wiped */
+  char secret_id[SG_CARDNET_SENDER_LEN + 1], secret[SG_UI_SECRET_TEXT]; /* shown once, then wiped */
   enum { MENU_CLOSED, MENU_MAIN, MENU_WAIT_SECRET, MENU_SECRET, MENU_SENDERS } menu;
   int menu_focus;
   uint64_t menu_until_ms;
@@ -158,6 +158,7 @@ static int net_up(void) {
 
 /* ---- cards ---- */
 
+#define MENU_IDLE_MS 60000u
 #define CARDS_RETRY_MS 5000u
 /* How much of what the card service sends is read in one turn of the loop. A card service that has gone wrong, or
  * something else in its place, can send without end; the loop that keeps the status honest takes this much and goes
@@ -167,7 +168,14 @@ static int net_up(void) {
 
 /* Without its source there are no cards: what the service handed over goes when the connection does. */
 static void cards_lost(uint64_t now_ms) {
-  /* What was known about the network door went with the connection. */
+  /* What was known about the network door went with the connection; a menu that listed it is on its last item,
+   * "close", so that a press meant for an item that is no longer there chooses nothing else. */
+  if (app.menu != MENU_CLOSED) {
+    sg_wipe(app.secret, sizeof app.secret);
+    sg_wipe(app.secret_id, sizeof app.secret_id);
+    app.menu = MENU_MAIN;
+    app.menu_focus = SG_UI_MENU_ITEMS;
+  }
   app.net_open = 0;
   app.sender_count = 0;
   sg_wipe(app.senders, sizeof app.senders);
@@ -180,7 +188,8 @@ static void cards_lost(uint64_t now_ms) {
 }
 
 /* One line from the card service. Everything is checked again here, as if the service had checked nothing. */
-static void cards_line(char *line, uint64_t now_s) {
+static void cards_line(char *line, uint64_t now_ms) {
+  uint64_t now_s = now_ms / 1000u;
   if (strncmp(line, "state ", 6) == 0) {
     /* state on|off <sender> <sender> ... */
     char *p = line + 6, *next;
@@ -197,23 +206,18 @@ static void cards_line(char *line, uint64_t now_s) {
   } else if (strncmp(line, "secret ", 7) == 0) {
     /* secret <sender> <32 hex digits>: taken only when a person at the device has just asked for one. */
     char *id = line + 7, *hex = strchr(id, ' ');
-    if (app.menu == MENU_WAIT_SECRET && hex && hex - id == SG_CARDNET_SENDER_LEN && strlen(hex + 1) == 2 * SG_CARDNET_SECRET_LEN) {
-      size_t i, n = 0;
+    size_t len = strlen(line); /* all of it is wiped, the digits too, whatever is made of the line */
+    if (app.menu == MENU_WAIT_SECRET && hex && hex - id == SG_CARDNET_SENDER_LEN) {
       *hex++ = 0;
-      if (sg_cardnet_sender_ok(id)) {
+      if (sg_cardnet_sender_ok(id) && sg_ui_secret_text(hex, app.secret)) {
         memcpy(app.secret_id, id, sizeof app.secret_id);
-        /* In groups of four, on two lines, as it is easiest read off a screen. */
-        for (i = 0; hex[i] && n + 2 < sizeof app.secret; i++) {
-          if (i && i % 16 == 0) app.secret[n++] = '\n';
-          else if (i && i % 4 == 0) app.secret[n++] = ' ';
-          app.secret[n++] = hex[i];
-        }
-        app.secret[n] = 0;
         app.menu = MENU_SECRET;
         app.menu_focus = 0;
+        /* It stays as long as any menu left alone does, not the moment that was given to wait for it. */
+        app.menu_until_ms = now_ms + MENU_IDLE_MS;
       }
     }
-    sg_wipe(line, strlen(line));
+    sg_wipe(line, len);
   } else if (strncmp(line, "clear ", 6) == 0) {
     (void)sg_cards_clear(&app.cards, line + 6);
   } else if (strncmp(line, "set ", 4) == 0) {
@@ -278,7 +282,7 @@ static void cards_pump(uint64_t now_ms) {
       size_t rest;
       *end = 0;
       lines++;
-      cards_line(app.cards_line, now_ms / 1000u);
+      cards_line(app.cards_line, now_ms);
       rest = app.cards_used - (size_t)(end + 1 - app.cards_line);
       memmove(app.cards_line, end + 1, rest);
       app.cards_used = rest;
@@ -291,7 +295,6 @@ static void cards_pump(uint64_t now_ms) {
 
 /* ---- the menu at the device ---- */
 
-#define MENU_IDLE_MS 60000u
 
 /* One of the four things the display may say to the card service. Never waited for. */
 static void cards_say(const char *command) {
@@ -398,6 +401,9 @@ static void menu_input(const sg_raw_input *raw, uint64_t now_ms) {
     case SG_RAW_HOLD: menu_close(); return;
     default: break;
   }
+  /* While a secret is on its way nothing else is chosen: a second press does not ask for a second sender, and
+   * does not make the wait longer. */
+  if (app.menu == MENU_WAIT_SECRET) return;
   app.menu_until_ms = now_ms + MENU_IDLE_MS;
   if (choose < 0 || choose >= app.menu_view.count) return;
   switch (app.menu_does[choose]) {

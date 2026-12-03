@@ -48,6 +48,10 @@ int sg_ui_overflowing(char *where, size_t cap);
 int sg_ui_text_of(const char *name, char *out, size_t cap);
 /* For tests: 1 when something of that name is on the screen. */
 int sg_ui_has(const char *name);
+/* A sender's secret as it is read off the screen: its hex digits in groups of four, on two lines. `out` has
+ * SG_UI_SECRET_TEXT bytes. 1, or 0 with `out` empty when `hex` is not exactly the digits of one secret. */
+#define SG_UI_SECRET_TEXT (2 * SG_CARDNET_SECRET_LEN + 8)
+int sg_ui_secret_text(const char *hex, char out[SG_UI_SECRET_TEXT]);
 /* For a touch screen on a menu: the item at the point, or -1. */
 int sg_ui_menu_item_at(int32_t x, int32_t y);
 /* For a touch screen: 1 when the point is on the primary button, 2 on the secondary, 0 elsewhere. */

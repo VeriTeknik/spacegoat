@@ -513,7 +513,10 @@ const sg_card *sg_cards_showing(sg_cards *t, uint64_t now_s, uint64_t mono_ms, i
 
 /* ---- cards over a network (spec/device.md, "Cards over a network") ---- */
 
-void sg_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *message, size_t message_len, uint8_t out[32]);
+/* HMAC-SHA256 of a short message. 0, or -1 with `out` all zero when the message is longer than it takes: a message
+ * is never signed short. */
+#define SG_HMAC_MESSAGE_MAX 512
+int sg_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *message, size_t message_len, uint8_t out[32]);
 
 /* A sender's secret: 128 random bits, short enough to be typed once from the device's screen (32 hex digits). */
 #define SG_CARDNET_SECRET_LEN 16

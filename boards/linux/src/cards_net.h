@@ -22,12 +22,13 @@ typedef struct {
 } sg_net_sink;
 
 /* `state_dir`: where the senders' secrets and the open/closed setting are kept (this program's own, mode 0700);
- * NULL: nothing is kept and the network stays closed. Opens the port if the setting says so. */
+ * NULL: nothing is kept and the network stays closed. The port itself is opened by sg_net_turn. */
 void sg_net_start(const char *state_dir, const sg_net_sink *sink);
 /* Adds what it wants watched to `fds`; returns how many it added (at most 1 + SG_NET_CONNS). */
 int sg_net_poll_fds(struct pollfd *fds);
-/* Call on every turn of the service's loop: takes connections, reads, answers, drops the slow. */
-void sg_net_turn(void);
+/* Call on every turn of the service's loop: takes connections, reads, answers, drops the slow. The port is open
+ * only while `display_present`: with no screen to say the door is open, it is not. */
+void sg_net_turn(int display_present);
 /*
  * A line the display sent: "net on", "net off", "sender new", "sender del <id>". Nothing else is a command.
  * Returns 1 when something changed and the state should be told to the display again. After "sender new",

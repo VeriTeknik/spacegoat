@@ -693,3 +693,20 @@ int sg_ui_menu_item_at(int32_t x, int32_t y) {
   }
   return -1;
 }
+
+int sg_ui_secret_text(const char *hex, char out[SG_UI_SECRET_TEXT]) {
+  size_t i, n = 0;
+  out[0] = 0;
+  if (!hex || strlen(hex) != 2 * SG_CARDNET_SECRET_LEN) return 0;
+  for (i = 0; hex[i]; i++) {
+    if (!((hex[i] >= '0' && hex[i] <= '9') || (hex[i] >= 'a' && hex[i] <= 'f'))) return 0;
+  }
+  /* 32 digits, 6 spaces, 1 line break and the end: 40 bytes, which is what `out` has. */
+  for (i = 0; hex[i]; i++) {
+    if (i && i % 16 == 0) out[n++] = '\n';
+    else if (i && i % 4 == 0) out[n++] = ' ';
+    out[n++] = hex[i];
+  }
+  out[n] = 0;
+  return 1;
+}
