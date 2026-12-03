@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SpaceGoat display device on the machine's own screen (tty1).
+[Unit]
+Description=SpaceGoat display device
+Documentation=https://github.com/VeriTeknik/spacegoat
+After=systemd-user-sessions.service getty@tty1.service
+Conflicts=getty@tty1.service
+# Never given up on: a screen that was off at boot is tried again for as long as it takes.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/bin/sg-display /etc/spacegoat/display.conf
+User=spacegoat-display
+Group=spacegoat-display
+SupplementaryGroups=video render input audio
+Restart=always
+RestartSec=5
+# A loop that hangs is restarted. The program also blanks its own screen after three seconds without a turn; this
+# is for what that cannot see (the whole program stopped).
+Type=notify
+NotifyAccess=main
+WatchdogSec=10
+# No core file: it would hold the device key and the company's status.
+LimitCORE=0
+
+# The key and the pairing: made here, mode 0700, never by the program.
+StateDirectory=spacegoat-display
+StateDirectoryMode=0700
+
+# The screen it draws on.
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+
+# It connects out and accepts nothing. The first two lines are enforced by seccomp and need nothing from the kernel
+# build (io_uring is refused whole: it can listen and accept without those system calls); the last one needs
+# cgroup v2 with BPF and does nothing without it.
+SystemCallFilter=~listen accept accept4
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SocketBindDeny=any
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+# Not ProtectClock: it also forbids asking whether the clock is synchronised, which this program must know.
+# It cannot set the clock: it has no capabilities.
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+DeviceAllow=char-input r
+DeviceAllow=char-alsa rw
+DeviceAllow=/dev/tty1 rw
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

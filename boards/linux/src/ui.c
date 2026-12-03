@@ -574,3 +574,8 @@ int sg_ui_text_of(const char *name, char *out, size_t cap) {
   snprintf(out, cap, "%s", lv_label_get_text(label));
   return 1;
 }
+
+void sg_ui_forget(void) {
+  ui.have_shown = 0;
+  if (ui.root) lv_obj_invalidate(ui.root);
+}

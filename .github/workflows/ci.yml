@@ -128,17 +128,24 @@ jobs:
       - name: The vendored font is the recorded one
         working-directory: boards/linux/third_party/fonts
         run: sha256sum -c SHA256SUMS
-      # LVGL is fetched at the commit pinned in CMakeLists.txt; a git commit id is its own digest.
+      # LVGL is fetched as the archive of the commit pinned in CMakeLists.txt and checked against its digest there.
       - name: Every screen fits at every size and in every language; the file store keeps its promises
         # libcurl's headers are needed to build the board's loop.
         working-directory: boards/linux
         run: |
           set -eu
-          sudo apt-get update -qq && sudo apt-get install -y -qq libcurl4-openssl-dev
+          sudo apt-get update -qq && sudo apt-get install -y -qq libcurl4-openssl-dev libdrm-dev libasound2-dev pkg-config
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j"$(nproc)"
           ./build/shots
           ./build/store_test
+          ./build/press_test
+      - name: The device program builds (a real screen, input devices, sound)
+        working-directory: boards/linux
+        run: |
+          set -eu
+          cmake -S . -B build-drm -DSG_BACKEND=drm -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-drm -j"$(nproc)" --target sg-display
 
   hub:
     name: Hub agent
