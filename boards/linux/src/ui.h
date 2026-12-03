@@ -20,6 +20,7 @@ typedef struct {
   int big_line;                        /* -1: none */
   const char *items[SG_UI_MENU_ITEMS];
   int count, focus;
+  const char *qr; /* not NULL: this text as a QR code beside the lines (the setup network, for a phone to read) */
 } sg_ui_menu;
 
 typedef struct {

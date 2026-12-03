@@ -89,6 +89,16 @@ This is the one case in which a SpaceGoat device accepts a connection, and it is
 - It closes after 15 minutes, or when the submitted network has been joined. If the network cannot be joined, nothing is saved and the setup network opens again.
 - Names resolve to the device's own address inside the setup network only, so that a phone opens the form by itself.
 
+On a board whose language is set elsewhere the form has no language field.
+
+**On a device that also has a cable.** A Linux display device may be plugged into a wired network. The rules are the same, read for that case:
+
+- It opens by itself only when the device is on no network at all: no cable, and either no saved wireless network or a saved one that did not come up within five minutes of starting. With a cable it opens only when a person at the device asks.
+- While it is open the device sends nothing to the hub service and shows no status, although the cable could carry it.
+- What joins the setup network reaches the form, name resolution and address assignment on the device, and nothing else: not the wired network behind the device, not the internet, not any other port of the device.
+- The program that opens the network and serves the form is not the one that holds the device key, and is not root. It opens the network only while the program that draws the screen is connected to it and has asked for it: a setup network whose password no screen shows is not open.
+- The setup network's password is new each time it opens and is kept nowhere.
+
 ## 6. Reset
 
 A person at the device can erase its key, its code and its saved network; it then starts as a new device with a new key.
@@ -208,7 +218,7 @@ A board has at most four inputs, however it reads them (a touch panel, a keyboar
 | primary | The safe choice of the screen, and where the focus starts. It never erases anything |
 | secondary | The other choice, when the screen has one |
 | tap | A touch or press on no button |
-| hold | Five seconds, on any screen but "stopped". On a board without a setup network it asks "reset this device?"; a board with one opens the setup screen instead (section 5) |
+| hold | Five seconds, on any screen but "stopped". On a board without a setup network it asks "reset this device?"; a board with one opens the setup screen instead (section 5), or a menu of its own in which the setup network and the reset question are items |
 
 An input belongs to the screen the board last drew.
 If the state changed before the input arrived (the name on the screen changed, a refusal came in), the input does nothing.

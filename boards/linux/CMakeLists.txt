@@ -54,7 +54,7 @@ find_package(Threads REQUIRED)
 add_library(sg_board STATIC src/store.c src/hub.c src/app.c src/press.c)
 target_include_directories(sg_board PUBLIC src)
 target_compile_options(sg_board PRIVATE -Wall -Wextra -Werror -Wshadow)
-target_link_libraries(sg_board PUBLIC sg_core sg_ui CURL::libcurl Threads::Threads)
+target_link_libraries(sg_board PUBLIC sg_core sg_ui sg_setup_form CURL::libcurl Threads::Threads)
 
 add_executable(store_test tests/store_test.c)
 target_link_libraries(store_test sg_board)

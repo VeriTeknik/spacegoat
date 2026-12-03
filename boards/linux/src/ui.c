@@ -49,6 +49,7 @@ typedef struct {
   /* The menu. */
   int is_menu, menu_count, menu_focus, menu_big;
   char menu_items[SG_UI_MENU_ITEMS][TEXT_MAX];
+  char menu_qr[TEXT_MAX];
   char badge[TEXT_MAX]; /* "cards from the network are on" */
 } model;
 
@@ -179,6 +180,7 @@ static void describe(const sg_ui_frame *fr, model *m) {
     m->menu_count = fr->menu->count > SG_UI_MENU_ITEMS ? SG_UI_MENU_ITEMS : fr->menu->count;
     for (i = 0; i < m->menu_count; i++) put(m->menu_items[i], fr->menu->items[i]);
     m->menu_focus = fr->menu->focus;
+    if (fr->menu->qr) put(m->menu_qr, fr->menu->qr);
     return;
   }
   if (fr->card && v->screen == SG_SCREEN_STATUS && v->status) {
@@ -499,11 +501,38 @@ static void build(const model *m, int density) {
   for (i = 0; i < SG_UI_MENU_ITEMS; i++) ui.items[i] = NULL;
   if (m->is_menu) {
     lv_obj_t *list;
+    lv_obj_t *lines = root;
     if (m->title[0]) text(root, "title", m->title, title, COLOR_TEXT);
+    if (m->menu_qr[0]) {
+      /* The code a phone reads, and beside it the same thing in letters for a person who types it. Dark on light
+       * with a light border, as a reader expects, whatever the screen's own colours are. */
+      lv_obj_t *row = lv_obj_create(root), *code;
+      int32_t side = lv_display_get_vertical_resolution(ui.disp) * (density >= 2 ? 34 : 40) / 100;
+      plain(row);
+      lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
+      lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+      lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+      lv_obj_set_style_pad_column(row, px(8), 0);
+      code = lv_qrcode_create(row);
+      lv_obj_set_user_data(code, (void *)(uintptr_t) "qr");
+      lv_qrcode_set_size(code, side);
+      lv_qrcode_set_dark_color(code, lv_color_black());
+      lv_qrcode_set_light_color(code, lv_color_white());
+      lv_qrcode_update(code, m->menu_qr, (uint32_t)strlen(m->menu_qr));
+      lv_obj_set_style_border_color(code, lv_color_white(), 0);
+      lv_obj_set_style_border_width(code, px(3), 0);
+      lines = lv_obj_create(row);
+      plain(lines);
+      lv_obj_set_height(lines, LV_SIZE_CONTENT);
+      lv_obj_set_flex_grow(lines, 1);
+      lv_obj_set_flex_flow(lines, LV_FLEX_FLOW_COLUMN);
+      lv_obj_set_flex_align(lines, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+      lv_obj_set_style_pad_row(lines, px(density ? 2 : 4), 0);
+    }
     for (i = 0; i < SG_UI_MENU_LINES; i++) {
       if (!m->body[i][0]) continue;
       /* A secret to be read off the screen is large and never cut; the rest is small print. */
-      text(root, i == m->menu_big ? "secret" : "body", m->body[i], i == m->menu_big ? title : (density ? small : body),
+      text(lines, i == m->menu_big ? "secret" : "body", m->body[i], i == m->menu_big ? title : (density ? small : body),
            i == m->menu_big ? COLOR_TEXT : COLOR_DIM);
     }
     gap = lv_obj_create(root);

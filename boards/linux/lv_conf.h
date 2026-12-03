@@ -8,6 +8,7 @@
 #define LV_USE_STDLIB_SPRINTF LV_STDLIB_CLIB
 #define LV_USE_OS LV_OS_NONE
 #define LV_USE_TINY_TTF 1
+#define LV_USE_QRCODE 1 /* the setup network, for a phone to read */
 #define LV_TINY_TTF_FILE_SUPPORT 0
 #define LV_TINY_TTF_CACHE_GLYPH_CNT 256
 #define LV_USE_LOG 1

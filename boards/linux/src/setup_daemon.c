@@ -263,7 +263,7 @@ static void ap_down(void) {
 static int ap_up(void) {
   const char *add[] = {"connection", "add", "save", "no", "type", "wifi", "ifname", wifi_dev, "con-name", AP_PROFILE, "autoconnect", "no",
                        "802-11-wireless.ssid", state.name, "802-11-wireless.mode", "ap", "802-11-wireless.band", "bg",
-                       "ipv4.method", "shared", "ipv6.method", "disabled", "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.proto", "rsn",
+                       "ipv4.method", "shared", "ipv4.addresses", "10.42.0.1/24", "ipv6.method", "disabled", "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.proto", "rsn",
                        "wifi-sec.pairwise", "ccmp", NULL};
   const char *show[] = {"-t", "-f", "IP4.ADDRESS", "device", "show", wifi_dev, NULL};
   char path[128], out[256], *slash, *colon;

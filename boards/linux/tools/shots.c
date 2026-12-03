@@ -197,6 +197,15 @@ static size_t make_shots(shot *out) {
   s.name = "menu-senders";
   s.menu = 3;
   out[n++] = s;
+  s.name = "setup-open";
+  s.menu = 4;
+  out[n++] = s;
+  s.name = "setup-failed";
+  s.menu = 5;
+  out[n++] = s;
+  s.name = "setup-trying";
+  s.menu = 6;
+  out[n++] = s;
   s = plain("status-net-open", SG_SCREEN_STATUS, SG_REASON_NONE);
   s.body = status(SG_LEVEL_CALM, SG_LABEL_ALL_CALM, 7, 0, 1, "Örnek Bilişim A.Ş.");
   s.net_open = 1;
@@ -221,10 +230,27 @@ static void fill_menu(sg_ui_menu *menu, int which, sg_lang lang, char text[8][16
     menu->items[0] = sg_text_of(lang, SG_T_MENU_NET_ON);
     menu->items[1] = sg_text_of(lang, SG_T_MENU_SENDER_ADD);
     menu->items[2] = sg_text_of(lang, SG_T_MENU_SENDERS);
-    menu->items[3] = sg_text_of(lang, SG_T_RESET_BUTTON);
-    menu->items[4] = sg_text_of(lang, SG_T_MENU_CLOSE);
-    menu->count = 5;
-    menu->focus = 4;
+    menu->items[3] = sg_text_of(lang, SG_T_MENU_SETUP);
+    menu->items[4] = sg_text_of(lang, SG_T_RESET_BUTTON);
+    menu->items[5] = sg_text_of(lang, SG_T_MENU_CLOSE);
+    menu->count = 6;
+    menu->focus = 5;
+  } else if (which == 4 || which == 5) {
+    /* The setup network, as the loop builds its screen; 5: after a network that could not be joined. */
+    menu->title = sg_text_of(lang, SG_T_SETUP_TITLE);
+    menu->lines[0] = sg_text_of(lang, which == 5 ? SG_T_SETUP_FAILED : SG_T_SETUP_STEP);
+    snprintf(text[0], 160, "%s: %s", sg_text_of(lang, SG_T_SETUP_NETWORK), "SpaceGoat-W8MW");
+    menu->lines[1] = text[0];
+    menu->lines[2] = "wmw8wmw8wmw8";
+    menu->big_line = 2;
+    snprintf(text[1], 160, sg_text_of(lang, SG_T_SETUP_LEFT), 15u);
+    menu->lines[3] = text[1];
+    menu->qr = "WIFI:T:WPA;S:SpaceGoat-W8MW;P:wmw8wmw8wmw8;;";
+    menu->items[0] = sg_text_of(lang, SG_T_RESET_NO);
+    menu->count = 1;
+  } else if (which == 6) {
+    menu->title = sg_text_of(lang, SG_T_SETUP_TITLE);
+    menu->lines[0] = sg_text_of(lang, SG_T_SETUP_TRYING);
   } else if (which == 2) {
     menu->title = sg_text_of(lang, SG_T_SENDER_NEW_TITLE);
     menu->lines[0] = sg_text_of(lang, SG_T_SENDER_NEW_BODY);
@@ -299,6 +325,14 @@ int main(int argc, char **argv) {
           const char *tail = lang == SG_LANG_EN ? (s->view.item_index == 2 ? "5 h 7 min" : "12 min") : (s->view.item_index == 2 ? "5 sa 7 dk" : "12 dk");
           if (!sg_ui_text_of("item", got, sizeof got) || strlen(got) < strlen(tail) || strcmp(got + strlen(got) - strlen(tail), tail) != 0) {
             printf("ITEM LINE LOST ITS TIME %dx%d %s: \"%s\"\n", w, h, s->name, got);
+            failures++;
+          }
+        }
+        if (s->menu == 4 || s->menu == 5) {
+          /* The setup network: its code for a phone is there, and its password is whole for a person who types it. */
+          char got[320];
+          if (!sg_ui_has("qr") || !sg_ui_text_of("secret", got, sizeof got) || strcmp(got, "wmw8wmw8wmw8") != 0) {
+            printf("THE SETUP SCREEN IS NOT WHOLE %dx%d %s\n", w, h, s->name);
             failures++;
           }
         }

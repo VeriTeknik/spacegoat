@@ -8,6 +8,7 @@ What is here:
 | Part | File |
 |---|---|
 | The screens, drawn with LVGL from the core's screen flow | `src/ui.c` |
+| The setup network: the form and its lines (`src/setup_form.c`), the service (`src/setup_daemon.c`) | `sg-setup` |
 | The loop: clock, random bytes, storage, the hub; one worker thread for requests | `src/app.c` |
 | Storage: small files in one directory of the device's own user | `src/store.c` |
 | The two signed requests, over libcurl | `src/hub.c` |
@@ -125,6 +126,31 @@ sg-card --to 192.168.1.50 --sender k3m9x2pa --secret-file ~/.config/sg-card.secr
 - The card service keeps the senders' secrets and the setting in `/var/lib/spacegoat-cards` (its own user, mode 0700). The display never stores a secret; it shows it once.
 - The menu's other item, "Reset device", asks the same question the hold used to ask directly.
 - Tried on a Raspberry Pi 3 from another machine, and on every change by `tests/cards_net_test.py`: a signed card is taken; a replayed one, a wrong secret, an unknown sender and anything that is not a request of section 9.5 get 401; the port is closed with no display connected; four silent connections do not keep a sender out.
+
+## The setup network
+
+For a device with no keyboard and no cable: the device opens a short-lived WiFi network of its own, and a phone that joins it is shown one form for the name and password of the network the device should use ([`spec/device.md`](../../spec/device.md), section 5).
+Optional, and it needs NetworkManager, `nft` and polkit (Raspberry Pi OS Bookworm has them):
+
+```
+sudo sh deploy/install.sh https://hub.example --with-setup
+sudo systemctl enable --now spacegoat-setup
+sudo systemctl restart spacegoat-display
+```
+
+1. At the device, hold for five seconds and choose "WiFi setup". (A device that starts with no cable and no saved WiFi opens it by itself.)
+2. The screen shows the network's name, its password and a QR code. Join it with a phone: the form opens by itself, or at `http://10.42.0.1/`.
+3. Enter the network's name and password. The device leaves its setup network and tries yours; its screen says how that went. If it could not join, nothing is saved, the setup network comes back and the form says so.
+
+- It closes after fifteen minutes, when you choose "Cancel", when the network was joined, or when the display program stops.
+- While it is open the device asks the hub service nothing and shows no status, cable or no cable. On a board with one radio (a Raspberry Pi 3) the WiFi it was on is dropped for that time and comes back by itself afterwards.
+- The setup service (`sg-setup`) is a program of its own under its own user, not root. It asks NetworkManager for what it needs, and a polkit rule gives that user leave for it: bring networks up and down, open a WPA2 shared network, scan, and save a network. NetworkManager's leave to save is leave to change any saved network; there is no narrower one. The device's key, its configuration and the card service's secrets are hidden from it by its unit.
+- The network you enter is saved by NetworkManager as `spacegoat-wifi` (one; a later setup replaces it). Networks saved by other means are left as they are.
+- No password is put on a command line or in a log: it is handed to NetworkManager in a file only the service's user can read, removed at once. The setup network's own password is new each time and is not saved.
+- A phone on the setup network reaches the form, DNS and DHCP on the device and nothing else: a rule NetworkManager applies when that network comes up (`/etc/NetworkManager/dispatcher.d/90-spacegoat-setup`) drops the rest, including the route to the cable.
+- Every name resolves to the device inside a network this machine shares (`/etc/NetworkManager/dnsmasq-shared.d/spacegoat-setup.conf`). That file applies to any network NetworkManager shares from this machine, not only this one.
+- The setup network is `10.42.0.1/24`. A device whose own network uses those addresses cannot use it.
+- There is no TLS on the form: what you type is protected by the setup network's WPA2, whose password is on the device's screen. Someone who can see the screen and is in radio range can read it.
 
 ## Known limits
 

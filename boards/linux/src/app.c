@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "app.h"
+#include "setup_form.h"
 
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -49,6 +50,14 @@ static struct {
   /* Cards: a connection out to the card service, what it handed over, and whether one is on the screen. */
   sg_cards cards;
   int cards_fd, card_shown;
+  /* The setup network (sg-setup): what the service last said, and what was asked of it. */
+  int setup_fd, job_out;
+  size_t setup_used;
+  char setup_line[96], setup_text[2][160], setup_qr[96];
+  sg_setup_state setup;
+  enum { SETUP_IDLE, SETUP_WANTED, SETUP_ASKED } setup_request; /* wanted: asked for, waits for the flow to be idle */
+  enum { NOTE_NONE, NOTE_JOINED, NOTE_UNAVAILABLE } setup_note;
+  uint64_t setup_retry_ms, setup_until_ms;
   char card_id[SG_CARD_ID_MAX + 1];
   uint64_t cards_retry_ms;
   size_t cards_used;
@@ -62,7 +71,7 @@ static struct {
   uint64_t menu_until_ms;
   sg_ui_menu menu_view;
   char menu_text[SG_UI_MENU_ITEMS + SG_UI_MENU_LINES][96];
-  enum { DO_NOTHING, DO_NET, DO_ADD, DO_SENDERS, DO_RESET, DO_CLOSE, DO_DONE, DO_BACK, DO_REMOVE } menu_does[SG_UI_MENU_ITEMS];
+  enum { DO_NOTHING, DO_NET, DO_ADD, DO_SENDERS, DO_SETUP, DO_RESET, DO_CLOSE, DO_DONE, DO_BACK, DO_REMOVE } menu_does[SG_UI_MENU_ITEMS];
 } app;
 
 static void *worker(void *arg) {
@@ -94,6 +103,7 @@ static void hand_to_worker(sg_job job) {
   snprintf(work.code, sizeof work.code, "%s", sg_flow_code(&app.flow));
   snprintf(work.device_id, sizeof work.device_id, "%s", sg_flow_device_id(&app.flow));
   work.todo = job;
+  app.job_out = 1;
   pthread_cond_signal(&work.wake);
   pthread_mutex_unlock(&work.lock);
 }
@@ -293,6 +303,173 @@ static void cards_pump(uint64_t now_ms) {
   }
 }
 
+/* ---- the setup network (sg-setup) ---- */
+
+#define SETUP_RETRY_MS 5000u
+#define SETUP_ASK_MS 45000u  /* how long an answer to `open` is waited for: a scan and the radio's change of mode */
+#define SETUP_NOTE_MS 5000u
+
+static void setup_lost(uint64_t now_ms) {
+  if (app.setup_fd >= 0) close(app.setup_fd);
+  app.setup_fd = -1;
+  app.setup_used = 0;
+  app.setup_retry_ms = now_ms + SETUP_RETRY_MS;
+  app.setup_request = SETUP_IDLE;
+  sg_wipe(&app.setup, sizeof app.setup); /* closed: a network whose service is gone is not shown */
+  sg_wipe(app.setup_line, sizeof app.setup_line);
+}
+
+static void setup_say(const char *command) {
+  char line[24];
+  int n = snprintf(line, sizeof line, "%s\n", command);
+  if (app.setup_fd < 0 || n <= 0 || (size_t)n >= sizeof line) return;
+  (void)send(app.setup_fd, line, (size_t)n, MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
+/* One line from the setup service. Read again here as if the service had checked nothing: what is not a whole,
+ * well-formed line is "closed". */
+static void setup_line(char *line, uint64_t now_ms) {
+  sg_setup_state said;
+  (void)sg_setup_state_parse(line, &said);
+  sg_wipe(line, strlen(line));
+  switch (said.phase) {
+    case SG_SETUP_WANTED:
+      /* The device has no network to be on. It is asked for once the flow has nothing out. */
+      if (app.setup_request == SETUP_IDLE && app.setup.phase == SG_SETUP_CLOSED) app.setup_request = SETUP_WANTED;
+      return;
+    case SG_SETUP_JOINED:
+    case SG_SETUP_UNAVAILABLE:
+      /* Said for a moment, when a person was waiting for it. */
+      if (app.setup_request != SETUP_IDLE || app.setup.phase != SG_SETUP_CLOSED) {
+        app.setup_note = said.phase == SG_SETUP_JOINED ? NOTE_JOINED : NOTE_UNAVAILABLE;
+        app.setup_until_ms = now_ms + SETUP_NOTE_MS;
+      }
+      app.setup_request = SETUP_IDLE;
+      sg_wipe(&app.setup, sizeof app.setup);
+      return;
+    case SG_SETUP_OPEN:
+    case SG_SETUP_TRYING:
+      /* Only what this display asked for is shown: a service that opened by itself is told to close. */
+      if (app.setup_request != SETUP_ASKED && app.setup.phase == SG_SETUP_CLOSED) {
+        setup_say("close");
+        sg_wipe(&said, sizeof said);
+        return;
+      }
+      app.setup_request = SETUP_IDLE;
+      app.setup = said;
+      sg_wipe(&said, sizeof said);
+      return;
+    default:
+      /* Closed. What was asked and not yet answered stays asked: "closed" is also what a new connection says. */
+      if (app.setup.phase != SG_SETUP_CLOSED) sg_wipe(&app.setup, sizeof app.setup);
+      return;
+  }
+}
+
+/* Connects out to the setup service when it is not connected, and reads what is there. Never waits. */
+static void setup_pump(uint64_t now_ms) {
+  unsigned lines = 0;
+  if (!app.config.setup_socket[0]) return;
+  if (app.setup_fd < 0) {
+    struct sockaddr_un addr;
+    int fd;
+    if (now_ms < app.setup_retry_ms) return;
+    app.setup_retry_ms = now_ms + SETUP_RETRY_MS;
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    memset(&addr, 0, sizeof addr);
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, app.config.setup_socket, strlen(app.config.setup_socket));
+    if (fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) != 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) != 0 ||
+        connect(fd, (const struct sockaddr *)&addr, sizeof addr) != 0) {
+      close(fd);
+      return;
+    }
+    app.setup_fd = fd;
+    app.setup_used = 0;
+    fprintf(stderr, "sg: the setup service is connected\n");
+  }
+  while (lines < 8) {
+    char *end;
+    ssize_t n = recv(app.setup_fd, app.setup_line + app.setup_used, sizeof app.setup_line - 1 - app.setup_used, MSG_DONTWAIT);
+    if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+    if (n <= 0) {
+      fprintf(stderr, "sg: the setup service is gone\n");
+      setup_lost(now_ms);
+      return;
+    }
+    app.setup_used += (size_t)n;
+    app.setup_line[app.setup_used] = 0;
+    if (memchr(app.setup_line, 0, app.setup_used)) { setup_lost(now_ms); return; }
+    while ((end = strchr(app.setup_line, '\n')) != NULL) {
+      size_t rest;
+      *end = 0;
+      lines++;
+      setup_line(app.setup_line, now_ms);
+      rest = app.setup_used - (size_t)(end + 1 - app.setup_line);
+      memmove(app.setup_line, end + 1, rest);
+      app.setup_used = rest;
+      app.setup_line[app.setup_used] = 0;
+    }
+    if (app.setup_used >= sizeof app.setup_line - 1) { setup_lost(now_ms); return; }
+  }
+}
+
+/* 1 while the setup network has the screen: asked for, open, being tried, or its outcome being said. While it
+ * does, the flow is not stepped: nothing is sent to the hub service and no status is shown, cable or no cable. */
+static int setup_has_screen(uint64_t now_ms) {
+  if (app.setup_note != NOTE_NONE && now_ms >= app.setup_until_ms) app.setup_note = NOTE_NONE;
+  if (app.setup_request == SETUP_ASKED && now_ms >= app.setup_until_ms) {
+    /* No answer: the service may be in the middle of opening. It is told to close, and the person is told. */
+    setup_say("close");
+    app.setup_request = SETUP_IDLE;
+    app.setup_note = NOTE_UNAVAILABLE;
+    app.setup_until_ms = now_ms + SETUP_NOTE_MS;
+  }
+  /* Asked of the service only once nothing of the flow is on its way to the hub. */
+  if (app.setup_request == SETUP_WANTED && !app.job_out) {
+    char command[16];
+    size_t len = strlen(app.fingerprint);
+    snprintf(command, sizeof command, "open %s", len >= 4 ? app.fingerprint + len - 4 : "0000");
+    setup_say(command);
+    app.setup_request = SETUP_ASKED;
+    app.setup_until_ms = now_ms + SETUP_ASK_MS;
+  }
+  return app.setup_request != SETUP_IDLE || app.setup.phase != SG_SETUP_CLOSED || app.setup_note != NOTE_NONE;
+}
+
+/* The setup screen, as a menu with one item or none. */
+static const sg_ui_menu *setup_build(void) {
+  sg_ui_menu *m = &app.menu_view;
+  sg_lang lang = app.config.lang;
+  memset(m, 0, sizeof *m);
+  m->big_line = -1;
+  m->title = sg_text_of(lang, SG_T_SETUP_TITLE);
+  if (app.setup.phase == SG_SETUP_OPEN) {
+    snprintf(app.setup_text[0], sizeof app.setup_text[0], "%s: %s", sg_text_of(lang, SG_T_SETUP_NETWORK), app.setup.name);
+    snprintf(app.setup_text[1], sizeof app.setup_text[1], sg_text_of(lang, SG_T_SETUP_LEFT), (app.setup.left_s + 59u) / 60u);
+    /* What a phone's camera takes for "join this network". The name and password hold only letters and digits. */
+    snprintf(app.setup_qr, sizeof app.setup_qr, "WIFI:T:WPA;S:%s;P:%s;;", app.setup.name, app.setup.password);
+    m->lines[0] = sg_text_of(lang, app.setup.failed ? SG_T_SETUP_FAILED : SG_T_SETUP_STEP);
+    m->lines[1] = app.setup_text[0];
+    m->lines[2] = app.setup.password;
+    m->lines[3] = app.setup_text[1];
+    m->big_line = 2;
+    m->qr = app.setup_qr;
+    m->items[0] = sg_text_of(lang, SG_T_RESET_NO);
+    m->count = 1;
+  } else if (app.setup.phase == SG_SETUP_TRYING) {
+    m->lines[0] = sg_text_of(lang, SG_T_SETUP_TRYING);
+  } else if (app.setup_note == NOTE_JOINED) {
+    m->lines[0] = sg_text_of(lang, SG_T_SETUP_JOINED);
+  } else if (app.setup_note == NOTE_UNAVAILABLE) {
+    m->lines[0] = sg_text_of(lang, SG_T_SETUP_UNAVAILABLE);
+  } else {
+    m->lines[0] = sg_text_of(lang, SG_T_SETUP_OPENING);
+  }
+  return m;
+}
+
 /* ---- the menu at the device ---- */
 
 
@@ -375,6 +552,10 @@ static const sg_ui_menu *menu_build(void) {
     } else if (app.config.cards_socket[0]) {
       m->lines[0] = sg_text_of(lang, SG_T_MENU_NO_SERVICE);
     }
+    if (app.setup_fd >= 0) {
+      m->items[n] = sg_text_of(lang, SG_T_MENU_SETUP);
+      app.menu_does[n++] = DO_SETUP;
+    }
     m->items[n] = sg_text_of(lang, SG_T_RESET_BUTTON);
     app.menu_does[n++] = DO_RESET;
     m->items[n] = sg_text_of(lang, SG_T_MENU_CLOSE);
@@ -425,6 +606,10 @@ static void menu_input(const sg_raw_input *raw, uint64_t now_ms) {
       app.menu_focus = SG_UI_MENU_ITEMS; /* the last item: "close" */
       break;
     }
+    case DO_SETUP:
+      menu_close();
+      if (app.setup_fd >= 0 && app.setup_request == SETUP_IDLE && app.setup.phase == SG_SETUP_CLOSED) app.setup_request = SETUP_WANTED;
+      break;
     case DO_RESET:
       menu_close();
       sg_flow_ask_reset(&app.flow);
@@ -477,8 +662,10 @@ void sg_app_start(const sg_app_config *config) {
   app.last_screen = SG_SCREEN_STARTING;
   app.fatal = SG_REASON_STORAGE;
   app.cards_fd = -1;
+  app.setup_fd = -1;
   sg_cards_init(&app.cards);
   if (strlen(config->cards_socket) >= sizeof ((struct sockaddr_un *)0)->sun_path) app.config.cards_socket[0] = 0;
+  if (strlen(config->setup_socket) >= sizeof ((struct sockaddr_un *)0)->sun_path) app.config.setup_socket[0] = 0;
   if (sg_hub_origin_ok(config->hub.origin) != 0) {
     fprintf(stderr, "sg: the hub address must be https://host[:port]\n");
     app.fatal_text = SG_T_CONFIG_FAULT;
@@ -539,6 +726,7 @@ void sg_app_turn(const sg_raw_input *input) {
   sg_ui_frame frame;
   sg_flow_tick tick;
   sg_job job;
+  int setup_on = 0;
   unsigned tones;
   uint32_t jitter = 0;
   int acted = 0;
@@ -577,6 +765,7 @@ void sg_app_turn(const sg_raw_input *input) {
   pthread_mutex_unlock(&work.lock);
   if (job != SG_JOB_NONE) {
     sg_flow_result result = {0};
+    app.job_out = 0;
     result.ok = 1;
     result.enroll = job == SG_JOB_ENROLL ? &work.enroll : NULL;
     result.status = job == SG_JOB_STATUS ? &work.status : NULL;
@@ -594,7 +783,18 @@ void sg_app_turn(const sg_raw_input *input) {
     /* Whatever the person did keeps the status on the screen for its full time: no card comes up under a hand
      * that is on the keys. */
     acted = did;
-    if (app.menu != MENU_CLOSED) {
+    setup_pump(tick.mono_ms);
+    setup_on = setup_has_screen(tick.mono_ms);
+    if (setup_on) {
+      /* The setup network has the screen and the keys. Its one item closes it; nothing else is an answer to
+       * anything, and a menu that was open is not open behind it. */
+      if (did && app.setup.phase == SG_SETUP_OPEN &&
+          (input->kind == SG_RAW_SELECT || input->kind == SG_RAW_BUTTON_LONG ||
+           (input->kind == SG_RAW_TOUCH && sg_ui_menu_item_at(input->x, input->y) == 0))) setup_say("close");
+      if (app.menu != MENU_CLOSED) menu_close();
+      acted = 1;
+      tick.input = SG_IN_NONE;
+    } else if (app.menu != MENU_CLOSED) {
       /* The menu has the keys. Left alone for a minute, or waiting too long for a secret, it closes itself. */
       if (did) menu_input(input, tick.mono_ms);
       else if (tick.mono_ms >= app.menu_until_ms) {
@@ -613,7 +813,8 @@ void sg_app_turn(const sg_raw_input *input) {
     }
   }
   cards_pump(tick.mono_ms);
-  job = sg_flow_step(&app.flow, &tick);
+  /* While the setup network has the screen the flow stands still: no request leaves, cable or no cable. */
+  job = setup_on ? SG_JOB_NONE : sg_flow_step(&app.flow, &tick);
   switch (job) {
     case SG_JOB_NONE: break;
     case SG_JOB_CLOCK: finish(job, clock_known(), &tick); break;
@@ -651,7 +852,7 @@ void sg_app_turn(const sg_raw_input *input) {
   /* A card may stand only over a status screen that is calm; asked again on every frame. The view never hands out
    * a status that is not fresh or not of a confirmed company. */
   frame.card = sg_cards_showing(&app.cards, tick.now_s, tick.mono_ms,
-                                app.view.screen == SG_SCREEN_STATUS && app.view.status && app.view.status->level == SG_LEVEL_CALM, acted);
+                                !setup_on && app.view.screen == SG_SCREEN_STATUS && app.view.status && app.view.status->level == SG_LEVEL_CALM, acted);
   app.card_shown = frame.card != NULL;
   if (strcmp(app.card_id, frame.card ? frame.card->id : "") != 0) {
     snprintf(app.card_id, sizeof app.card_id, "%s", frame.card ? frame.card->id : "");
@@ -659,7 +860,7 @@ void sg_app_turn(const sg_raw_input *input) {
     if (app.card_id[0]) fprintf(stderr, "sg: card %s is on the screen\n", app.card_id);
     else fprintf(stderr, "sg: the status is on the screen\n");
   }
-  frame.menu = menu_build();
+  frame.menu = setup_on ? setup_build() : menu_build();
   frame.net_open = app.net_open;
   frame.view = &app.view;
   frame.fingerprint = app.fingerprint;
