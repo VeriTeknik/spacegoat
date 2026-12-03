@@ -30,7 +30,7 @@ $(BUILD)/vectors.h: $(VECTORS) tests/gen_vectors.py
 	@mkdir -p $(BUILD)
 	python3 tests/gen_vectors.py $(VECTORS) $@
 
-DEPS = $(SRC) $(TESTS) $(BUILD)/vectors.h $(wildcard include/sg/*.h) $(wildcard tests/*.h)
+DEPS = $(SRC) $(TESTS) $(BUILD)/vectors.h $(wildcard include/sg/*.h) $(wildcard src/*.h) $(wildcard tests/*.h)
 $(BUILD)/tests: $(DEPS) $(BUILD)/monocypher.o $(BUILD)/monocypher-ed25519.o
 	$(CC) $(WARN) $(CFLAGS) $(INC) -Itests -I$(BUILD) $(SRC) $(TESTS) $(BUILD)/monocypher.o $(BUILD)/monocypher-ed25519.o -o $@
 $(BUILD)/tests-san: $(DEPS) $(BUILD)/san-monocypher.o $(BUILD)/san-monocypher-ed25519.o
