@@ -40,6 +40,7 @@ typedef struct {
   /* touch */
   int32_t min_x, max_x, min_y, max_y, raw_x, raw_y;
   int touching, multi, slot;
+  int extra; /* a second finger was on the glass during this touch: it is a gesture, not a touch */
   int lost; /* the kernel dropped events: nothing is believed until the next whole report */
 } device;
 
@@ -221,6 +222,7 @@ static void on_event(device *d, const struct input_event *e) {
      * believed until the device has sent a whole report again. */
     sg_press_drop(&d->press);
     d->touching = 0;
+    d->extra = 0;
     d->lost = 1;
     return;
   }
@@ -247,13 +249,16 @@ static void on_event(device *d, const struct input_event *e) {
       if (e->type == EV_ABS && e->code == ABS_MT_SLOT) d->slot = e->value;
       /* A second finger makes it a gesture, and a gesture is nothing here: the touch that is down is spent, so
        * that lifting the fingers in any order touches no button. */
-      else if (e->type == EV_ABS && e->code == ABS_MT_TRACKING_ID && d->slot != 0 && e->value >= 0) { if (d->press.down) d->press.spent = 1; }
+      else if (e->type == EV_ABS && e->code == ABS_MT_TRACKING_ID && d->slot != 0 && e->value >= 0) d->extra = 1;
       else if (e->type == EV_ABS && e->code == (d->multi ? ABS_MT_POSITION_X : ABS_X)) { if (!d->multi || d->slot == 0) d->raw_x = e->value; }
       else if (e->type == EV_ABS && e->code == (d->multi ? ABS_MT_POSITION_Y : ABS_Y)) { if (!d->multi || d->slot == 0) d->raw_y = e->value; }
       else if (e->type == EV_KEY && e->code == BTN_TOUCH) d->touching = e->value != 0;
       else if (e->type == EV_SYN && e->code == SYN_REPORT) {
         /* One report: the position and whether the finger is down belong together. */
         push(sg_press_touch(&d->press, d->touching, scale(d->raw_x, d->min_x, d->max_x, screen_w), scale(d->raw_y, d->min_y, d->max_y, screen_h), now));
+        /* Also when both fingers came down in this one report: the touch that has just begun is already spent. */
+        if (d->extra && d->press.down) d->press.spent = 1;
+        if (!d->touching) d->extra = 0;
       }
       break;
   }

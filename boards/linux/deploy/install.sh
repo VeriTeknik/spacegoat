@@ -15,6 +15,17 @@ fi
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 [ -x "$here/build-drm/sg-display" ] || { echo "build first: $here/build-drm/sg-display is missing" >&2; exit 2; }
 
+# Looked at before anything is installed: a configuration that someone other than root could have written is not made
+# root's own here (that would make what they wrote trusted). It is for a person to read it and decide.
+conf=/etc/spacegoat/display.conf
+if [ -e "$conf" ] || [ -L "$conf" ]; then
+  if [ -L "$conf" ] || [ ! -f "$conf" ] || [ "$(stat -c %u "$conf")" != 0 ] || [ -n "$(find "$conf" -maxdepth 0 -perm /022)" ]; then
+    echo "stop: $conf exists and is not a plain file that only root can write. Read it; then either remove it and run" >&2
+    echo "this again, or fix it yourself:  chown root:root $conf && chmod 0644 $conf" >&2
+    exit 1
+  fi
+fi
+
 id spacegoat-display >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin spacegoat-display
 install -m 0755 -o root -g root "$here/build-drm/sg-display" /usr/local/bin/sg-display
 # The card service and its command, when they were built. Its user is not the display's: it never sees the key.
@@ -32,15 +43,6 @@ if [ ! -e /etc/spacegoat/display.conf ]; then
   printf 'hub = %s\nlang = tr\n' "$hub" > /etc/spacegoat/display.conf
   chown root:root /etc/spacegoat/display.conf
   chmod 0644 /etc/spacegoat/display.conf
-else
-  # A configuration that someone other than root could have written is not made root's own here: that would make
-  # what they wrote trusted. It is for a person to read it and decide.
-  conf=/etc/spacegoat/display.conf
-  if [ -L "$conf" ] || [ ! -f "$conf" ] || [ "$(stat -c %u "$conf")" != 0 ] || [ -n "$(find "$conf" -maxdepth 0 -perm /022)" ]; then
-    echo "stop: $conf exists and is not a plain file that only root can write. Read it; then either remove it and run" >&2
-    echo "this again, or fix it yourself:  chown root:root $conf && chmod 0644 $conf" >&2
-    exit 1
-  fi
 fi
 if ! grep -Eq "^hub *= *$hub\$" /etc/spacegoat/display.conf; then
   echo "note: /etc/spacegoat/display.conf exists and names another hub; it was left as it is. Edit it to change the hub."

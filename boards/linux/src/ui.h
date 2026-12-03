@@ -17,6 +17,8 @@ typedef struct {
   uint64_t wall_unix;  /* for "for how long"; read only on the status screen */
   int dev_mode;        /* a line that says stored secrets are not protected by hardware */
   int focus_secondary; /* which button has the focus; the primary one unless the person moved it */
+  const sg_card *card; /* not NULL: this card is drawn in place of the status screen. Only the loop decides that,
+                          with sg_cards_showing; the screen layer draws it so that it cannot be taken for the status */
   sg_text halt_text;   /* on the "stopped" screen: a text of the board's own in place of the reason; 0: none */
 } sg_ui_frame;
 
@@ -30,6 +32,8 @@ void sg_ui_forget(void);
 int sg_ui_overflowing(char *where, size_t cap);
 /* For tests: the text of the label of that name as it stands on the screen (after cutting); 0 when there is none. */
 int sg_ui_text_of(const char *name, char *out, size_t cap);
+/* For tests: 1 when something of that name is on the screen. */
+int sg_ui_has(const char *name);
 /* For a touch screen: 1 when the point is on the primary button, 2 on the secondary, 0 elsewhere. */
 int sg_ui_button_at(int32_t x, int32_t y);
 

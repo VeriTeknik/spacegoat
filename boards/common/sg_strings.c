@@ -68,6 +68,7 @@ static const char *const tr[] = {
   [SG_T_STOPPED] = "Cihaz durdu",
   [SG_T_STORAGE_FAULT_HOST] = "Saklama dizini okunamadı ya da yazılamadı. Dizinin var olduğunu ve yalnız bu programın kullanıcısına ait olduğunu kontrol edin.",
   [SG_T_CONFIG_FAULT] = "Yapılandırma eksik ya da hatalı. Sunucu adresini kontrol edin.",
+  [SG_T_CARD_LABEL] = "Yerel kart",
 };
 static const char *const en[] = {
   [SG_T_DEV_MODE] = "Development mode: storage not encrypted",
@@ -135,6 +136,7 @@ static const char *const en[] = {
   [SG_T_STOPPED] = "The device stopped",
   [SG_T_STORAGE_FAULT_HOST] = "The storage directory could not be read or written. Check that it exists and belongs to this program's user alone.",
   [SG_T_CONFIG_FAULT] = "The configuration is missing or wrong. Check the server address.",
+  [SG_T_CARD_LABEL] = "Local card",
 };
 _Static_assert(sizeof tr / sizeof tr[0] == SG_T_COUNT, "a Turkish text is missing");
 _Static_assert(sizeof en / sizeof en[0] == SG_T_COUNT, "an English text is missing");

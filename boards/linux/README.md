@@ -14,6 +14,7 @@ What is here:
 | The device itself: the machine's own screen, as a service | `src/main_drm.c`, `src/backend_drm.c` |
 | Keyboards, a single button, touch screens | `src/input_evdev.c`; what a press means, by its length: `src/press.c` |
 | The sounds | `src/tone_alsa.c` |
+| Cards: the service that takes them, the command that sends them | `src/cards_daemon.c`, `src/card_cli.c` |
 | The service unit, an example configuration, the installer | `deploy/` |
 | A window on a desktop, for development | `src/main_sdl.c` |
 | No display at all, for tests: inputs on standard input, frames as images | `src/main_headless.c` |
@@ -49,7 +50,7 @@ Day to day:
 
 | To | Do |
 |---|---|
-| See what it is doing | `journalctl -u spacegoat-display -f` (status codes only; never a pairing code, a device id or an answer) |
+| See what it is doing | `journalctl -u spacegoat-display -f` (status codes and the ids of cards; never a pairing code, a device id, an answer or a card's text) |
 | Change the hub, the language, the sound output | Edit `/etc/spacegoat/display.conf` (see `deploy/display.conf.example`), then `systemctl restart spacegoat-display`. The program refuses the file if anyone but root can write it |
 | Pair again | On the device, when it says the connection was refused: "Pair again" |
 | Erase the device | On the device: hold for five seconds, then choose "Yes, erase". Or stop the service and empty `/var/lib/spacegoat-display`. Either way, revoke the device at the service too |
@@ -79,6 +80,27 @@ Inputs, on any screen (section 8.1 of the device spec):
 - **A single button** is taken only when the configuration names its input device (`button = <name>`, the name as `cat /proc/bus/input/devices` shows it), and only if that device reports exactly one key that is not the power key. Nothing is taken for a button by guessing: an infrared receiver or a board's own power button stays what it is. With the `gpio-key` overlay, wire the button between a GPIO pin and ground and give it a key code that means nothing to the system, for example `dtoverlay=gpio-key,gpio=17,keycode=148,label="sg-button"` in `/boot/firmware/config.txt` (148 is "program 1"); the overlay's default key code is the power key and would shut the machine down. Not tried on hardware.
 - **A touch screen** is one finger: a second finger on the glass makes the touch nothing. It is used as it reports: the program does not turn its coordinates. On a display that is rotated by the system, touches land in the wrong place; the keyboard and the button are not affected. Not tried on hardware.
 - **Sound** goes to the system's default output; on a Raspberry Pi that is the headphone jack. `sound = <device>` in the configuration names another, with a name from `aplay -L` (on a Raspberry Pi 3 the HDMI screen is `default:CARD=vc4hdmi`). A sound that cannot be made within five seconds is not made later.
+
+## Cards
+
+Small things of your own beside the status ([`spec/device.md`](../../spec/device.md), section 9): a card has a title, a value, an optional note and bar, and a time to live.
+
+```
+sudo systemctl enable --now spacegoat-cards
+sudo usermod -aG spacegoat-cards "$USER"     # then log in again
+sg-card set claude --title Claude --value "62%" --note "resets 14:00" --bar 62 --ttl 900
+sg-card clear claude
+```
+
+- `sg-card` exits 0 when the card service took the card, 1 when it was refused (it says why), 2 when the card service cannot be reached, 64 when the command was not used as it should be. Taken is not shown: a card comes up in its turn, and only while the status is calm.
+- A card lives for `--ttl` seconds, from 60 to 86400; 900 when not given. Send it again under the same id before then to keep it on; there is no need to clear it first.
+- From a service or a timer, give the unit `SupplementaryGroups=spacegoat-cards`; from a shell without logging in again, `sg spacegoat-cards -c 'sg-card ...'`.
+- The card service (`sg-cards`) is a program of its own under its own user. It has no network interface but its own loopback and may open no socket that is not a local one; the device's key and configuration, at the paths the installer uses, are hidden from it by its unit. It can still reach other local sockets of the machine. It listens on two local sockets in `/run/spacegoat`: `cards.sock` for senders (members of the group `spacegoat-cards`), and `display.sock`, on which only the display's user is let in. The display connects to it; the display still listens to nothing.
+- A card shows only while the status is calm, in turn with it (the status for 20 seconds, a card for 8). Any key or touch brings the status back. A card is never shown on a device that is not paired and confirmed.
+- Whoever is in the group can put any text on the screen. A card looks different from the status (its own frame, a "Local card" label, no face), but its words are the sender's.
+- When a card does not come up: the status is not calm, or the device is not paired and confirmed (then no card is shown, by rule); `spacegoat-cards` is not running; the sender is not in the group (`sg-card` says it cannot reach the socket); the display has not connected to the card service yet (it tries every five seconds). `journalctl -u spacegoat-cards -u spacegoat-display` says which: the display writes when it connects, and the id of each card as it comes up. It writes a card's id and never its text.
+- If the display runs under another user than `spacegoat-display`, give that name to `sg-cards` as its second argument.
+- Tried on a Raspberry Pi 3: two cards took turns as described; a key, a critical status and stopping the card service each brought the status back at once; a user outside the group was refused by the socket.
 
 ## Known limits
 

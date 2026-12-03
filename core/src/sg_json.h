@@ -1,0 +1,214 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * The strict JSON reading the core's parsers share. For bodies of a fixed contract: every string is checked, nothing
+ * is allocated, recursion is bounded. Internal to the core.
+ */
+#ifndef SG_JSON_H
+#define SG_JSON_H
+#include <string.h>
+
+#include "sg/core.h"
+
+/* How deep a value a parser does not know may nest before the body is refused. */
+#define SKIP_DEPTH_MAX 8
+
+typedef struct { const char *p, *end; } cursor;
+
+static inline int at(const cursor *c, char ch) { return c->p < c->end && *c->p == ch; }
+
+static inline void skip_space(cursor *c) {
+  while (c->p < c->end && (*c->p == ' ' || *c->p == '\t' || *c->p == '\n' || *c->p == '\r')) c->p++;
+}
+
+/* Well-formed UTF-8: no overlong form, no surrogate, nothing past U+10FFFF, nothing cut short. */
+static inline int is_utf8(const char *s, size_t len) {
+  const unsigned char *p = (const unsigned char *)s, *end = p + len;
+  while (p < end) {
+    unsigned char b = *p;
+    size_t need, i;
+    if (b < 0x80) { p++; continue; }
+    if (b >= 0xc2 && b <= 0xdf) need = 1;
+    else if (b >= 0xe0 && b <= 0xef) need = 2;
+    else if (b >= 0xf0 && b <= 0xf4) need = 3;
+    else return 0;
+    if ((size_t)(end - p) <= need) return 0;
+    for (i = 1; i <= need; i++) if ((p[i] & 0xc0) != 0x80) return 0;
+    if (b == 0xe0 && p[1] < 0xa0) return 0;
+    if (b == 0xed && p[1] > 0x9f) return 0;
+    if (b == 0xf0 && p[1] < 0x90) return 0;
+    if (b == 0xf4 && p[1] > 0x8f) return 0;
+    p += need + 1;
+  }
+  return 1;
+}
+
+/* A string token as it stands in the body, escapes and all. Used for keys, words of a vocabulary and anything
+ * skipped: such text is compared or dropped, never shown. */
+static inline int raw_string(cursor *c, const char **start, size_t *len) {
+  if (!at(c, '"')) return 0;
+  c->p++;
+  *start = c->p;
+  while (c->p < c->end && *c->p != '"') {
+    if ((unsigned char)*c->p < 0x20) return 0;
+    if (*c->p == '\\') {
+      c->p++;
+      if (c->p >= c->end || (unsigned char)*c->p < 0x20) return 0;
+    }
+    c->p++;
+  }
+  if (c->p >= c->end) return 0;
+  *len = (size_t)(c->p - *start);
+  c->p++;
+  return 1;
+}
+
+static inline int is_word(const char *s, size_t len, const char *word) {
+  return strlen(word) == len && memcmp(s, word, len) == 0;
+}
+
+static inline int take(cursor *c, const char *word) {
+  size_t len = strlen(word);
+  if ((size_t)(c->end - c->p) < len || memcmp(c->p, word, len) != 0) return 0;
+  c->p += len;
+  return 1;
+}
+
+/* Text that will be shown: 1 to `max_points` code points, only the two escapes the hub writes. */
+static inline int read_text(cursor *c, char *out, size_t cap, unsigned max_points) {
+  size_t n = 0;
+  unsigned points = 0;
+  if (!at(c, '"')) return 0;
+  c->p++;
+  for (;;) {
+    unsigned char ch;
+    if (c->p >= c->end) return 0;
+    ch = (unsigned char)*c->p;
+    if (ch == '"') break;
+    if (ch < 0x20) return 0;
+    if (ch == '\\') {
+      c->p++;
+      if (c->p >= c->end) return 0;
+      ch = (unsigned char)*c->p;
+      if (ch != '"' && ch != '\\') return 0;
+    }
+    if ((ch & 0xc0) != 0x80 && ++points > max_points) return 0;
+    if (n + 1 >= cap) return 0;
+    out[n++] = (char)ch;
+    c->p++;
+  }
+  c->p++;
+  out[n] = 0;
+  return points > 0;
+}
+
+/* A non-negative integer that fits in 32 bits: no sign, no leading zero, no fraction, no exponent. */
+static inline int read_uint(cursor *c, uint32_t *out) {
+  uint64_t v = 0;
+  const char *start = c->p;
+  while (c->p < c->end && *c->p >= '0' && *c->p <= '9') {
+    v = v * 10u + (uint64_t)(*c->p - '0');
+    if (v > 0xffffffffu) return 0;
+    c->p++;
+  }
+  if (c->p == start) return 0;
+  if (c->p - start > 1 && *start == '0') return 0;
+  if (c->p < c->end && (*c->p == '.' || *c->p == 'e' || *c->p == 'E')) return 0;
+  *out = (uint32_t)v;
+  return 1;
+}
+
+static inline int read_bool(cursor *c, uint8_t *out) {
+  if (take(c, "true")) { *out = 1; return 1; }
+  if (take(c, "false")) { *out = 0; return 1; }
+  return 0;
+}
+
+/* The one time format the hub writes: "YYYY-MM-DDTHH:MM:SS.fffZ", a real date. */
+static inline int read_time(cursor *c, uint64_t *out) {
+  const char *s;
+  size_t len;
+  char text[25];
+  if (!raw_string(c, &s, &len) || len != 24) return 0;
+  memcpy(text, s, 24);
+  text[24] = 0;
+  if (text[19] != '.' || text[23] != 'Z') return 0;
+  *out = sg_parse_utc(text);
+  return *out != 0;
+}
+
+/* ---- objects ---- */
+
+/* After '{': 1 a key is ahead, 0 the object was empty and is closed, -1 malformed. */
+static inline int object_open(cursor *c) {
+  skip_space(c);
+  if (!at(c, '{')) return -1;
+  c->p++;
+  skip_space(c);
+  if (at(c, '}')) { c->p++; return 0; }
+  return 1;
+}
+
+/* Reads `"key" :` and stops at the value. */
+static inline int object_key(cursor *c, const char **key, size_t *len) {
+  skip_space(c);
+  if (!raw_string(c, key, len)) return 0;
+  skip_space(c);
+  if (!at(c, ':')) return 0;
+  c->p++;
+  skip_space(c);
+  return 1;
+}
+
+/* After a value: 1 another key follows, 0 the object is closed, -1 malformed. */
+static inline int object_next(cursor *c) {
+  skip_space(c);
+  if (at(c, '}')) { c->p++; return 0; }
+  if (!at(c, ',')) return -1;
+  c->p++;
+  return 1;
+}
+
+/* Skips any JSON value. */
+static inline int skip_value(cursor *c, int depth) {
+  const char *s;
+  size_t len;
+  skip_space(c);
+  if (depth > SKIP_DEPTH_MAX || c->p >= c->end) return 0;
+  if (*c->p == '"') return raw_string(c, &s, &len);
+  if (*c->p == '{') {
+    int more = object_open(c);
+    while (more == 1) {
+      if (!object_key(c, &s, &len) || !skip_value(c, depth + 1)) return 0;
+      more = object_next(c);
+    }
+    return more == 0;
+  }
+  if (*c->p == '[') {
+    c->p++;
+    skip_space(c);
+    if (at(c, ']')) { c->p++; return 1; }
+    for (;;) {
+      if (!skip_value(c, depth + 1)) return 0;
+      skip_space(c);
+      if (at(c, ']')) { c->p++; return 1; }
+      if (!at(c, ',')) return 0;
+      c->p++;
+    }
+  }
+  if (take(c, "true") || take(c, "false") || take(c, "null")) return 1;
+  {
+    const char *start = c->p;
+    while (c->p < c->end && ((*c->p >= '0' && *c->p <= '9') || *c->p == '-' || *c->p == '+' || *c->p == '.' || *c->p == 'e' || *c->p == 'E')) c->p++;
+    return c->p > start;
+  }
+}
+
+static inline int at_end(cursor *c) {
+  skip_space(c);
+  return c->p == c->end;
+}
+
+#define ONCE(bit) do { if (seen & (bit)) return 0; seen |= (bit); } while (0)
+
+/* ---- the version ---- */
+#endif

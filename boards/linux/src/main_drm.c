@@ -106,7 +106,11 @@ static char *trim(char *s) {
 }
 
 /* 0 when the file was read and holds a hub address that fits; what is wrong is said on the screen, not here. */
-static int read_config(const char *path, sg_app_config *config) {
+/* What a configuration file said, kept apart until the whole file was read: a file that is refused changes
+ * nothing, not its hub and not its sound. */
+typedef struct { sg_hub_config hub; sg_lang lang; char sound[64], button[96]; } settings;
+
+static int read_config(const char *path, settings *config) {
   /* Not followed if it is a link, not waited for if it is a pipe, and not believed if anyone but root could have
    * written it: this file says which server the device trusts. */
   int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
@@ -147,9 +151,11 @@ static int read_config(const char *path, sg_app_config *config) {
       else if (strcasecmp(value, "tr") == 0) config->lang = SG_LANG_TR;
       else fprintf(stderr, "sg: lang must be tr or en; tr is used\n");
     } else if (strcmp(key, "sound") == 0) {
-      sg_tone_device(value);
+      if (strlen(value) >= sizeof config->sound) { fclose(f); return -1; }
+      memcpy(config->sound, value, strlen(value) + 1);
     } else if (strcmp(key, "button") == 0) {
-      if (strlen(value) < sizeof button_name) snprintf(button_name, sizeof button_name, "%s", value);
+      if (strlen(value) >= sizeof config->button) { fclose(f); return -1; }
+      memcpy(config->button, value, strlen(value) + 1);
     }
   }
   fclose(f);
@@ -171,10 +177,22 @@ int main(int argc, char **argv) {
   config.tone = sg_tone_play;
   /* A missing or wrong configuration leaves the address empty: the program still starts, and says so on its
    * screen, where the person who set it up is looking. */
-  if (read_config(conf, &config) != 0) memset(&config.hub, 0, sizeof config.hub); /* refused whole: no half of it is used */
+  {
+    settings read;
+    memset(&read, 0, sizeof read);
+    if (read_config(conf, &read) == 0) {
+      config.hub = read.hub;
+      config.lang = read.lang;
+      if (read.sound[0]) sg_tone_device(read.sound);
+      memcpy(button_name, read.button, sizeof button_name);
+    }
+  }
   if (!state || !state[0] || strchr(state, ':')) state = "/var/lib/spacegoat-display";
   if (strlen(state) >= sizeof config.state_dir) return 2;
   snprintf(config.state_dir, sizeof config.state_dir, "%s", state);
+  /* Where the card service of this machine hands cards over, if there is one. The display connects; it does not
+   * listen. */
+  snprintf(config.cards_socket, sizeof config.cards_socket, "%s", "/run/spacegoat/display.sock");
 
   memset(&sa, 0, sizeof sa);
   sa.sa_handler = on_signal;

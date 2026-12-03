@@ -245,3 +245,58 @@ If the state changed before the input arrived (the name on the screen changed, a
 - While the board's clock cannot be set, it is tried again after 15 seconds, doubling up to 5 minutes, counted from the end of each attempt.
 - A board that waits inside a request (it cannot draw meanwhile) still takes a name or a status off its screen when its 60 seconds are over.
 
+## 9. Cards
+
+A display device may also show a few small things that belong to its owner and have nothing to do with the hub service: how much of a quota is left, whether a build passed.
+They are called cards. Cards never reach the hub service, and nothing of the hub service reaches whoever sends a card.
+
+### 9.1 A card
+
+| Field | Rule |
+|---|---|
+| id | 1 to 24 characters of `a-z`, `0-9` and `-`. A card sent under an id that is in use takes the place of the one before |
+| `title` | 1 to 32 code points |
+| `value` | 1 to 24 code points |
+| `note` | 0 to 48 code points; may be left out |
+| `bar` | a whole number from 0 to 100, or `null`, or left out |
+| `ttl_s` | a whole number from 60 to 86400: the card is forgotten that many seconds after it was received |
+
+- A whole number is written in digits only: no sign, no fraction, no exponent, no leading zero. `note` left out and `note` empty are the same, and so are `bar` left out and `bar` `null`; `note` cannot be `null`. A field's name is written plainly, without escapes.
+- The body is a JSON object of these fields and no others, at most 1024 bytes, valid UTF-8, with no character below U+0020 inside a text; in a text only `\"` and `\\` are escapes. A body with a field it should not have, a field twice, or a value out of its range is refused whole.
+- A device holds at most 8 cards that are alive. A ninth is refused; a card that is already held can still be replaced.
+- A card's time runs from when it was received, by whoever received it first; a card sent again under its id is a new card with a new time. When a card is handed on later (to a display that connects late, or again), it is handed on with the time it has left, not with its whole time anew.
+- Cards are kept in memory only. A device that starts again has none.
+
+### 9.2 When a card is on the screen
+
+- A card is drawn only in place of the status screen, and only while that status is of a confirmed company, was read within its 60 seconds, and its level is `calm`. This is asked again for every frame: the moment one of the three is no longer true, the card is gone. A device that is not paired, or whose company is not confirmed, shows no card.
+- The status stands for 20 seconds, then one card for 8, then the status for 20 again, then the next card. The 20 seconds start over whenever a card could not be shown, and whenever the person does anything.
+- Cards take their turns in the order of their ids. Taking a card off and putting it back changes nobody's turn. A sender that keeps inventing new ids just after the one on the screen can keep the others waiting; whoever may send cards is trusted not to.
+- Anything the person does while a card is on the screen brings the status back, and is nothing else: it is not an answer to a screen the person was not looking at.
+- A card is drawn so that it is not taken for the status: in a frame of its own, under a fixed label that says it is a local card, without the status's face and colours, and without sound. This lowers the chance of a mix-up and does not remove it: the text of a card is its sender's, and whoever may send cards to a device is trusted by its owner.
+
+### 9.3 Where cards come from
+
+The program that holds the device key does not listen for cards.
+A second program, under a different user and with no access to the key or to anything of the company, takes cards from senders, checks them, and hands them to the display over a connection the display itself opens; the display checks each card again.
+Nothing about the device, its company or its status goes the other way.
+When that connection is lost, the display forgets every card.
+
+### 9.4 Between programs on one machine
+
+How a sender hands a card to the program that takes cards, and how that program hands it to the display, on local stream sockets.
+Each message is one line that ends in a line feed; a line longer than a card can be is refused.
+
+| Who | Says | Meaning |
+|---|---|---|
+| a sender | `set <id> <json>` | show this card; `<json>` is the body of 9.1 on one line |
+| a sender | `clear <id>` | take that card off; clearing a card that is not there is not an error |
+| to a sender | `ok`, `refused` or `full` | one answer per line sent. `refused`: not a card, or not a line of this table. `full`: eight cards are held |
+| to the display | `set <id> <seconds> <json>` | the card, and how many seconds of its time are left (at least 1, at most its `ttl_s`) |
+| to the display | `clear <id>` | the card was cleared or has had its time |
+
+- The sockets are stream sockets with a path in the file system; who may send is decided by the permission of the sender's socket file. A connection may carry any number of lines. A line is at most 1063 bytes before its line feed. A sender that completes no line for five seconds, or sends a line that is too long, is dropped; at most eight senders are served at a time, and one more is turned away without an answer.
+- What is handed to the display with a number of seconds that is not from 1 to the card's `ttl_s` is not taken.
+- The answers depend only on what the card program holds; they say nothing about the display, the device or its status.
+- The display checks every card again as if nothing had been checked, reads only so much in one turn of its loop, and sends nothing that is read.
+
