@@ -114,7 +114,7 @@ static sg_card card(const char *title, uint32_t ttl) {
 static void test_table(void) {
   sg_cards t;
   sg_card c = card("A", 60);
-  char id[8];
+  char id[16];
   int i;
   sg_cards_init(&t);
   CHECK_INT(t.count, 0);
@@ -301,7 +301,7 @@ static void test_edges(void) {
   sg_cards_init(&t);
   {
     int i;
-    char id[8];
+    char id[16];
     c = card("short", 60);
     CHECK_INT(sg_cards_set(&t, "old", &c, 0), SG_CARDS_OK);
     for (i = 1; i < SG_CARDS_MAX; i++) {
