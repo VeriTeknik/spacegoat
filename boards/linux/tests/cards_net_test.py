@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The card service's network door, tried from outside: `cards_net_test.py path/to/sg-cards`.
+
+Linux only (the service is). It starts the service in a directory of its own, plays the display on the display's
+socket, and sends requests to 127.0.0.x:8765. The machine's clock has to be one the system calls synchronised:
+the service believes no request otherwise, and this test says so instead of passing.
+"""
+import hashlib
+import hmac
+import os
+import pwd
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+PORT = 8765
+failures = 0
+
+
+def check(what, ok):
+    global failures
+    print(("ok   " if ok else "FAIL ") + what)
+    if not ok:
+        failures += 1
+
+
+last_at = 0
+
+
+def signed(secret, sender, method, card, body=b"", at_ms=None):
+    global last_at
+    if at_ms is None:
+        # A sender's times only go up, and this test asks more than once in a millisecond.
+        last_at = at_ms = max(int(time.time() * 1000), last_at + 1)
+    at = str(at_ms)
+    path = "/cards/" + card
+    message = "sg-card/v1\n%s %s\n%s\n%s" % (method, path, at, hashlib.sha256(body).hexdigest())
+    signature = hmac.new(secret, message.encode(), hashlib.sha256).hexdigest()
+    head = "%s %s HTTP/1.1\r\nX-SG-Sender: %s\r\nX-SG-Timestamp: %s\r\nX-SG-Signature: %s\r\n" % (method, path, sender, at, signature)
+    if body:
+        head += "Content-Length: %d\r\n" % len(body)
+    return head.encode() + b"\r\n" + body
+
+
+def ask(request, source="127.0.0.1", wait=4.0):
+    """The status of the answer; 0 when the connection ended without one; -1 when nothing took the connection."""
+    s = socket.socket()
+    s.settimeout(wait)
+    try:
+        s.bind((source, 0))
+        s.connect(("127.0.0.1", PORT))
+    except OSError:
+        s.close()
+        return -1
+    try:
+        s.sendall(request)
+        answer = s.recv(200)
+    except OSError:
+        answer = b""
+    s.close()
+    return int(answer[9:12]) if answer.startswith(b"HTTP/1.1 ") else 0
+
+
+def door_is_open():
+    s = socket.socket()
+    s.settimeout(1.0)
+    try:
+        s.connect(("127.0.0.1", PORT))
+    except OSError:
+        s.close()
+        return False
+    s.close()
+    return True
+
+
+def until(condition, seconds=5.0):
+    end = time.time() + seconds
+    while time.time() < end:
+        if condition():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+class Display:
+    """What the display is to the card service: a connection on the display's socket, and lines."""
+
+    def __init__(self, path):
+        self.s = socket.socket(socket.AF_UNIX)
+        self.s.settimeout(3.0)
+        self.s.connect(path)
+        self.kept = b""
+
+    def say(self, line):
+        self.s.sendall(line.encode() + b"\n")
+
+    def line(self, start):
+        end = time.time() + 3.0
+        while time.time() < end:
+            while b"\n" in self.kept:
+                one, self.kept = self.kept.split(b"\n", 1)
+                if one.decode().startswith(start):
+                    return one.decode()
+            try:
+                got = self.s.recv(4096)
+            except OSError:
+                return None
+            if not got:
+                return None
+            self.kept += got
+        return None
+
+    def close(self):
+        self.s.close()
+
+
+def main():
+    binary = sys.argv[1]
+    home = tempfile.mkdtemp(prefix="sg-cards-test-")
+    run, state = os.path.join(home, "run"), os.path.join(home, "state")
+    os.mkdir(run, 0o755)
+    os.mkdir(state, 0o700)
+    # A door a person left open before the service stopped.
+    with open(os.open(os.path.join(state, "net"), os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
+        f.write("on\n")
+    service = subprocess.Popen([binary, run, pwd.getpwuid(os.getuid()).pw_name, state])
+    try:
+        check("the display's socket appears", until(lambda: os.path.exists(os.path.join(run, "display.sock"))))
+        time.sleep(1.5)
+        check("with no display connected the port is closed, whatever was saved", not door_is_open())
+
+        display = Display(os.path.join(run, "display.sock"))
+        check("the display is told the door is open", (display.line("state ") or "").startswith("state on"))
+        check("with a display connected the port is open", until(door_is_open))
+        display.say("sender new")
+        told = display.line("secret ")
+        time.sleep(0.01)  # a new sender's first request is later than the millisecond it was made in
+        check("a new sender's secret comes once", told is not None and len(told.split()) == 3)
+        if told is None:
+            return
+        _, sender, secret_hex = told.split()
+        secret = bytes.fromhex(secret_hex)
+        card = b'{"title":"Test","value":"1","note":"","bar":null,"ttl_s":60}'
+
+        first = ask(signed(secret, sender, "PUT", "one", card))
+        if first == 401:
+            print("FAIL the service believes no request: this machine's clock is not synchronised (adjtimex says so)")
+            return 1
+        check("a signed card is taken", first == 204)
+        check("the same request again is not", ask(signed(secret, sender, "PUT", "one", card, at_ms=1)) == 401)
+        check("a wrong secret is not", ask(signed(bytes(16), sender, "PUT", "one", card)) == 401)
+
+        # Four connections that say nothing, from four other addresses of this machine.
+        hogs = []
+        for i in range(4):
+            h = socket.socket()
+            h.bind(("127.0.0.%d" % (i + 2), 0))
+            h.connect(("127.0.0.1", PORT))
+            hogs.append(h)
+        time.sleep(0.3)
+        check("a signed card is taken while four silent connections hold every place", ask(signed(secret, sender, "PUT", "two", card)) == 204)
+        for h in hogs:
+            h.close()
+
+        # One address holds one place: its second connection takes the place of its first.
+        own = [socket.socket() for _ in range(4)]
+        for h in own:
+            h.bind(("127.0.0.9", 0))
+            h.connect(("127.0.0.1", PORT))
+        time.sleep(0.3)
+        hogs = []
+        for i in range(3):
+            h = socket.socket()
+            h.bind(("127.0.0.%d" % (i + 2), 0))
+            h.connect(("127.0.0.1", PORT))
+            hogs.append(h)
+        time.sleep(0.3)
+        own[3].settimeout(0.5)
+        try:
+            still = own[3].recv(1) != b""
+        except socket.timeout:
+            still = True
+        except OSError:
+            still = False
+        check("four connections from one address took one place: three more from elsewhere drop none of the newest", still)
+        for h in own + hogs:
+            h.close()
+
+        # Many addresses that connect, say nothing and come again, as fast as they can: cards still arrive.
+        stop = threading.Event()
+
+        def flood(k):
+            n = 0
+            while not stop.is_set():
+                n += 1
+                h = socket.socket()
+                try:
+                    h.bind(("127.%d.%d.%d" % (k + 1, (n >> 8) & 255, n & 255 or 1), 0))
+                    h.settimeout(0.05)
+                    h.connect(("127.0.0.1", PORT))
+                    h.recv(1)
+                except OSError:
+                    pass
+                h.close()
+
+        threads = [threading.Thread(target=flood, args=(k,)) for k in range(4)]
+        for th in threads:
+            th.start()
+        time.sleep(0.5)
+        taken = sum(ask(signed(secret, sender, "PUT", "two", card), source="127.0.0.30") == 204 for _ in range(20))
+        stop.set()
+        for th in threads:
+            th.join()
+        print("     under a flood from many addresses: %d of 20 cards taken" % taken)
+        check("most cards still arrive while many addresses flood the door without a secret", taken >= 15)
+
+        # More than the minute's count from one address: told so, in words the client can read.
+        statuses = [ask(signed(secret, sender, "PUT", "three", card), source="127.0.0.20") for _ in range(34)]
+        check("the first thirty from one address are taken", statuses[:30] == [204] * 30)
+        check("past thirty in a minute the answer is 429, and it reaches the client", statuses[30:] == [429] * 4)
+
+        # The display goes: so does the door. It comes back: so does the door.
+        display.close()
+        check("when the display goes the port closes", until(lambda: not door_is_open()))
+        display = Display(os.path.join(run, "display.sock"))
+        check("when it is back the port opens", until(door_is_open))
+        display.say("net off")
+        check("closed by the display, the port closes", until(lambda: not door_is_open()))
+        display.close()
+    finally:
+        service.terminate()
+        service.wait()
+    print("%d failed" % failures)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main() or (1 if failures else 0))

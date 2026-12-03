@@ -13,7 +13,7 @@
 #define FP "1234-5678-9ABC-DEF0"
 #define NOW 1796116530u
 
-typedef struct { const char *name; sg_flow_view view; sg_status_body body; const char *company; int focus_secondary; sg_card card; int has_card; } shot;
+typedef struct { const char *name; sg_flow_view view; sg_status_body body; const char *company; int focus_secondary; sg_card card; int has_card; int menu; int net_open; } shot;
 
 static sg_status_body status(sg_level level, sg_label label, unsigned count, unsigned items, int names, const char *company) {
   sg_status_body b;
@@ -176,18 +176,84 @@ static size_t make_shots(shot *out) {
   s.card.note[0] = 0;
   s.card.bar = -1;
   out[n++] = s;
+  s.name = "card-net-open";
+  s.net_open = 1;
+  out[n++] = s;
+  s.net_open = 0;
   s.name = "card-says-it-is-the-status";
   snprintf(s.card.title, sizeof s.card.title, "Örnek Bilişim A.Ş.");
   snprintf(s.card.value, sizeof s.card.value, "7 hizmet çalışıyor");
   s.card.bar = 0;
   out[n++] = s;
   out[n++] = plain("halt-storage", SG_SCREEN_HALT, SG_REASON_STORAGE);
+  s = plain("menu-main", SG_SCREEN_STATUS, SG_REASON_NONE);
+  s.body = status(SG_LEVEL_CRITICAL, SG_LABEL_UNREACHABLE, 8, 5, 1, "Örnek Bilişim A.Ş.");
+  s.menu = 1;
+  s.net_open = 1;
+  out[n++] = s;
+  s.name = "menu-secret";
+  s.menu = 2;
+  out[n++] = s;
+  s.name = "menu-senders";
+  s.menu = 3;
+  out[n++] = s;
+  s = plain("status-net-open", SG_SCREEN_STATUS, SG_REASON_NONE);
+  s.body = status(SG_LEVEL_CALM, SG_LABEL_ALL_CALM, 7, 0, 1, "Örnek Bilişim A.Ş.");
+  s.net_open = 1;
+  out[n++] = s;
+  s = plain("pairing-net-open", SG_SCREEN_PAIRING, SG_REASON_TLS);
+  s.view.code = "ACDEFGHJ";
+  s.view.remaining_s = 61;
+  s.net_open = 1;
+  out[n++] = s;
   return n;
+}
+
+/* Not a secret: the digits in their order, twice, so that nothing here looks like one to a scanner. */
+#define SHOWN_DIGITS "0123456789abcdef" "0123456789abcdef"
+static char secret_text[SG_UI_SECRET_TEXT];
+/* The menus as the loop builds them, with the longest texts of both languages. */
+static void fill_menu(sg_ui_menu *menu, int which, sg_lang lang, char text[8][160]) {
+  memset(menu, 0, sizeof *menu);
+  menu->big_line = -1;
+  if (which == 1) {
+    menu->title = sg_text_of(lang, SG_T_MENU_TITLE);
+    menu->items[0] = sg_text_of(lang, SG_T_MENU_NET_ON);
+    menu->items[1] = sg_text_of(lang, SG_T_MENU_SENDER_ADD);
+    menu->items[2] = sg_text_of(lang, SG_T_MENU_SENDERS);
+    menu->items[3] = sg_text_of(lang, SG_T_RESET_BUTTON);
+    menu->items[4] = sg_text_of(lang, SG_T_MENU_CLOSE);
+    menu->count = 5;
+    menu->focus = 4;
+  } else if (which == 2) {
+    menu->title = sg_text_of(lang, SG_T_SENDER_NEW_TITLE);
+    menu->lines[0] = sg_text_of(lang, SG_T_SENDER_NEW_BODY);
+    snprintf(text[0], 160, sg_text_of(lang, SG_T_SENDER_ID), "k3m9x2pa");
+    menu->lines[1] = text[0];
+    /* Through the function the program itself puts a secret on the screen with. */
+    (void)sg_ui_secret_text(SHOWN_DIGITS, secret_text);
+    menu->lines[2] = secret_text;
+    menu->big_line = 2;
+    snprintf(text[1], 160, sg_text_of(lang, SG_T_SENDER_ADDRESS), "192.168.100.185:8765");
+    menu->lines[3] = text[1];
+    menu->items[0] = sg_text_of(lang, SG_T_SENDER_DONE);
+    menu->count = 1;
+  } else {
+    int i;
+    menu->title = sg_text_of(lang, SG_T_SENDERS_TITLE);
+    for (i = 0; i < 4; i++) {
+      snprintf(text[i], 160, sg_text_of(lang, SG_T_SENDER_REMOVE), "k3m9x2pa");
+      menu->items[i] = text[i];
+    }
+    menu->items[4] = sg_text_of(lang, SG_T_MENU_BACK);
+    menu->count = 5;
+    menu->focus = 4;
+  }
 }
 
 int main(int argc, char **argv) {
   static const int sizes[][2] = {{320, 240}, {800, 480}, {1024, 768}, {1920, 1080}};
-  static shot shots[80];
+  static shot shots[96];
   size_t count = make_shots(shots), ttf_len = sg_font_ttf_len, i, k;
   const void *ttf = sg_font_ttf;
   int failures = 0, lang, drawn = 0, dev;
@@ -213,6 +279,13 @@ int main(int argc, char **argv) {
         frame.dev_mode = dev;
         frame.focus_secondary = s->focus_secondary;
         frame.card = s->has_card ? &s->card : NULL;
+        frame.net_open = s->net_open;
+        if (s->menu) {
+          static sg_ui_menu menu;
+          static char menu_text[8][160];
+          fill_menu(&menu, s->menu, (sg_lang)lang, menu_text);
+          frame.menu = &menu;
+        }
         sg_ui_draw(&frame);
         drawn++;
         if (sg_ui_overflowing(where, sizeof where)) {
@@ -221,13 +294,29 @@ int main(int argc, char **argv) {
         }
         /* What must be whole is whole: the item line always ends in its time, the code and the fingerprint are
          * never cut, and a letter the font does not have is a question mark, not an empty box. */
-        if (s->view.screen == SG_SCREEN_STATUS && s->body.item_count && s->body.items[s->view.item_index].name[0]) {
+        if (!s->menu && s->view.screen == SG_SCREEN_STATUS && s->body.item_count && s->body.items[s->view.item_index].name[0]) {
           char got[320];
           const char *tail = lang == SG_LANG_EN ? (s->view.item_index == 2 ? "5 h 7 min" : "12 min") : (s->view.item_index == 2 ? "5 sa 7 dk" : "12 dk");
           if (!sg_ui_text_of("item", got, sizeof got) || strlen(got) < strlen(tail) || strcmp(got + strlen(got) - strlen(tail), tail) != 0) {
             printf("ITEM LINE LOST ITS TIME %dx%d %s: \"%s\"\n", w, h, s->name, got);
             failures++;
           }
+        }
+        if (s->menu) {
+          /* Nothing of the company is on a menu, whatever the view behind it holds; a secret is never cut. */
+          char got[320];
+          if (sg_ui_has("face") || sg_ui_text_of("top", got, sizeof got) || sg_ui_text_of("item", got, sizeof got)) {
+            printf("THE STATUS SHOWS THROUGH A MENU %dx%d %s\n", w, h, s->name);
+            failures++;
+          }
+          if (s->menu == 2 && (!sg_ui_text_of("secret", got, sizeof got) || strcmp(got, "0123 4567 89ab cdef\n0123 4567 89ab cdef") != 0)) {
+            printf("THE SECRET IS NOT WHOLE %dx%d %s: \"%s\"\n", w, h, s->name, got);
+            failures++;
+          }
+        }
+        if (s->net_open && !sg_ui_text_of("badge", (char[320]){0}, 320)) {
+          printf("THE OPEN DOOR IS NOT SAID %dx%d %s\n", w, h, s->name);
+          failures++;
         }
         if (s->has_card) {
           /* A card always says that it is one, and never wears the status's face. */
@@ -300,6 +389,25 @@ int main(int argc, char **argv) {
       }
     }
     lv_display_delete(disp);
+  }
+  {
+    /* What is not one secret's digits never reaches the screen. */
+    char text[SG_UI_SECRET_TEXT];
+    char digits[40];
+    int wrong = 0;
+    snprintf(digits, sizeof digits, "%s", SHOWN_DIGITS);
+    digits[31] = 0; /* one short */
+    wrong |= sg_ui_secret_text(digits, text);
+    snprintf(digits, sizeof digits, "%s0", SHOWN_DIGITS); /* one long */
+    wrong |= sg_ui_secret_text(digits, text);
+    snprintf(digits, sizeof digits, "%s", SHOWN_DIGITS);
+    digits[31] = 'g'; /* not a hex digit */
+    wrong |= sg_ui_secret_text(digits, text);
+    wrong |= sg_ui_secret_text(NULL, text);
+    if (wrong || text[0]) {
+      printf("A SECRET THAT IS NOT ONE WAS TAKEN\n");
+      failures++;
+    }
   }
   printf("%d screens drawn, %d do not fit\n", drawn, failures);
   return failures ? 1 : 0;

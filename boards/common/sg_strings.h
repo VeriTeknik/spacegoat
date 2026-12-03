@@ -72,6 +72,23 @@ typedef enum {
   SG_T_STORAGE_FAULT_HOST,
   SG_T_CONFIG_FAULT,
   SG_T_CARD_LABEL, /* on every card, so that a card is never taken for the status */
+  /* The device's own menu, behind the five-second hold on a board that has one. */
+  SG_T_MENU_TITLE,
+  SG_T_MENU_NET_ON,       /* the state, and choosing it changes it */
+  SG_T_MENU_NET_OFF,
+  SG_T_MENU_SENDER_ADD,
+  SG_T_MENU_SENDERS,
+  SG_T_MENU_CLOSE,
+  SG_T_MENU_BACK,
+  SG_T_MENU_NO_SERVICE,
+  SG_T_SENDER_NEW_TITLE,
+  SG_T_SENDER_NEW_BODY,
+  SG_T_SENDER_ID,         /* %s */
+  SG_T_SENDER_ADDRESS,    /* %s */
+  SG_T_SENDER_DONE,
+  SG_T_SENDER_REMOVE,     /* %s */
+  SG_T_SENDERS_TITLE,
+  SG_T_NET_BADGE,
   SG_T_COUNT
 } sg_text;
 
