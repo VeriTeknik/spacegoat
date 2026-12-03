@@ -171,7 +171,7 @@ int main(int argc, char **argv) {
   config.tone = sg_tone_play;
   /* A missing or wrong configuration leaves the address empty: the program still starts, and says so on its
    * screen, where the person who set it up is looking. */
-  (void)read_config(conf, &config);
+  if (read_config(conf, &config) != 0) memset(&config.hub, 0, sizeof config.hub); /* refused whole: no half of it is used */
   if (!state || !state[0] || strchr(state, ':')) state = "/var/lib/spacegoat-display";
   if (strlen(state) >= sizeof config.state_dir) return 2;
   snprintf(config.state_dir, sizeof config.state_dir, "%s", state);

@@ -7,6 +7,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,8 @@ typedef struct {
 } drm_out;
 
 static drm_out out = {-1, 0, 0, 0, 0, NULL, 0, NULL};
+/* The buffer is blanked from a second thread and given back from the first: never both at once. */
+static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
   (void)px;
@@ -143,14 +146,26 @@ fail:
 }
 
 void sg_backend_drm_blank(void) {
-  uint8_t *map = out.map;
-  if (map) memset(map, 0, out.size);
+  pthread_mutex_lock(&out_lock);
+  if (out.map) {
+    memset(out.map, 0, out.size);
+    /* A driver that copies the buffer to its panel is told that all of it changed. */
+    if (out.fd >= 0 && out.fb) (void)drmModeDirtyFB(out.fd, out.fb, NULL, 0);
+  }
+  pthread_mutex_unlock(&out_lock);
 }
 
 void sg_backend_drm_close(void) {
-  if (out.fd < 0) return;
+  pthread_mutex_lock(&out_lock);
+  if (out.fd < 0) {
+    pthread_mutex_unlock(&out_lock);
+    return;
+  }
   /* Black first: nothing of the company stays on the glass after the program, whatever shows next. */
-  if (out.map) memset(out.map, 0, out.size);
+  if (out.map) {
+    memset(out.map, 0, out.size);
+    if (out.fb) (void)drmModeDirtyFB(out.fd, out.fb, NULL, 0);
+  }
   if (out.saved) {
     (void)drmModeSetCrtc(out.fd, out.saved->crtc_id, out.saved->buffer_id, out.saved->x, out.saved->y, &out.connector, 1, &out.saved->mode);
     drmModeFreeCrtc(out.saved);
@@ -166,4 +181,5 @@ void sg_backend_drm_close(void) {
   out.fd = -1;
   out.map = NULL;
   out.fb = out.handle = out.crtc = 0;
+  pthread_mutex_unlock(&out_lock);
 }
