@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -47,6 +48,10 @@ static sg_raw_input queue[QUEUE];
 static unsigned queued, queue_head;
 static int32_t screen_w, screen_h;
 static char button_name[96];
+/* Devices that were looked at and are not for this program: not opened again every two seconds, and said once. */
+#define REFUSED 16
+static struct { char node[32]; long long made; } refused[REFUSED];
+static unsigned refused_next;
 static uint64_t next_scan_ms;
 
 static uint64_t now_ms(void) {
@@ -76,6 +81,28 @@ static int is_open(const char *node) {
   return 0;
 }
 
+static long long made_at(const char *node) {
+  char path[64];
+  struct stat st;
+  snprintf(path, sizeof path, "/dev/input/%s", node);
+  /* A node that was unplugged and came back is a new one. */
+  return stat(path, &st) == 0 ? (long long)st.st_ctim.tv_sec * 1000000000ll + st.st_ctim.tv_nsec : -1;
+}
+
+static int was_refused(const char *node) {
+  unsigned i;
+  long long made = made_at(node);
+  for (i = 0; i < REFUSED; i++) if (strcmp(refused[i].node, node) == 0 && refused[i].made == made) return 1;
+  return 0;
+}
+
+static void refuse(const char *node, const char *why) {
+  snprintf(refused[refused_next].node, sizeof refused[0].node, "%s", node);
+  refused[refused_next].made = made_at(node);
+  refused_next = (refused_next + 1) % REFUSED;
+  if (why) fprintf(stderr, "sg: input %s: not used: %s\n", node, why);
+}
+
 static void try_open(const char *node) {
   unsigned long ev[EV_MAX / (8 * sizeof(unsigned long)) + 1] = {0}, keys[KEY_MAX / (8 * sizeof(unsigned long)) + 1] = {0},
                 abs_bits[ABS_MAX / (8 * sizeof(unsigned long)) + 1] = {0};
@@ -100,7 +127,7 @@ static void try_open(const char *node) {
     for (k = 0; k < KEY_MAX; k++) if (has_bit(keys, k)) key_count++;
     if (button_name[0] && strcmp(name, button_name) == 0) {
       if (!has_bit(ev, EV_KEY) || key_count != 1 || has_bit(keys, KEY_POWER)) {
-        fprintf(stderr, "sg: input %s: named as the button, but it must report exactly one key and not the power key\n", node);
+        refuse(node, "named as the button, but it must report exactly one key and not the power key");
         close(fd);
         return;
       }
@@ -108,7 +135,11 @@ static void try_open(const char *node) {
       d->kind = KIND_BUTTON;
       goto take;
     }
-    if (!has_bit(props, INPUT_PROP_DIRECT) && has_bit(ev, EV_ABS) && has_bit(keys, BTN_TOUCH)) { close(fd); return; } /* a touch pad */
+    if (!has_bit(props, INPUT_PROP_DIRECT) && has_bit(ev, EV_ABS) && has_bit(keys, BTN_TOUCH)) {
+      refuse(node, "it reports touches but does not say it is a screen (a touch pad?)");
+      close(fd);
+      return;
+    }
   }
   memset(d, 0, sizeof *d);
   d->fd = -1; /* free until the device is really taken: 0 is a file of its own (the console) */
@@ -126,9 +157,14 @@ static void try_open(const char *node) {
      * says it is. */
     d->raw_x = ax.value;
     d->raw_y = ay.value;
+    if (mt) {
+      struct input_absinfo slot;
+      if (ioctl(fd, EVIOCGABS(ABS_MT_SLOT), &slot) == 0) d->slot = slot.value;
+    }
   } else if (has_bit(ev, EV_KEY) && has_bit(keys, KEY_ENTER) && has_bit(keys, KEY_SPACE)) {
     d->kind = KIND_KEYBOARD;
   } else {
+    refuse(node, NULL); /* a mouse, a remote-control receiver: nothing to say */
     close(fd);
     d->fd = -1;
     return;
@@ -154,7 +190,7 @@ static void scan(void) {
   if (!dir) return;
   while ((entry = readdir(dir)) != NULL) {
     if (strncmp(entry->d_name, "event", 5) != 0 || strlen(entry->d_name) >= sizeof devices[0].node) continue;
-    if (!is_open(entry->d_name)) try_open(entry->d_name);
+    if (!is_open(entry->d_name) && !was_refused(entry->d_name)) try_open(entry->d_name);
   }
   closedir(dir);
 }
@@ -189,7 +225,14 @@ static void on_event(device *d, const struct input_event *e) {
     return;
   }
   if (d->lost) {
-    if (e->type == EV_SYN && e->code == SYN_REPORT) d->lost = 0;
+    if (e->type == EV_SYN && e->code == SYN_REPORT) {
+      d->lost = 0;
+      if (d->multi) {
+        /* Which finger the device is talking about may have changed in what was lost. */
+        struct input_absinfo slot;
+        if (ioctl(d->fd, EVIOCGABS(ABS_MT_SLOT), &slot) == 0) d->slot = slot.value;
+      }
+    }
     return;
   }
   switch (d->kind) {
@@ -202,6 +245,9 @@ static void on_event(device *d, const struct input_event *e) {
     case KIND_TOUCH:
       /* One finger: the first slot of a multi-touch device, or the single-touch axes; never a mix of two. */
       if (e->type == EV_ABS && e->code == ABS_MT_SLOT) d->slot = e->value;
+      /* A second finger makes it a gesture, and a gesture is nothing here: the touch that is down is spent, so
+       * that lifting the fingers in any order touches no button. */
+      else if (e->type == EV_ABS && e->code == ABS_MT_TRACKING_ID && d->slot != 0 && e->value >= 0) { if (d->press.down) d->press.spent = 1; }
       else if (e->type == EV_ABS && e->code == (d->multi ? ABS_MT_POSITION_X : ABS_X)) { if (!d->multi || d->slot == 0) d->raw_x = e->value; }
       else if (e->type == EV_ABS && e->code == (d->multi ? ABS_MT_POSITION_Y : ABS_Y)) { if (!d->multi || d->slot == 0) d->raw_y = e->value; }
       else if (e->type == EV_KEY && e->code == BTN_TOUCH) d->touching = e->value != 0;

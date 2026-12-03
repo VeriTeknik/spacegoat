@@ -22,7 +22,12 @@ if [ ! -e /etc/spacegoat/display.conf ]; then
   printf 'hub = %s\nlang = tr\n' "$hub" > /etc/spacegoat/display.conf
   chown root:root /etc/spacegoat/display.conf
   chmod 0644 /etc/spacegoat/display.conf
-elif ! grep -Eq "^hub *= *$hub\$" /etc/spacegoat/display.conf; then
+else
+  # The program refuses a configuration that anyone but root could have written.
+  chown root:root /etc/spacegoat/display.conf
+  chmod go-w /etc/spacegoat/display.conf
+fi
+if ! grep -Eq "^hub *= *$hub\$" /etc/spacegoat/display.conf; then
   echo "note: /etc/spacegoat/display.conf exists and names another hub; it was left as it is. Edit it to change the hub."
 fi
 install -m 0644 -o root -g root "$here/deploy/spacegoat-display.service" /etc/systemd/system/spacegoat-display.service

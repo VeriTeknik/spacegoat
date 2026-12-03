@@ -25,8 +25,16 @@ static const note reminder[] = {{988, 120, 0}};
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
 static unsigned waiting; /* bits not yet played */
-static time_t asked_at; /* when the oldest of them was asked for */
-#define STALE_S 5 /* a sound that could not be made in time is not made later: a "critical" minutes late is a lie */
+#define TONES 6
+static uint64_t asked_ms[TONES]; /* when each of them was asked for */
+#define STALE_MS 5000u /* a sound that could not be made in time is not made later: a "critical" minutes late is a lie */
+
+/* A clock that does not jump when the wall clock is set. */
+static uint64_t mono_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
 static char device[64] = "default";
 static int started;
 
@@ -61,7 +69,12 @@ static void *sound(void *arg) {
     while (!waiting) pthread_cond_wait(&wake, &lock);
     bits = waiting;
     waiting = 0;
-    if (time(NULL) - asked_at > STALE_S) bits = 0;
+    {
+      /* Each sound by its own age: an old one that waited does not take a fresh one down with it. */
+      uint64_t now = mono_ms();
+      unsigned b;
+      for (b = 0; b < TONES; b++) if ((bits & (1u << b)) && now - asked_ms[b] > STALE_MS) bits &= ~(1u << b);
+    }
     pthread_mutex_unlock(&lock);
     if (!bits) continue;
     /* Opened for each sound and closed after it: the output is not held while the device is quiet. */
@@ -109,7 +122,11 @@ void sg_tone_play(unsigned tones) {
     started = pthread_create(&thread, NULL, sound, NULL) == 0;
     if (started) pthread_detach(thread);
   }
-  if (!waiting) asked_at = time(NULL);
+  {
+    uint64_t now = mono_ms();
+    unsigned b;
+    for (b = 0; b < TONES; b++) if ((tones & (1u << b)) && !(waiting & (1u << b))) asked_ms[b] = now;
+  }
   waiting |= tones;
   pthread_cond_signal(&wake);
   pthread_mutex_unlock(&lock);
