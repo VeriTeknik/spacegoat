@@ -6,7 +6,8 @@
  * The id is 1 to 24 characters of a-z, 0-9 and '-'. A card lives for --ttl seconds (60 to 86400; 900 when not
  * given); send it again before then to keep it. The socket is $SG_CARDS_SOCKET, or /run/spacegoat/cards.sock; the
  * sender must be in the group that may write to it.
- * Exit: 0 shown or cleared, 1 refused (the reason is printed), 2 the display's card service cannot be reached.
+ * Exit: 0 the card service took the card (or cleared it), 1 refused (the reason is printed), 2 the card service
+ * cannot be reached. Taken is not shown: a card is on the screen only in turn, and only while the status is calm.
  */
 #include <errno.h>
 #include <stdio.h>
@@ -51,7 +52,11 @@ int main(int argc, char **argv) {
   int fd, i, n;
 
   if (!path || !path[0]) path = "/run/spacegoat/cards.sock";
-  if (argc < 3 || !sg_card_id_ok(argv[2])) return usage();
+  if (argc < 3) return usage();
+  if (!sg_card_id_ok(argv[2])) {
+    fprintf(stderr, "sg-card: the id is 1 to %d characters of a-z, 0-9 and '-'\n", SG_CARD_ID_MAX);
+    return 1;
+  }
   if (strcmp(argv[1], "clear") == 0 && argc == 3) {
     n = snprintf(line, sizeof line, "clear %s\n", argv[2]);
   } else if (strcmp(argv[1], "set") == 0) {
@@ -95,13 +100,22 @@ int main(int argc, char **argv) {
     return 2;
   }
   if (write(fd, line, (size_t)n) != n) return 2;
-  got = read(fd, answer, sizeof answer - 1);
-  close(fd);
-  if (got <= 0) {
-    fprintf(stderr, "sg-card: no answer\n");
-    return 2;
+  /* The answer is one line; it may come in pieces. */
+  {
+    size_t have = 0;
+    answer[0] = 0;
+    while (have < sizeof answer - 1 && !strchr(answer, '\n')) {
+      got = read(fd, answer + have, sizeof answer - 1 - have);
+      if (got <= 0) break;
+      have += (size_t)got;
+      answer[have] = 0;
+    }
+    close(fd);
+    if (!strchr(answer, '\n')) {
+      fprintf(stderr, "sg-card: no answer\n");
+      return 2;
+    }
   }
-  answer[got] = 0;
   if (strcmp(answer, "ok\n") == 0) return 0;
   if (strcmp(answer, "full\n") == 0) fprintf(stderr, "sg-card: the display already holds %d cards\n", SG_CARDS_MAX);
   else fprintf(stderr, "sg-card: refused\n");

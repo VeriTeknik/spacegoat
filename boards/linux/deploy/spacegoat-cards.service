@@ -19,6 +19,8 @@ RuntimeDirectoryMode=0755
 # Local sockets only: no network interface but its own loopback, no other kind of socket.
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
+# The device's key and its configuration are not there for this program at all, whatever their permissions say.
+InaccessiblePaths=-/var/lib/spacegoat-display -/etc/spacegoat
 
 NoNewPrivileges=yes
 CapabilityBoundingSet=

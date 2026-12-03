@@ -50,7 +50,7 @@ Day to day:
 
 | To | Do |
 |---|---|
-| See what it is doing | `journalctl -u spacegoat-display -f` (status codes only; never a pairing code, a device id or an answer) |
+| See what it is doing | `journalctl -u spacegoat-display -f` (status codes and the ids of cards; never a pairing code, a device id, an answer or a card's text) |
 | Change the hub, the language, the sound output | Edit `/etc/spacegoat/display.conf` (see `deploy/display.conf.example`), then `systemctl restart spacegoat-display`. The program refuses the file if anyone but root can write it |
 | Pair again | On the device, when it says the connection was refused: "Pair again" |
 | Erase the device | On the device: hold for five seconds, then choose "Yes, erase". Or stop the service and empty `/var/lib/spacegoat-display`. Either way, revoke the device at the service too |
@@ -92,10 +92,14 @@ sg-card set claude --title Claude --value "62%" --note "resets 14:00" --bar 62 -
 sg-card clear claude
 ```
 
-- `sg-card` exits 0 when the card was taken, 1 when it was refused (it says why), 2 when the card service cannot be reached. Send a card again before its time runs out to keep it on.
-- The card service (`sg-cards`) is a program of its own under its own user, with no network at all and no access to the device key. It listens on two local sockets in `/run/spacegoat`: `cards.sock` for senders (members of the group `spacegoat-cards`), and `display.sock`, on which only the display's user is let in. The display connects to it; the display still listens to nothing.
+- `sg-card` exits 0 when the card service took the card, 1 when it was refused (it says why), 2 when the card service cannot be reached. Taken is not shown: a card comes up in its turn, and only while the status is calm.
+- A card lives for `--ttl` seconds, from 60 to 86400; 900 when not given. Send it again under the same id before then to keep it on; there is no need to clear it first.
+- From a service or a timer, give the unit `SupplementaryGroups=spacegoat-cards`; from a shell without logging in again, `sg spacegoat-cards -c 'sg-card ...'`.
+- The card service (`sg-cards`) is a program of its own under its own user. It has no network interface but its own loopback and may open no socket that is not a local one; the device's key and configuration are hidden from it by its unit. It can still reach other local sockets of the machine. It listens on two local sockets in `/run/spacegoat`: `cards.sock` for senders (members of the group `spacegoat-cards`), and `display.sock`, on which only the display's user is let in. The display connects to it; the display still listens to nothing.
 - A card shows only while the status is calm, in turn with it (the status for 20 seconds, a card for 8). Any key or touch brings the status back. A card is never shown on a device that is not paired and confirmed.
 - Whoever is in the group can put any text on the screen. A card looks different from the status (its own frame, a "Local card" label, no face), but its words are the sender's.
+- When a card does not come up: the status is not calm, or the device is not paired and confirmed (then no card is shown, by rule); `spacegoat-cards` is not running; the sender is not in the group (`sg-card` says it cannot reach the socket); the display has not connected to the card service yet (it tries every five seconds). `journalctl -u spacegoat-cards -u spacegoat-display` says which: the display writes when it connects, and the id of each card as it comes up. It writes a card's id and never its text.
+- If the display runs under another user than `spacegoat-display`, give that name to `sg-cards` as its second argument.
 - Tried on a Raspberry Pi 3: two cards took turns as described; a key, a critical status and stopping the card service each brought the status back at once; a user outside the group was refused by the socket.
 
 ## Known limits

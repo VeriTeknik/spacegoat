@@ -475,7 +475,19 @@ static void build(const model *m, int density) {
   lv_obj_set_style_pad_row(root, px(density ? 2 : 4), 0);
 
   if (m->banner[0]) line(root, "banner", m->banner, small, COLOR_WARN);
-  if (m->top[0]) line(root, "top", m->top, body, m->is_card ? COLOR_CLOSED : COLOR_DIM);
+  if (m->top[0] && m->is_card) {
+    /* The label of a card is a band across the screen, not a line of small letters where the company's name
+     * stands on the status: from across a room a card does not look like a status that lost its face. */
+    lv_obj_t *band = lv_obj_create(root), *label;
+    plain(band);
+    lv_obj_set_user_data(band, (void *)(uintptr_t) "band");
+    lv_obj_set_size(band, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(band, lv_color_hex(COLOR_CLOSED), 0);
+    lv_obj_set_style_bg_opa(band, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_ver(band, px(3), 0);
+    label = line(band, "top", m->top, title, COLOR_BG);
+    (void)label;
+  } else if (m->top[0]) line(root, "top", m->top, body, COLOR_DIM);
 
   /* What the screen says sits in the middle of the room the buttons leave. */
   gap = lv_obj_create(root);

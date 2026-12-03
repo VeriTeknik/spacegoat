@@ -96,14 +96,18 @@ static void remove_at(sg_cards *t, int at_index) {
   t->count--;
   /* Nothing of a card that is gone stays in memory. */
   sg_wipe(&t->cards[t->count], sizeof t->cards[0]);
-  if (t->next > at_index) t->next--;
-  if (t->count == 0 || t->next >= t->count) t->next = 0;
 }
 
 sg_cards_result sg_cards_set(sg_cards *t, const char *id, const sg_card *card, uint64_t now_s) {
+  return sg_cards_set_left(t, id, card, now_s, card ? card->ttl_s : 0);
+}
+
+sg_cards_result sg_cards_set_left(sg_cards *t, const char *id, const sg_card *card, uint64_t now_s, uint32_t left_s) {
   int i;
   if (!sg_card_id_ok(id) || !card || !card->title[0] || !card->value[0] || card->bar < -1 || card->bar > 100 ||
-      card->ttl_s < SG_CARD_TTL_MIN_S || card->ttl_s > SG_CARD_TTL_MAX_S) return SG_CARDS_BAD;
+      card->ttl_s < SG_CARD_TTL_MIN_S || card->ttl_s > SG_CARD_TTL_MAX_S || left_s < 1 || left_s > card->ttl_s) return SG_CARDS_BAD;
+  /* A place held by a card that has had its time is free. */
+  sg_cards_expire(t, now_s);
   i = find(t, id);
   if (i < 0) {
     if (t->count >= SG_CARDS_MAX) return SG_CARDS_FULL;
@@ -112,7 +116,7 @@ sg_cards_result sg_cards_set(sg_cards *t, const char *id, const sg_card *card, u
   t->cards[i] = *card;
   memset(t->cards[i].id, 0, sizeof t->cards[i].id);
   memcpy(t->cards[i].id, id, strlen(id));
-  t->cards[i].expires_s = now_s + card->ttl_s;
+  t->cards[i].expires_s = now_s + left_s;
   return SG_CARDS_OK;
 }
 
@@ -131,12 +135,24 @@ void sg_cards_expire(sg_cards *t, uint64_t now_s) {
   }
 }
 
+/* The status takes the screen. `shown_id` stays: it says whose turn comes after. */
 static const sg_card *status(sg_cards *t, uint64_t mono_ms, int counting) {
   t->showing = 0;
   t->counting = (uint8_t)(counting ? 1 : 0);
   t->since_ms = mono_ms;
-  sg_wipe(t->shown_id, sizeof t->shown_id);
   return NULL;
+}
+
+/* Whose turn it is: the card whose id comes next after the one that was last on the screen, and round again.
+ * By id and not by place in the table, so that a card taken off and put back keeps its turn, and so does every
+ * other card. */
+static int next_turn(const sg_cards *t) {
+  int i, after = -1, first = -1;
+  for (i = 0; i < t->count; i++) {
+    if (first < 0 || strcmp(t->cards[i].id, t->cards[first].id) < 0) first = i;
+    if (strcmp(t->cards[i].id, t->shown_id) > 0 && (after < 0 || strcmp(t->cards[i].id, t->cards[after].id) < 0)) after = i;
+  }
+  return after >= 0 ? after : first;
 }
 
 const sg_card *sg_cards_showing(sg_cards *t, uint64_t now_s, uint64_t mono_ms, int may_show, int input) {
@@ -150,16 +166,13 @@ const sg_card *sg_cards_showing(sg_cards *t, uint64_t now_s, uint64_t mono_ms, i
     i = find(t, t->shown_id);
     /* The card on the screen was cleared or replaced away, or has had its time. */
     if (i < 0) return status(t, mono_ms, 1);
-    if (mono_ms - t->since_ms >= SG_CARDS_CARD_MS) {
-      t->next = (uint8_t)((i + 1) % t->count);
-      return status(t, mono_ms, 1);
-    }
+    if (mono_ms - t->since_ms >= SG_CARDS_CARD_MS) return status(t, mono_ms, 1);
     return &t->cards[i];
   }
   if (mono_ms - t->since_ms < SG_CARDS_STATUS_MS) return NULL;
-  if (t->next >= t->count) t->next = 0;
+  i = next_turn(t);
   t->showing = 1;
   t->since_ms = mono_ms;
-  memcpy(t->shown_id, t->cards[t->next].id, sizeof t->shown_id);
-  return &t->cards[t->next];
+  memcpy(t->shown_id, t->cards[i].id, sizeof t->shown_id);
+  return &t->cards[i];
 }

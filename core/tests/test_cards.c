@@ -237,10 +237,115 @@ static void test_turns(void) {
   }
 }
 
+static void test_edges(void) {
+  sg_cards t;
+  sg_card c, a = card("A", 3600), b = card("B", 3600), d = card("C", 3600);
+  const sg_card *shown;
+  /* The ends of the id alphabet. */
+  CHECK(sg_card_id_ok("az09-"));
+  CHECK(!sg_card_id_ok("a{"));
+  CHECK(!sg_card_id_ok("a`"));
+  CHECK(!sg_card_id_ok("a/"));
+  CHECK(!sg_card_id_ok("a:"));
+  /* A note of exactly 48 letters; a body of exactly 1024 bytes. */
+  CHECK_INT(parse("{\"title\":\"T\",\"value\":\"V\",\"note\":\"123456789012345678901234567890123456789012345678\",\"ttl_s\":60}", &c), 0);
+  {
+    static char big[SG_CARD_BODY_MAX + 8];
+    size_t n = (size_t)snprintf(big, sizeof big, "{\"title\":\"T\",\"value\":\"V\",\"ttl_s\":60");
+    while (n < SG_CARD_BODY_MAX - 1) big[n++] = ' ';
+    big[n++] = '}';
+    CHECK_INT(n, SG_CARD_BODY_MAX);
+    CHECK_INT(sg_card_parse(big, n, &c), 0);
+  }
+  /* A card that did not come through the parser is checked all the same. */
+  sg_cards_init(&t);
+  c = a; c.title[0] = 0;
+  CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
+  c = a; c.value[0] = 0;
+  CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
+  c = a; c.bar = 101;
+  CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
+  c = a; c.bar = -2;
+  CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
+  c = a; c.ttl_s = 59;
+  CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
+  c = a; c.ttl_s = 86401;
+  CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
+  CHECK_INT(sg_cards_set(&t, "x", NULL, 0), SG_CARDS_BAD);
+  CHECK_INT(t.count, 0);
+  CHECK_INT(sg_cards_set(&t, "x", &a, 0), SG_CARDS_OK);
+  CHECK_INT(sg_cards_clear(&t, NULL), 0);
+  CHECK_INT(t.count, 1);
+
+  /* A full table makes room for a new card when one of its cards has had its time, without anyone asking first. */
+  sg_cards_init(&t);
+  {
+    int i;
+    char id[8];
+    c = card("short", 60);
+    CHECK_INT(sg_cards_set(&t, "old", &c, 0), SG_CARDS_OK);
+    for (i = 1; i < SG_CARDS_MAX; i++) {
+      snprintf(id, sizeof id, "k%d", i);
+      CHECK_INT(sg_cards_set(&t, id, &a, 0), SG_CARDS_OK);
+    }
+    CHECK_INT(sg_cards_set(&t, "new", &a, 59), SG_CARDS_FULL);
+    CHECK_INT(sg_cards_set(&t, "new", &a, 60), SG_CARDS_OK);
+  }
+
+  /* A card handed on with part of its life already spent lives only for what is left. */
+  sg_cards_init(&t);
+  CHECK_INT(sg_cards_set_left(&t, "a", &a, 1000, 5), SG_CARDS_OK);
+  sg_cards_expire(&t, 1004);
+  CHECK_INT(t.count, 1);
+  sg_cards_expire(&t, 1005);
+  CHECK_INT(t.count, 0);
+  /* Never longer than it asked for, never for no time. */
+  CHECK_INT(sg_cards_set_left(&t, "a", &a, 1000, 3601), SG_CARDS_BAD);
+  CHECK_INT(sg_cards_set_left(&t, "a", &a, 1000, 0), SG_CARDS_BAD);
+
+  /* Turns go by the cards' ids, so that taking a card off and putting it back does not change whose turn it is:
+   * a sender that clears and sets again every few seconds starves no card, its own included. */
+  sg_cards_init(&t);
+  sg_cards_set(&t, "a", &a, 0);
+  sg_cards_set(&t, "b", &b, 0);
+  sg_cards_set(&t, "c", &d, 0);
+  CHECK(sg_cards_showing(&t, 0, 0, 1, 0) == NULL);
+  shown = sg_cards_showing(&t, 20, 20000, 1, 0);
+  CHECK(shown != NULL && strcmp(shown->id, "a") == 0);
+  CHECK(sg_cards_showing(&t, 28, 28000, 1, 0) == NULL);
+  /* "b" is next. It is cleared and set again, and so are the others, in another order. */
+  sg_cards_clear(&t, "b");
+  sg_cards_clear(&t, "a");
+  sg_cards_set(&t, "b", &b, 30);
+  sg_cards_set(&t, "a", &a, 30);
+  shown = sg_cards_showing(&t, 48, 48000, 1, 0);
+  CHECK(shown != NULL && strcmp(shown->id, "b") == 0);
+  CHECK(sg_cards_showing(&t, 56, 56000, 1, 0) == NULL);
+  /* The card whose turn is next is gone: the one after it. */
+  sg_cards_clear(&t, "c");
+  shown = sg_cards_showing(&t, 76, 76000, 1, 0);
+  CHECK(shown != NULL && strcmp(shown->id, "a") == 0);
+  /* The card on the screen is sent again: it stays for the rest of its 8 seconds, not longer and not shorter. */
+  sg_cards_set(&t, "a", &a, 78);
+  CHECK(sg_cards_showing(&t, 80, 80000, 1, 0) != NULL);
+  CHECK(sg_cards_showing(&t, 84, 83999, 1, 0) != NULL);
+  CHECK(sg_cards_showing(&t, 84, 84000, 1, 0) == NULL);
+  /* It is cleared while it is on the screen: the status at once, and for its full 20 seconds. */
+  shown = sg_cards_showing(&t, 104, 104000, 1, 0);
+  CHECK(shown != NULL && strcmp(shown->id, "b") == 0);
+  sg_cards_clear(&t, "b");
+  CHECK(sg_cards_showing(&t, 105, 105000, 1, 0) == NULL);
+  CHECK(sg_cards_showing(&t, 124, 124999, 1, 0) == NULL);
+  CHECK(sg_cards_showing(&t, 125, 125000, 1, 0) != NULL);
+  /* Two frames in one millisecond are one moment. */
+  CHECK(sg_cards_showing(&t, 125, 125000, 1, 0) != NULL);
+}
+
 void test_cards(void) {
   test_id();
   test_parse();
   test_refused();
   test_table();
   test_turns();
+  test_edges();
 }

@@ -261,14 +261,17 @@ They are called cards. Cards never reach the hub service, and nothing of the hub
 | `bar` | a whole number from 0 to 100, or `null`, or left out |
 | `ttl_s` | a whole number from 60 to 86400: the card is forgotten that many seconds after it was received |
 
-- The body is a JSON object of these fields and no others, at most 1024 bytes, valid UTF-8 without control characters; in a text only `\"` and `\\` are escapes. A body with a field it should not have, a field twice, or a value out of its range is refused whole.
-- A device holds at most 8 cards. A ninth is refused; a card that is already held can still be replaced.
+- A whole number is written in digits only: no sign, no fraction, no exponent, no leading zero. `note` left out and `note` empty are the same, and so are `bar` left out and `bar` `null`; `note` cannot be `null`. A field's name is written plainly, without escapes.
+- The body is a JSON object of these fields and no others, at most 1024 bytes, valid UTF-8 with no character below U+0020; in a text only `\"` and `\\` are escapes. A body with a field it should not have, a field twice, or a value out of its range is refused whole.
+- A device holds at most 8 cards that are alive. A ninth is refused; a card that is already held can still be replaced.
+- A card's time runs from when it was first received, by whoever received it: when it is handed on later (to a display that connects late, or again), it is handed on with the time it has left, not with its whole time anew.
 - Cards are kept in memory only. A device that starts again has none.
 
 ### 9.2 When a card is on the screen
 
 - A card is drawn only in place of the status screen, and only while that status is of a confirmed company, was read within its 60 seconds, and its level is `calm`. This is asked again for every frame: the moment one of the three is no longer true, the card is gone. A device that is not paired, or whose company is not confirmed, shows no card.
-- The status stands for 20 seconds, then one card for 8, then the status for 20 again, then the next card. The 20 seconds start over whenever a card could not be shown.
+- The status stands for 20 seconds, then one card for 8, then the status for 20 again, then the next card. The 20 seconds start over whenever a card could not be shown, and whenever the person does anything.
+- Cards take their turns in the order of their ids. Taking a card off and putting it back changes nobody's turn.
 - Anything the person does while a card is on the screen brings the status back, and is nothing else: it is not an answer to a screen the person was not looking at.
 - A card is drawn so that it is not taken for the status: in a frame of its own, under a fixed label that says it is a local card, without the status's face and colours, and without sound. This lowers the chance of a mix-up and does not remove it: the text of a card is its sender's, and whoever may send cards to a device is trusted by its owner.
 
@@ -278,4 +281,20 @@ The program that holds the device key does not listen for cards.
 A second program, under a different user and with no access to the key or to anything of the company, takes cards from senders, checks them, and hands them to the display over a connection the display itself opens; the display checks each card again.
 Nothing about the device, its company or its status goes the other way.
 When that connection is lost, the display forgets every card.
+
+### 9.4 Between programs on one machine
+
+How a sender hands a card to the program that takes cards, and how that program hands it to the display, on local stream sockets.
+Each message is one line that ends in a line feed; a line longer than a card can be is refused.
+
+| Who | Says | Meaning |
+|---|---|---|
+| a sender | `set <id> <json>` | show this card; `<json>` is the body of 9.1 on one line |
+| a sender | `clear <id>` | take that card off; clearing a card that is not there is not an error |
+| to a sender | `ok`, `refused` or `full` | one answer per line sent. `refused`: not a card, or not a line of this table. `full`: eight cards are held |
+| to the display | `set <id> <seconds> <json>` | the card, and how many seconds of its time are left (at least 1, at most its `ttl_s`) |
+| to the display | `clear <id>` | the card was cleared or has had its time |
+
+- The answers depend only on what the card program holds; they say nothing about the display, the device or its status.
+- The display checks every card again as if nothing had been checked, reads only so much in one turn of its loop, and sends nothing that is read.
 

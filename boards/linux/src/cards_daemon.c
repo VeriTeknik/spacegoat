@@ -9,8 +9,8 @@
  * The display connects here; it listens to nothing. Nothing about the device, its company or its status ever
  * comes this way: the display sends no data on this connection, and what it does send is not read.
  *
- * Lines, both ways:   set <id> <json>      clear <id>
- * Answers to a sender: ok | refused | full
+ * A sender says:        set <id> <json>      clear <id>          and is answered  ok | refused | full
+ * The display is told:  set <id> <seconds left> <json>      clear <id>
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -35,7 +35,7 @@
 
 typedef struct {
   int fd; /* -1: free */
-  time_t since;
+  uint64_t since; /* on a clock that does not jump: a wall clock set backwards would keep a silent sender for ever */
   size_t used;
   char line[LINE_MAX_BYTES + 1];
 } sender;
@@ -87,11 +87,13 @@ static int send_all(int fd, const char *text, size_t len) {
   return 0;
 }
 
-static void to_display(const char *verb, const char *id, const char *body) {
-  char line[LINE_MAX_BYTES + 8];
+/* `left_s`: how much of the card's life is left; it is handed on with the card, so that a display that connects
+ * late, or again, does not give the card its whole life anew. */
+static void to_display(const char *verb, const char *id, uint64_t left_s, const char *body) {
+  char line[LINE_MAX_BYTES + 32];
   int n;
   if (display_fd < 0) return;
-  n = body ? snprintf(line, sizeof line, "%s %s %s\n", verb, id, body) : snprintf(line, sizeof line, "%s %s\n", verb, id);
+  n = body ? snprintf(line, sizeof line, "%s %s %llu %s\n", verb, id, (unsigned long long)left_s, body) : snprintf(line, sizeof line, "%s %s\n", verb, id);
   if (n <= 0 || (size_t)n >= sizeof line || send_all(display_fd, line, (size_t)n) != 0) {
     close(display_fd);
     display_fd = -1;
@@ -120,7 +122,7 @@ static void expire(void) {
     if (!body_ids[i][0]) continue;
     for (k = 0; k < table.count; k++) if (strcmp(table.cards[k].id, body_ids[i]) == 0 && now < table.cards[k].expires_s) alive = 1;
     if (!alive) {
-      to_display("clear", body_ids[i], NULL);
+      to_display("clear", body_ids[i], 0, NULL);
       forget_body(body_ids[i]);
     }
   }
@@ -136,7 +138,7 @@ static const char *handle(char *line) {
     if (!sg_card_id_ok(id)) return "refused\n";
     if (sg_cards_clear(&table, id)) {
       forget_body(id);
-      to_display("clear", id, NULL);
+      to_display("clear", id, 0, NULL);
     }
     return "ok\n";
   }
@@ -153,7 +155,7 @@ static const char *handle(char *line) {
       if (slot < 0) return "full\n"; /* cannot happen: the table and the bodies have the same room */
       snprintf(body_ids[slot], sizeof body_ids[slot], "%s", id);
       snprintf(bodies[slot], sizeof bodies[slot], "%s", body);
-      to_display("set", id, body);
+      to_display("set", id, card.ttl_s, body);
       return "ok\n";
     }
     case SG_CARDS_FULL: return "full\n";
@@ -187,7 +189,7 @@ static void read_sender(sender *s) {
     memmove(s->line, end + 1, rest);
     s->used = rest;
     s->line[s->used] = 0;
-    s->since = time(NULL);
+    s->since = now_s();
   }
   /* A line longer than any card is not a card. */
   if (s->used >= LINE_MAX_BYTES) {
@@ -223,7 +225,7 @@ int main(int argc, char **argv) {
   for (;;) {
     struct pollfd fds[3 + SENDERS];
     nfds_t count = 0;
-    time_t now;
+    uint64_t now;
     int accepted;
     fds[count].fd = cards_listen;
     fds[count++].events = POLLIN;
@@ -239,7 +241,7 @@ int main(int argc, char **argv) {
       fds[count++].events = POLLIN;
     }
     (void)poll(fds, count, 1000);
-    now = time(NULL);
+    now = now_s();
     expire();
 
     /* Senders: those who are waiting, so that the queue does not stay full; but only so many in one turn, so that
@@ -270,7 +272,14 @@ int main(int argc, char **argv) {
         } else {
           if (display_fd >= 0) close(display_fd); /* the display started again: the new connection is the one */
           display_fd = fd;
-          for (i = 0; i < SG_CARDS_MAX; i++) if (body_ids[i][0]) to_display("set", body_ids[i], bodies[i]);
+          for (i = 0; i < SG_CARDS_MAX; i++) {
+            int k;
+            uint64_t at = now_s();
+            if (!body_ids[i][0]) continue;
+            for (k = 0; k < table.count; k++) {
+              if (strcmp(table.cards[k].id, body_ids[i]) == 0 && table.cards[k].expires_s > at) to_display("set", body_ids[i], table.cards[k].expires_s - at, bodies[i]);
+            }
+          }
         }
       }
     }

@@ -149,6 +149,11 @@ static int net_up(void) {
 /* ---- cards ---- */
 
 #define CARDS_RETRY_MS 5000u
+/* How much of what the card service sends is read in one turn of the loop. A card service that has gone wrong, or
+ * something else in its place, can send without end; the loop that keeps the status honest takes this much and goes
+ * on. */
+#define CARDS_LINES_PER_TURN 16
+#define CARDS_BYTES_PER_TURN 16384u
 
 /* Without its source there are no cards: what the service handed over goes when the connection does. */
 static void cards_lost(uint64_t now_ms) {
@@ -165,17 +170,28 @@ static void cards_line(char *line, uint64_t now_s) {
   if (strncmp(line, "clear ", 6) == 0) {
     (void)sg_cards_clear(&app.cards, line + 6);
   } else if (strncmp(line, "set ", 4) == 0) {
-    char *id = line + 4, *body = strchr(id, ' ');
+    /* set <id> <seconds left> <json> */
+    char *id = line + 4, *left = strchr(id, ' '), *body;
+    unsigned long seconds = 0;
     sg_card card;
-    if (!body) return;
+    if (!left) return;
+    *left++ = 0;
+    body = strchr(left, ' ');
+    if (!body || body == left || body - left > 6) return;
     *body++ = 0;
-    if (sg_card_id_ok(id) && sg_card_parse(body, strlen(body), &card) == 0) (void)sg_cards_set(&app.cards, id, &card, now_s);
+    for (; *left; left++) {
+      if (*left < '0' || *left > '9') return;
+      seconds = seconds * 10u + (unsigned long)(*left - '0');
+    }
+    if (sg_card_id_ok(id) && sg_card_parse(body, strlen(body), &card) == 0) (void)sg_cards_set_left(&app.cards, id, &card, now_s, (uint32_t)seconds);
   }
 }
 
 /* Connects out to the card service when it is not connected, and reads what is there. Never waits. */
 static void cards_pump(uint64_t now_ms) {
   ssize_t n;
+  unsigned lines = 0;
+  size_t bytes = 0;
   if (!app.config.cards_socket[0]) return;
   if (app.cards_fd < 0) {
     struct sockaddr_un addr;
@@ -198,7 +214,7 @@ static void cards_pump(uint64_t now_ms) {
     app.cards_used = 0;
     fprintf(stderr, "sg: the card service is connected\n");
   }
-  for (;;) {
+  while (lines < CARDS_LINES_PER_TURN && bytes < CARDS_BYTES_PER_TURN) {
     char *end;
     n = recv(app.cards_fd, app.cards_line + app.cards_used, sizeof app.cards_line - 1 - app.cards_used, MSG_DONTWAIT);
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
@@ -208,11 +224,13 @@ static void cards_pump(uint64_t now_ms) {
       return;
     }
     app.cards_used += (size_t)n;
+    bytes += (size_t)n;
     app.cards_line[app.cards_used] = 0;
     if (memchr(app.cards_line, 0, app.cards_used)) { cards_lost(now_ms); return; }
     while ((end = strchr(app.cards_line, '\n')) != NULL) {
       size_t rest;
       *end = 0;
+      lines++;
       cards_line(app.cards_line, now_ms / 1000u);
       rest = app.cards_used - (size_t)(end + 1 - app.cards_line);
       memmove(app.cards_line, end + 1, rest);
@@ -374,8 +392,10 @@ void sg_app_turn(const sg_raw_input *input) {
    * an answer to a screen they were not looking at. */
   {
     int did = input && input->kind != SG_RAW_NONE;
-    acted = did && app.card_shown;
-    tick.input = acted ? SG_IN_NONE : to_flow_input(input);
+    /* Whatever the person did keeps the status on the screen for its full time: no card comes up under a hand
+     * that is on the keys. */
+    acted = did;
+    tick.input = did && app.card_shown ? SG_IN_NONE : to_flow_input(input);
   }
   cards_pump(tick.mono_ms);
   job = sg_flow_step(&app.flow, &tick);

@@ -483,16 +483,20 @@ typedef struct {
   sg_card cards[SG_CARDS_MAX];
   uint8_t count;
   /* internal */
-  uint8_t showing, next, counting;
+  uint8_t showing, counting;
   uint64_t since_ms;
-  char shown_id[SG_CARD_ID_MAX + 1];
+  char shown_id[SG_CARD_ID_MAX + 1]; /* the card on the screen, or the one that last was: turns go by id */
 } sg_cards;
 
 typedef enum { SG_CARDS_OK, SG_CARDS_FULL, SG_CARDS_BAD } sg_cards_result;
 
 void sg_cards_init(sg_cards *t);
-/* Puts a parsed card under `id`, in place of one with the same id. It lives until now_s + ttl_s. */
+/* Puts a parsed card under `id`, in place of one with the same id. It lives until now_s + ttl_s. Cards that have
+ * had their time are forgotten first, so a table is full only of cards that are alive. */
 sg_cards_result sg_cards_set(sg_cards *t, const char *id, const sg_card *card, uint64_t now_s);
+/* The same for a card handed on by someone who has held it for a while: it lives for `left_s` more seconds, at
+ * least 1 and at most its own ttl_s. */
+sg_cards_result sg_cards_set_left(sg_cards *t, const char *id, const sg_card *card, uint64_t now_s, uint32_t left_s);
 /* 1 when there was such a card. */
 int sg_cards_clear(sg_cards *t, const char *id);
 void sg_cards_expire(sg_cards *t, uint64_t now_s);
