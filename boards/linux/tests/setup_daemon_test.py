@@ -265,15 +265,16 @@ def main():
         check("the joined network becomes the saved one, joined by itself from now on", len(named) == 1)
         check("the one saved before goes only after that", len(gone) == 1 and named and gone[0] > named[0])
         check("the setup network is gone", until(lambda: not form_open())
-              and any(c[:4] == ["connection", "down", "id", "spacegoat-setup"] for c in log))
+              and until(lambda: any(c[:4] == ["connection", "down", "id", "spacegoat-setup"] for c in calls(d))))
 
         # ---- the display goes: so does the setup network ----
         display.say("open 1a2B")
         check("opened again", display.line("open ") is not None and until(form_open))
         before = len(calls(d))
         display.close()
+        # The form's port closes first and the network is taken down right after: both are waited for.
         check("when the display goes the setup network closes", until(lambda: not form_open())
-              and any(c[:4] == ["connection", "down", "id", "spacegoat-setup"] for c in calls(d)[before:]))
+              and until(lambda: any(c[:4] == ["connection", "down", "id", "spacegoat-setup"] for c in calls(d)[before:])))
         display = Display(d + "/run/display.sock")
         check("a display that comes back is told it is closed", display.line("closed") == "closed")
         display.say("open ../x")
@@ -315,7 +316,7 @@ def main():
         display = Display(d + "/run/display.sock")
         display.say("open 0000")
         check("without its rules in place the setup network is not open: the display is told", display.line("unavailable", 12.0) == "unavailable")
-        check("  and it was taken down again", any(c[:4] == ["connection", "down", "id", "spacegoat-setup"] for c in calls(d)) and not form_open())
+        check("  and it was taken down again", until(lambda: any(c[:4] == ["connection", "down", "id", "spacegoat-setup"] for c in calls(d))) and not form_open())
         display.close()
     finally:
         service.terminate()
