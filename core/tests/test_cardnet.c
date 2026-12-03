@@ -1,0 +1,220 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+#include "sg/core.h"
+#include "t.h"
+
+/* spec/vectors/card-signing.json */
+#define BODY "{\"title\":\"Claude\",\"value\":\"62%\",\"note\":\"resets 14:00\",\"bar\":62,\"ttl_s\":900}"
+#define PUT_SIG "f08701c5324ee1dbd6264a3bf372e3e1c1962dcc2329463e6b03ab219e1680d1"
+#define DEL_SIG "5fbb244c102d3c11fa41738a659029dd0f7f4a7203c5d4f649eab36a16dc7c63"
+#define PUT_TS "1796300000000"
+#define DEL_TS "1796300000001"
+
+static uint8_t secret[32];
+
+static void test_hmac(void) {
+  uint8_t mac[32];
+  char hex[65];
+  /* RFC 4231, test case 2. */
+  sg_hmac_sha256((const uint8_t *)"Jefe", 4, (const uint8_t *)"what do ya want for nothing?", 28, mac);
+  sg_hex(hex, mac, 32);
+  CHECK_STR(hex, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+  /* A key longer than a block is hashed first (RFC 4231, test case 6). */
+  {
+    uint8_t key[131];
+    memset(key, 0xaa, sizeof key);
+    sg_hmac_sha256(key, sizeof key, (const uint8_t *)"Test Using Larger Than Block-Size Key - Hash Key First", 54, mac);
+    sg_hex(hex, mac, 32);
+    CHECK_STR(hex, "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+  }
+}
+
+static void test_sign(void) {
+  char sig[65];
+  CHECK_INT(sg_cardnet_sign(secret, "PUT", "/cards/claude", PUT_TS, (const uint8_t *)BODY, strlen(BODY), sig), 0);
+  CHECK_STR(sig, PUT_SIG);
+  CHECK_INT(sg_cardnet_sign(secret, "DELETE", "/cards/claude", DEL_TS, (const uint8_t *)"", 0, sig), 0);
+  CHECK_STR(sig, DEL_SIG);
+  /* Nothing that could put a line of its own into the signed text. */
+  CHECK(sg_cardnet_sign(secret, "PUT", "/cards/a\nb", PUT_TS, NULL, 0, sig) != 0);
+  CHECK(sg_cardnet_sign(secret, "PUT\n", "/cards/a", PUT_TS, NULL, 0, sig) != 0);
+  CHECK(sg_cardnet_sign(secret, "PUT", "/cards/a", "12\n3", NULL, 0, sig) != 0);
+}
+
+#define HEAD(method, path, extra) method " " path " HTTP/1.1\r\nHost: 192.168.1.5:8765\r\n" extra "\r\n"
+#define AUTH(ts, sig) "X-SG-Sender: testsend\r\nX-SG-Timestamp: " ts "\r\nX-SG-Signature: " sig "\r\n"
+
+static sg_req_state head(const char *text, sg_card_request *r) { return sg_cardnet_parse_head(text, strlen(text), r); }
+
+static void test_parse(void) {
+  sg_card_request r;
+  const char *put = HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\nContent-Type: application/json\r\n");
+  CHECK_INT(head(put, &r), SG_REQ_OK);
+  CHECK_INT(r.is_delete, 0);
+  CHECK_STR(r.id, "claude");
+  CHECK_STR(r.sender, "testsend");
+  CHECK_STR(r.timestamp, PUT_TS);
+  CHECK_STR(r.signature, PUT_SIG);
+  CHECK_INT(r.body_len, 76);
+  CHECK_INT(r.head_len, strlen(put));
+  /* Header names in any case, spaces around the value. */
+  CHECK_INT(head("DELETE /cards/x HTTP/1.1\r\nx-sg-sender:testsend\r\nX-SG-TIMESTAMP:  " DEL_TS "  \r\nx-sg-signature: " DEL_SIG "\r\n\r\n", &r), SG_REQ_OK);
+  CHECK_INT(r.is_delete, 1);
+  CHECK_INT(r.body_len, 0);
+  /* Not all of it has come yet. */
+  CHECK_INT(sg_cardnet_parse_head(put, strlen(put) - 1, &r), SG_REQ_MORE);
+  CHECK_INT(sg_cardnet_parse_head(put, 5, &r), SG_REQ_MORE);
+  CHECK_INT(sg_cardnet_parse_head("", 0, &r), SG_REQ_MORE);
+  {
+    /* A head that does not end within its room is not waited for. */
+    static char big[SG_CARDNET_HEAD_MAX + 64];
+    memset(big, 'a', sizeof big - 1);
+    memcpy(big, "PUT /cards/x HTTP/1.1\r\nX: ", 26);
+    CHECK_INT(sg_cardnet_parse_head(big, SG_CARDNET_HEAD_MAX, &r), SG_REQ_BAD);
+    CHECK_INT(sg_cardnet_parse_head(big, SG_CARDNET_HEAD_MAX - 1, &r), SG_REQ_MORE);
+  }
+}
+
+static void test_refused_heads(void) {
+  static const char *const bad[] = {
+    HEAD("GET", "/cards/claude", AUTH(PUT_TS, PUT_SIG)),                                         /* nothing is read */
+    HEAD("POST", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),
+    HEAD("OPTIONS", "/cards/claude", ""),
+    HEAD("PUT", "/cards/claude?x=1", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),          /* no query */
+    HEAD("PUT", "/cards/Claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),              /* not an id */
+    HEAD("PUT", "/cards/", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),
+    HEAD("PUT", "/cards/a/b", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),
+    HEAD("PUT", "/card/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),
+    HEAD("PUT", "http://x/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),
+    "PUT /cards/claude HTTP/1.0\r\n" AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n\r\n",
+    "PUT  /cards/claude HTTP/1.1\r\n" AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n\r\n",
+    "PUT /cards/claude HTTP/1.1\n" AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n\r\n",          /* a bare line feed */
+    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG)),                                         /* no length */
+    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 1025\r\n"),            /* too long */
+    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 0\r\n"),               /* a card has a body */
+    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\nContent-Length: 76\r\n"),
+    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: +76\r\n"),
+    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 076\r\n"),
+    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\nTransfer-Encoding: chunked\r\n"),
+    HEAD("DELETE", "/cards/claude", AUTH(DEL_TS, DEL_SIG) "Content-Length: 5\r\n"),            /* a delete has none */
+    HEAD("PUT", "/cards/claude", "X-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"), /* no sender */
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: " PUT_TS "\r\nContent-Length: 76\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\n" AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n"),           /* twice */
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: TESTSEND\r\nX-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsen\r\nX-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: 01796300000000\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: 17963000000000\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"), /* 14 digits */
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: 1796300000.5\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 76\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: F08701C5324EE1DBD6264A3BF372E3E1C1962DCC2329463E6B03AB219E1680D1\r\nContent-Length: 76\r\n"),
+    HEAD("PUT", "/cards/claude", "X-SG-Sender: testsend\r\nX-SG-Timestamp: " PUT_TS "\r\nX-SG-Signature: f08701\r\nContent-Length: 76\r\n"),
+    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\nBroken header line\r\n"),
+    HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n folded: x\r\n"),
+  };
+  sg_card_request r;
+  size_t i, k;
+  for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+    memset(&r, 0x55, sizeof r);
+    CHECK_INT(head(bad[i], &r), SG_REQ_BAD);
+    for (k = 0; k < sizeof r; k++) if (((const unsigned char *)&r)[k]) break;
+    CHECK_INT(k, sizeof r); /* nothing of a refused request is left to be used */
+  }
+  /* A zero byte anywhere in the head. */
+  {
+    char z[] = HEAD("PUT", "/cards/claude", AUTH(PUT_TS, PUT_SIG) "Content-Length: 76\r\n");
+    z[30] = 0;
+    CHECK_INT(sg_cardnet_parse_head(z, sizeof z - 1, &r), SG_REQ_BAD);
+  }
+}
+
+static sg_card_request request(int is_delete, const char *ts, const char *sig, size_t body_len) {
+  sg_card_request r;
+  memset(&r, 0, sizeof r);
+  r.is_delete = is_delete;
+  snprintf(r.id, sizeof r.id, "claude");
+  snprintf(r.sender, sizeof r.sender, "testsend");
+  snprintf(r.timestamp, sizeof r.timestamp, "%s", ts);
+  snprintf(r.signature, sizeof r.signature, "%s", sig);
+  r.body_len = body_len;
+  return r;
+}
+
+static void test_verify(void) {
+  const uint64_t at = 1796300000000ull;
+  sg_card_request put = request(0, PUT_TS, PUT_SIG, strlen(BODY)), del = request(1, DEL_TS, DEL_SIG, 0), bad;
+  uint64_t last = at - 1000;
+  CHECK_INT(sg_cardnet_verify(&put, secret, (const uint8_t *)BODY, at, &last), 0);
+  CHECK(last == at);
+  /* The same request again is a replay. */
+  CHECK(sg_cardnet_verify(&put, secret, (const uint8_t *)BODY, at, &last) != 0);
+  CHECK(last == at);
+  CHECK_INT(sg_cardnet_verify(&del, secret, (const uint8_t *)"", at + 1, &last), 0);
+  CHECK(last == at + 1);
+
+  /* The window: 300 seconds either way, and not a millisecond more. */
+  last = 0;
+  CHECK_INT(sg_cardnet_verify(&put, secret, (const uint8_t *)BODY, at + SG_CARDNET_WINDOW_MS, &last), 0);
+  last = 0;
+  CHECK(sg_cardnet_verify(&put, secret, (const uint8_t *)BODY, at + SG_CARDNET_WINDOW_MS + 1, &last) != 0);
+  CHECK(last == 0);
+  last = 0;
+  CHECK_INT(sg_cardnet_verify(&put, secret, (const uint8_t *)BODY, at - SG_CARDNET_WINDOW_MS, &last), 0);
+  last = 0;
+  CHECK(sg_cardnet_verify(&put, secret, (const uint8_t *)BODY, at - SG_CARDNET_WINDOW_MS - 1, &last) != 0);
+  /* Not after the last one taken, even when the signature is right: at the floor is refused, one below is taken. */
+  last = at;
+  CHECK(sg_cardnet_verify(&put, secret, (const uint8_t *)BODY, at, &last) != 0);
+  last = at - 1;
+  CHECK_INT(sg_cardnet_verify(&put, secret, (const uint8_t *)BODY, at, &last), 0);
+
+  /* Anything changed: another body, another id, another verb, another time, another secret, one digit of the
+   * signature. The floor does not move for a request that is refused. */
+  last = 0;
+  {
+    char other[sizeof BODY];
+    memcpy(other, BODY, sizeof other);
+    other[10] ^= 1;
+    CHECK(sg_cardnet_verify(&put, secret, (const uint8_t *)other, at, &last) != 0);
+  }
+  bad = put; bad.body_len--;
+  CHECK(sg_cardnet_verify(&bad, secret, (const uint8_t *)BODY, at, &last) != 0);
+  bad = put; snprintf(bad.id, sizeof bad.id, "claudf");
+  CHECK(sg_cardnet_verify(&bad, secret, (const uint8_t *)BODY, at, &last) != 0);
+  bad = put; bad.is_delete = 1;
+  CHECK(sg_cardnet_verify(&bad, secret, (const uint8_t *)BODY, at, &last) != 0);
+  bad = put; snprintf(bad.timestamp, sizeof bad.timestamp, "1796300000001");
+  CHECK(sg_cardnet_verify(&bad, secret, (const uint8_t *)BODY, at, &last) != 0);
+  bad = put; bad.signature[63] = bad.signature[63] == '1' ? '2' : '1';
+  CHECK(sg_cardnet_verify(&bad, secret, (const uint8_t *)BODY, at, &last) != 0);
+  bad = put; bad.signature[0] = 'e';
+  CHECK(sg_cardnet_verify(&bad, secret, (const uint8_t *)BODY, at, &last) != 0);
+  {
+    uint8_t other[32];
+    memcpy(other, secret, 32);
+    other[31] ^= 1;
+    CHECK(sg_cardnet_verify(&put, other, (const uint8_t *)BODY, at, &last) != 0);
+  }
+  CHECK(last == 0);
+  CHECK_INT(sg_cardnet_verify(&put, secret, (const uint8_t *)BODY, at, &last), 0);
+}
+
+static void test_sender_id(void) {
+  CHECK(sg_cardnet_sender_ok("testsend"));
+  CHECK(sg_cardnet_sender_ok("a0z9a0z9"));
+  CHECK(!sg_cardnet_sender_ok("testsen"));
+  CHECK(!sg_cardnet_sender_ok("testsendx"));
+  CHECK(!sg_cardnet_sender_ok("Testsend"));
+  CHECK(!sg_cardnet_sender_ok("test-end"));
+  CHECK(!sg_cardnet_sender_ok(""));
+  CHECK(!sg_cardnet_sender_ok(NULL));
+}
+
+void test_cardnet(void) {
+  int i;
+  for (i = 0; i < 32; i++) secret[i] = (uint8_t)i;
+  test_hmac();
+  test_sign();
+  test_parse();
+  test_refused_heads();
+  test_verify();
+  test_sender_id();
+}
