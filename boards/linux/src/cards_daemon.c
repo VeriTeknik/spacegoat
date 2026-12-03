@@ -148,6 +148,9 @@ static const char *handle(char *line) {
   if (!body) return "refused\n";
   *body++ = 0;
   if (!sg_card_id_ok(id) || sg_card_parse(body, strlen(body), &card) != 0) return "refused\n";
+  /* The table forgets cards that have had their time when a card is set; what is kept beside the table is brought
+   * to the same moment first, so that the two never disagree about which places are free. */
+  expire();
   switch (sg_cards_set(&table, id, &card, now_s())) {
     case SG_CARDS_OK: {
       int slot = body_slot(id), i;

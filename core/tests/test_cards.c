@@ -277,6 +277,26 @@ static void test_edges(void) {
   CHECK_INT(sg_cards_clear(&t, NULL), 0);
   CHECK_INT(t.count, 1);
 
+  /* The limits themselves are allowed here too, as they are in the parser. */
+  sg_cards_init(&t);
+  c = card("A", 86400);
+  c.bar = 100;
+  CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_OK);
+  CHECK_INT(sg_cards_set_left(&t, "y", &c, 0, 1), SG_CARDS_OK);
+  sg_cards_expire(&t, 0);
+  CHECK_INT(t.count, 2);
+  sg_cards_expire(&t, 1);
+  CHECK_INT(t.count, 1);
+  /* A card copied out of the table carries an id of its own; the id it is put under is the one that counts. */
+  c = t.cards[0];
+  CHECK_INT(sg_cards_set(&t, "y", &c, 0), SG_CARDS_OK);
+  CHECK_STR(t.cards[1].id, "y");
+  c = t.cards[0];
+  CHECK_INT(sg_cards_set(&t, "a-much-longer-id-than-x", &c, 0), SG_CARDS_OK);
+  c = t.cards[2];
+  CHECK_INT(sg_cards_set(&t, "q", &c, 0), SG_CARDS_OK);
+  CHECK_STR(t.cards[3].id, "q");
+
   /* A full table makes room for a new card when one of its cards has had its time, without anyone asking first. */
   sg_cards_init(&t);
   {

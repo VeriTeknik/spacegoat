@@ -232,7 +232,7 @@ int main(int argc, char **argv) {
         if (s->has_card) {
           /* A card always says that it is one, and never wears the status's face. */
           char got[320];
-          if (!sg_ui_text_of("top", got, sizeof got) || strcmp(got, lang == SG_LANG_EN ? "Local card" : "Yerel kart") != 0) {
+          if (!sg_ui_text_of("card-label", got, sizeof got) || strcmp(got, lang == SG_LANG_EN ? "Local card" : "Yerel kart") != 0) {
             printf("A CARD WITHOUT ITS LABEL %dx%d %s: \"%s\"\n", w, h, s->name, got);
             failures++;
           }

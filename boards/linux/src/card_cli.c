@@ -7,7 +7,7 @@
  * given); send it again before then to keep it. The socket is $SG_CARDS_SOCKET, or /run/spacegoat/cards.sock; the
  * sender must be in the group that may write to it.
  * Exit: 0 the card service took the card (or cleared it), 1 refused (the reason is printed), 2 the card service
- * cannot be reached. Taken is not shown: a card is on the screen only in turn, and only while the status is calm.
+ * cannot be reached, 64 the command was not used as it should be. Taken is not shown: a card is on the screen only in turn, and only while the status is calm.
  */
 #include <errno.h>
 #include <stdio.h>
@@ -37,10 +37,11 @@ static int quoted(char *out, size_t cap, const char *text) {
   return 0;
 }
 
+/* 64 ("used wrongly") is apart from 1 ("refused"), so that a script can tell its own mistake from a full table. */
 static int usage(void) {
   fprintf(stderr, "usage: sg-card set <id> --title TEXT --value TEXT [--note TEXT] [--bar 0..100] [--ttl SECONDS]\n"
                   "       sg-card clear <id>\n");
-  return 1;
+  return 64;
 }
 
 int main(int argc, char **argv) {
@@ -117,7 +118,7 @@ int main(int argc, char **argv) {
     }
   }
   if (strcmp(answer, "ok\n") == 0) return 0;
-  if (strcmp(answer, "full\n") == 0) fprintf(stderr, "sg-card: the display already holds %d cards\n", SG_CARDS_MAX);
+  if (strcmp(answer, "full\n") == 0) fprintf(stderr, "sg-card: the card service already holds %d cards\n", SG_CARDS_MAX);
   else fprintf(stderr, "sg-card: refused\n");
   return 1;
 }

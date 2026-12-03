@@ -485,7 +485,7 @@ static void build(const model *m, int density) {
     lv_obj_set_style_bg_color(band, lv_color_hex(COLOR_CLOSED), 0);
     lv_obj_set_style_bg_opa(band, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_ver(band, px(3), 0);
-    label = line(band, "top", m->top, title, COLOR_BG);
+    label = line(band, "card-label", m->top, title, COLOR_BG); /* not one of the lines that may be cut */
     (void)label;
   } else if (m->top[0]) line(root, "top", m->top, body, COLOR_DIM);
 
