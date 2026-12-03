@@ -2,20 +2,25 @@
 /*
  * The display device on a real screen (Linux, DRM/KMS), as a service:
  *   sg-display [/etc/spacegoat/display.conf]
- * The configuration file: `hub = https://host[:port]`, and optionally `lang = tr|en` and `sound = <ALSA device>`.
+ * The configuration file: `hub = https://host[:port]`, and optionally `lang = tr|en`, `sound = <ALSA device>` and
+ * `button = <input device name>`. It must be a plain file that only root can write.
  * The state directory is $STATE_DIRECTORY (the service manager makes it), or /var/lib/spacegoat-display.
  * The program opens no listening socket, sets no clock and configures no network.
  */
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/kd.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -26,6 +31,11 @@
 
 static volatile sig_atomic_t stopping;
 static int tty_fd = -1;
+static char button_name[96];
+/* When the loop last finished a turn, and whether the watcher blanked the screen since. */
+static volatile uint32_t turned_ms;
+static volatile sig_atomic_t blanked;
+#define STALLED_MS 3000u
 
 static void on_signal(int sig) {
   (void)sig;
@@ -62,9 +72,29 @@ static void notify(const char *state) {
 
 /* The console under the screen stops drawing its text and its cursor over it, and gets them back at the end. */
 static void console_graphics(int on) {
-  if (tty_fd < 0) tty_fd = open("/dev/tty1", O_RDWR | O_CLOEXEC | O_NOCTTY);
-  if (tty_fd < 0) return;
-  (void)ioctl(tty_fd, KDSETMODE, on ? KD_GRAPHICS : KD_TEXT);
+  /* Under the service the console is this program's own terminal (file 0); by hand it may be /dev/tty1. */
+  if (tty_fd < 0) tty_fd = isatty(0) ? 0 : open("/dev/tty1", O_RDWR | O_CLOEXEC | O_NOCTTY);
+  if (tty_fd < 0 || ioctl(tty_fd, KDSETMODE, on ? KD_GRAPHICS : KD_TEXT) != 0) {
+    if (on) fprintf(stderr, "sg: the console under the screen could not be put aside; its text may show through\n");
+  }
+}
+
+/*
+ * A second pair of eyes on the loop. If the loop stops turning (a fault this program has not met yet), what it last
+ * drew must not stand: after three seconds the screen is made black from here. The service manager's own watchdog
+ * then restarts the program. A program stopped from outside (SIGSTOP) stops this thread too; there only the service
+ * manager's watchdog helps.
+ */
+static void *watcher(void *arg) {
+  (void)arg;
+  for (;;) {
+    usleep(500000);
+    if (turned_ms && tick_ms() - turned_ms > STALLED_MS && !blanked) {
+      sg_backend_drm_blank();
+      blanked = 1;
+    }
+  }
+  return NULL;
 }
 
 static char *trim(char *s) {
@@ -77,15 +107,32 @@ static char *trim(char *s) {
 
 /* 0 when the file was read and holds a hub address that fits; what is wrong is said on the screen, not here. */
 static int read_config(const char *path, sg_app_config *config) {
-  FILE *f = fopen(path, "r");
+  /* Not followed if it is a link, not waited for if it is a pipe, and not believed if anyone but root could have
+   * written it: this file says which server the device trusts. */
+  int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+  struct stat st;
+  FILE *f;
   char line[512];
-  int have_hub = 0;
+  int have_hub = 0, skipping = 0;
+  if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 022) != 0 || st.st_size > 4096) {
+    fprintf(stderr, "sg: %s must be a small plain file owned by root that no one else can write\n", path);
+    if (fd >= 0) close(fd);
+    return -1;
+  }
+  f = fdopen(fd, "r");
   if (!f) {
-    fprintf(stderr, "sg: cannot read %s\n", path);
+    close(fd);
     return -1;
   }
   while (fgets(line, sizeof line, f)) {
-    char *eq = strchr(line, '='), *key, *value;
+    char *eq, *key, *value;
+    /* A line longer than the buffer is dropped whole: its tail is not a line of its own. */
+    int whole = strchr(line, '\n') != NULL || feof(f);
+    if (skipping || !whole) {
+      skipping = !whole;
+      continue;
+    }
+    eq = strchr(line, '=');
     if (!eq || trim(line)[0] == '#') continue;
     *eq = 0;
     key = trim(line);
@@ -96,9 +143,13 @@ static int read_config(const char *path, sg_app_config *config) {
       snprintf(config->hub.origin, sizeof config->hub.origin, "%s", value);
       have_hub = 1;
     } else if (strcmp(key, "lang") == 0) {
-      config->lang = strcmp(value, "en") == 0 ? SG_LANG_EN : SG_LANG_TR;
+      if (strcasecmp(value, "en") == 0) config->lang = SG_LANG_EN;
+      else if (strcasecmp(value, "tr") == 0) config->lang = SG_LANG_TR;
+      else fprintf(stderr, "sg: lang must be tr or en; tr is used\n");
     } else if (strcmp(key, "sound") == 0) {
       sg_tone_device(value);
+    } else if (strcmp(key, "button") == 0) {
+      if (strlen(value) < sizeof button_name) snprintf(button_name, sizeof button_name, "%s", value);
     }
   }
   fclose(f);
@@ -111,6 +162,10 @@ int main(int argc, char **argv) {
   struct sigaction sa;
   lv_display_t *disp;
   uint32_t last_alive = 0;
+  pthread_t watch;
+
+  /* No core file, ever: it would hold the device key and the company's status. */
+  prctl(PR_SET_DUMPABLE, 0);
 
   memset(&config, 0, sizeof config);
   config.tone = sg_tone_play;
@@ -147,18 +202,26 @@ int main(int argc, char **argv) {
     console_graphics(0);
     return 3;
   }
-  sg_input_open(lv_display_get_horizontal_resolution(disp), lv_display_get_vertical_resolution(disp));
+  sg_input_open(lv_display_get_horizontal_resolution(disp), lv_display_get_vertical_resolution(disp), button_name[0] ? button_name : NULL);
+  turned_ms = tick_ms();
+  if (pthread_create(&watch, NULL, watcher, NULL) == 0) pthread_detach(watch);
   sg_app_start(&config);
   notify("READY=1");
 
   while (!stopping && !sg_app_finished()) {
     sg_raw_input input = sg_input_poll();
     uint32_t now;
+    if (blanked) {
+      /* The watcher made the screen black while this loop stood still: whatever is true now is drawn anew. */
+      blanked = 0;
+      sg_ui_forget();
+    }
     sg_app_turn(&input);
     lv_timer_handler();
     /* Painted before the next input is read: an input is an answer to what is on the glass. */
     lv_refr_now(disp);
     now = tick_ms();
+    turned_ms = now ? now : 1;
     if (now - last_alive >= 2000u) {
       notify("WATCHDOG=1");
       last_alive = now;

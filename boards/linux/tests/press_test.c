@@ -17,8 +17,9 @@ int main(void) {
   CHECK(KIND(sg_press_keyboard(&p, SG_KEYC_FOCUS, 2, 300)) == SG_RAW_NONE);
   CHECK(KIND(sg_press_keyboard(&p, SG_KEYC_FOCUS, 0, 400)) == SG_RAW_NONE);
   CHECK(KIND(sg_press_keyboard(&p, SG_KEYC_SELECT, 1, 500)) == SG_RAW_SELECT);
-  /* Enter held down for ten seconds is one Enter, and never a hold. */
+  /* Enter held down for ten seconds is one Enter, and never a hold: only the hold key starts the five seconds. */
   CHECK(KIND(sg_press_keyboard(&p, SG_KEYC_SELECT, 2, 6000)) == SG_RAW_NONE);
+  CHECK(p.down == 0);
   CHECK(KIND(sg_press_tick(&p, 10500)) == SG_RAW_NONE);
   CHECK(KIND(sg_press_keyboard(&p, SG_KEYC_SELECT, 0, 10600)) == SG_RAW_NONE);
   CHECK(KIND(sg_press_keyboard(&p, SG_KEYC_TAP, 1, 11000)) == SG_RAW_TAP);
@@ -88,6 +89,76 @@ int main(void) {
   sg_press_drop(&p);
   CHECK(KIND(sg_press_tick(&p, 20000)) == SG_RAW_NONE);
   CHECK(KIND(sg_press_button(&p, 0, 20001)) == SG_RAW_NONE);
+
+  /* The hold key repeats while it is held; that does not start its five seconds over. */
+  memset(&p, 0, sizeof p);
+  CHECK(KIND(sg_press_keyboard(&p, SG_KEYC_HOLD, 1, 1000)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_keyboard(&p, SG_KEYC_HOLD, 2, 3000)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_keyboard(&p, SG_KEYC_HOLD, 2, 5500)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_tick(&p, 6000)) == SG_RAW_HOLD);
+  /* Released after five seconds without the clock having been asked: still a hold, once. */
+  memset(&p, 0, sizeof p);
+  CHECK(KIND(sg_press_keyboard(&p, SG_KEYC_HOLD, 1, 0)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_keyboard(&p, SG_KEYC_HOLD, 0, 6670)) == SG_RAW_HOLD);
+  CHECK(KIND(sg_press_tick(&p, 9000)) == SG_RAW_NONE);
+  /* Exactly five seconds is a hold. */
+  memset(&p, 0, sizeof p);
+  CHECK(KIND(sg_press_touch(&p, 1, 1, 1, 0)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 5000)) == SG_RAW_HOLD);
+  CHECK(KIND(sg_press_touch(&p, 1, 1, 1, 10000)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 14999)) == SG_RAW_TOUCH);
+  /* A second lift is nothing. */
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 15100)) == SG_RAW_NONE);
+  /* A second "down" without an "up" (the up was lost) is the same press: it neither starts over nor acts again. */
+  memset(&p, 0, sizeof p);
+  CHECK(KIND(sg_press_button(&p, 1, 0)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_tick(&p, 5000)) == SG_RAW_HOLD);
+  CHECK(KIND(sg_press_button(&p, 1, 5100)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_tick(&p, 9000)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_button(&p, 0, 9100)) == SG_RAW_NONE);
+  memset(&p, 0, sizeof p);
+  CHECK(KIND(sg_press_button(&p, 1, 0)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_button(&p, 1, 4000)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_button(&p, 0, 4500)) == SG_RAW_BUTTON_LONG);
+  /* A finger or the hold key that went away with its device pressed nothing. */
+  memset(&p, 0, sizeof p);
+  CHECK(KIND(sg_press_touch(&p, 1, 9, 9, 0)) == SG_RAW_NONE);
+  sg_press_drop(&p);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 100)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_keyboard(&p, SG_KEYC_HOLD, 1, 200)) == SG_RAW_NONE);
+  sg_press_drop(&p);
+  CHECK(KIND(sg_press_tick(&p, 9000)) == SG_RAW_NONE);
+
+  /* What an input means on a screen (spec/device.md, section 8.1). */
+  {
+    int focus = 0;
+    /* No buttons: only a tap is anything. */
+    CHECK(sg_press_meaning(SG_RAW_SELECT, 0, 0, 0, &focus) == SG_IN_NONE);
+    CHECK(sg_press_meaning(SG_RAW_FOCUS_NEXT, 0, 0, 0, &focus) == SG_IN_NONE && focus == 0);
+    CHECK(sg_press_meaning(SG_RAW_TAP, 0, 0, 0, &focus) == SG_IN_TAP);
+    CHECK(sg_press_meaning(SG_RAW_BUTTON_SHORT, 0, 0, 0, &focus) == SG_IN_TAP);
+    CHECK(sg_press_meaning(SG_RAW_BUTTON_LONG, 0, 0, 0, &focus) == SG_IN_NONE);
+    CHECK(sg_press_meaning(SG_RAW_TOUCH, 0, 0, 0, &focus) == SG_IN_TAP);
+    CHECK(sg_press_meaning(SG_RAW_HOLD, 0, 0, 0, &focus) == SG_IN_HOLD);
+    /* One button: nowhere for the focus to go; choosing is the primary. */
+    CHECK(sg_press_meaning(SG_RAW_FOCUS_NEXT, 1, 0, 0, &focus) == SG_IN_NONE && focus == 0);
+    CHECK(sg_press_meaning(SG_RAW_BUTTON_SHORT, 1, 0, 0, &focus) == SG_IN_NONE && focus == 0);
+    CHECK(sg_press_meaning(SG_RAW_SELECT, 1, 0, 0, &focus) == SG_IN_PRIMARY);
+    CHECK(sg_press_meaning(SG_RAW_BUTTON_LONG, 1, 0, 0, &focus) == SG_IN_PRIMARY);
+    CHECK(sg_press_meaning(SG_RAW_TOUCH, 1, 0, 1, &focus) == SG_IN_PRIMARY);
+    CHECK(sg_press_meaning(SG_RAW_TOUCH, 1, 0, 2, &focus) == SG_IN_TAP);
+    /* Two buttons: the focus starts on the primary and moves there and back. */
+    CHECK(sg_press_meaning(SG_RAW_SELECT, 1, 1, 0, &focus) == SG_IN_PRIMARY);
+    CHECK(sg_press_meaning(SG_RAW_FOCUS_NEXT, 1, 1, 0, &focus) == SG_IN_NONE && focus == 1);
+    CHECK(sg_press_meaning(SG_RAW_SELECT, 1, 1, 0, &focus) == SG_IN_SECONDARY);
+    CHECK(sg_press_meaning(SG_RAW_BUTTON_LONG, 1, 1, 0, &focus) == SG_IN_SECONDARY);
+    CHECK(sg_press_meaning(SG_RAW_BUTTON_SHORT, 1, 1, 0, &focus) == SG_IN_NONE && focus == 0);
+    CHECK(sg_press_meaning(SG_RAW_TOUCH, 1, 1, 2, &focus) == SG_IN_SECONDARY);
+    CHECK(sg_press_meaning(SG_RAW_TAP, 1, 1, 0, &focus) == SG_IN_TAP);
+    /* A focus left on a button that is not there chooses the primary. */
+    focus = 1;
+    CHECK(sg_press_meaning(SG_RAW_SELECT, 1, 0, 0, &focus) == SG_IN_PRIMARY);
+  }
 
   printf("%d checks, %d failed\n", checked, failed);
   return failed ? 1 : 0;

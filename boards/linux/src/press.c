@@ -10,7 +10,10 @@ static sg_raw_input of(sg_raw_kind kind) {
   return in;
 }
 
+/* A "down" for something that is already down (its "up" was lost on the way) is the same press: it does not start
+ * the time over, and a hold already reported stays reported. */
 static void begin(sg_press *p, uint64_t now_ms) {
+  if (p->down) return;
   p->down = 1;
   p->spent = 0;
   p->since_ms = now_ms;
@@ -33,7 +36,12 @@ sg_raw_input sg_press_tick(sg_press *p, uint64_t now_ms) {
 sg_raw_input sg_press_keyboard(sg_press *hold_key, sg_key_class key, int value, uint64_t now_ms) {
   if (key == SG_KEYC_HOLD) {
     if (value == 1) begin(hold_key, now_ms);
-    if (value == 0) sg_press_drop(hold_key);
+    if (value == 0) {
+      /* Five seconds is a hold even when sg_press_tick was not asked before the key came up. */
+      int due = hold_key->down && !hold_key->spent && held_for(hold_key, now_ms) >= SG_PRESS_HOLD_MS;
+      sg_press_drop(hold_key);
+      if (due) return of(SG_RAW_HOLD);
+    }
     return none();
   }
   /* Only the moment a key goes down counts: a repeat is the same press. */
@@ -65,7 +73,7 @@ sg_raw_input sg_press_button(sg_press *button, int value, uint64_t now_ms) {
 
 sg_raw_input sg_press_touch(sg_press *finger, int down, int32_t x, int32_t y, uint64_t now_ms) {
   if (down) {
-    if (!finger->down) begin(finger, now_ms);
+    begin(finger, now_ms);
     finger->x = x;
     finger->y = y;
     return none();
@@ -77,5 +85,31 @@ sg_raw_input sg_press_touch(sg_press *finger, int down, int32_t x, int32_t y, ui
     sg_press_drop(finger);
     if (!was_down || spent) return none();
     return held >= SG_PRESS_HOLD_MS ? of(SG_RAW_HOLD) : in;
+  }
+}
+
+sg_input sg_press_meaning(sg_raw_kind kind, int has_primary, int has_secondary, int hit, int *focus_secondary) {
+  const int buttons = has_primary || has_secondary, two = has_primary && has_secondary;
+  /* The focus is only ever on a button that is there. */
+  const int on_secondary = *focus_secondary && has_secondary;
+  switch (kind) {
+    case SG_RAW_FOCUS_NEXT:
+      if (two) *focus_secondary = !on_secondary;
+      return SG_IN_NONE;
+    case SG_RAW_SELECT:
+    case SG_RAW_BUTTON_LONG:
+      if (!buttons) return SG_IN_NONE;
+      return on_secondary ? SG_IN_SECONDARY : SG_IN_PRIMARY;
+    case SG_RAW_BUTTON_SHORT:
+      if (!buttons) return SG_IN_TAP;
+      if (two) *focus_secondary = !on_secondary;
+      return SG_IN_NONE;
+    case SG_RAW_TAP: return SG_IN_TAP;
+    case SG_RAW_HOLD: return SG_IN_HOLD;
+    case SG_RAW_TOUCH:
+      if (hit == 1 && has_primary) return SG_IN_PRIMARY;
+      if (hit == 2 && has_secondary) return SG_IN_SECONDARY;
+      return SG_IN_TAP;
+    default: return SG_IN_NONE;
   }
 }

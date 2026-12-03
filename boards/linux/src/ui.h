@@ -24,6 +24,8 @@ typedef struct {
 int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len);
 /* Builds the screen again only when something on it changed. */
 void sg_ui_draw(const sg_ui_frame *frame);
+/* What is on the screen is not what was drawn (something else blanked it): the next sg_ui_draw draws it all. */
+void sg_ui_forget(void);
 /* For tests: the name of the first thing on the screen that does not fit where it is; 0 when everything fits. */
 int sg_ui_overflowing(char *where, size_t cap);
 /* For tests: the text of the label of that name as it stands on the screen (after cutting); 0 when there is none. */
@@ -41,4 +43,6 @@ lv_display_t *sg_backend_headless(int32_t width, int32_t height, uint8_t *rgb);
 lv_display_t *sg_backend_drm(void);
 /* Blanks the screen and gives it back. */
 void sg_backend_drm_close(void);
+/* Black, at once, from any thread: for a watcher that finds the loop not turning. */
+void sg_backend_drm_blank(void);
 #endif

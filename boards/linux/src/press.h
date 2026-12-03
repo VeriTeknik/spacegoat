@@ -34,6 +34,10 @@ sg_raw_input sg_press_button(sg_press *button, int value, uint64_t now_ms);
 sg_raw_input sg_press_touch(sg_press *finger, int down, int32_t x, int32_t y, uint64_t now_ms);
 /* Call often: reports the hold at the moment it becomes one, once. */
 sg_raw_input sg_press_tick(sg_press *press, uint64_t now_ms);
+/* What an input means on the screen that is up (spec/device.md, section 8.1). `hit`: for a touch, 1 on the primary
+ * button, 2 on the secondary, 0 elsewhere. `focus_secondary` is the caller's: moved here, reset by the caller when
+ * the screen changes. */
+sg_input sg_press_meaning(sg_raw_kind kind, int has_primary, int has_secondary, int hit, int *focus_secondary);
 /* The device went away while it was held: nothing was pressed. */
 void sg_press_drop(sg_press *press);
 #endif

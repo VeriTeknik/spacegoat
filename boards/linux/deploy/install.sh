@@ -1,24 +1,36 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Installs a built sg-display as a service on this machine. Run as root, from boards/linux, after building:
+# Installs a built sg-display as a service on this machine. Run as root, after building in boards/linux:
 #   cmake -S . -B build-drm -DSG_BACKEND=drm -DCMAKE_BUILD_TYPE=Release && cmake --build build-drm
 #   sudo sh deploy/install.sh https://hub.example
 # It makes a user that owns nothing but the device's state, and starts nothing by itself: see the last lines.
 set -eu
+here="$(cd "$(dirname "$0")/.." && pwd)"
 hub="${1:-}"
-case "$hub" in https://*) ;; *) echo "usage: sh deploy/install.sh https://host[:port]" >&2; exit 2 ;; esac
+# https://host[:port] and nothing else: this value is written into a file the device trusts.
+if ! printf '%s' "$hub" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$'; then
+  echo "usage: sh deploy/install.sh https://host[:port]" >&2
+  exit 2
+fi
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
-[ -x build-drm/sg-display ] || { echo "build first: build-drm/sg-display is missing" >&2; exit 2; }
+[ -x "$here/build-drm/sg-display" ] || { echo "build first: $here/build-drm/sg-display is missing" >&2; exit 2; }
 
 id spacegoat-display >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin spacegoat-display
-install -m 0755 -o root -g root build-drm/sg-display /usr/local/bin/sg-display
+install -m 0755 -o root -g root "$here/build-drm/sg-display" /usr/local/bin/sg-display
 install -d -m 0755 -o root -g root /etc/spacegoat
 if [ ! -e /etc/spacegoat/display.conf ]; then
   printf 'hub = %s\nlang = tr\n' "$hub" > /etc/spacegoat/display.conf
+  chown root:root /etc/spacegoat/display.conf
   chmod 0644 /etc/spacegoat/display.conf
+elif ! grep -Eq "^hub *= *$hub\$" /etc/spacegoat/display.conf; then
+  echo "note: /etc/spacegoat/display.conf exists and names another hub; it was left as it is. Edit it to change the hub."
 fi
-install -m 0644 -o root -g root deploy/spacegoat-display.service /etc/systemd/system/spacegoat-display.service
+install -m 0644 -o root -g root "$here/deploy/spacegoat-display.service" /etc/systemd/system/spacegoat-display.service
 systemctl daemon-reload
-echo "installed. To start it now and at every boot (it takes the screen from the login prompt on tty1):"
-echo "  systemctl enable --now spacegoat-display"
+if systemctl is-active --quiet spacegoat-display; then
+  echo "installed. The service is running the old program until:  systemctl restart spacegoat-display"
+else
+  echo "installed. To start it now and at every boot (it takes the screen from the login prompt on tty1):"
+  echo "  systemctl enable --now spacegoat-display"
+fi
 echo "To give the screen back:  systemctl disable --now spacegoat-display && systemctl start getty@tty1"

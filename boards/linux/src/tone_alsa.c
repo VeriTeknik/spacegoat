@@ -5,6 +5,8 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <time.h>
 
 #include "sg/core.h"
 
@@ -23,6 +25,8 @@ static const note reminder[] = {{988, 120, 0}};
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
 static unsigned waiting; /* bits not yet played */
+static time_t asked_at; /* when the oldest of them was asked for */
+#define STALE_S 5 /* a sound that could not be made in time is not made later: a "critical" minutes late is a lie */
 static char device[64] = "default";
 static int started;
 
@@ -32,6 +36,7 @@ static void play(snd_pcm_t *pcm, const note *notes, size_t count) {
   for (i = 0; i < count; i++) {
     size_t n = (size_t)RATE * notes[i].ms / 1000u, gap = (size_t)RATE * notes[i].gap_ms / 1000u, k, fade = RATE / 200;
     if (n > sizeof samples / sizeof samples[0]) n = sizeof samples / sizeof samples[0];
+    if (gap > sizeof samples / sizeof samples[0]) gap = sizeof samples / sizeof samples[0];
     for (k = 0; k < n; k++) {
       double level = 0.35;
       /* A short ramp at both ends: a tone that starts at full level clicks. */
@@ -56,9 +61,13 @@ static void *sound(void *arg) {
     while (!waiting) pthread_cond_wait(&wake, &lock);
     bits = waiting;
     waiting = 0;
+    if (time(NULL) - asked_at > STALE_S) bits = 0;
     pthread_mutex_unlock(&lock);
+    if (!bits) continue;
     /* Opened for each sound and closed after it: the output is not held while the device is quiet. */
-    if (snd_pcm_open(&pcm, device, SND_PCM_STREAM_PLAYBACK, 0) < 0) continue;
+    /* An output that is busy is not waited for. */
+    if (snd_pcm_open(&pcm, device, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) < 0) continue;
+    snd_pcm_nonblock(pcm, 0);
     if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16, SND_PCM_ACCESS_RW_INTERLEAVED, 1, RATE, 1, 200000) < 0) {
       snd_pcm_close(pcm);
       continue;
@@ -77,11 +86,18 @@ static void *sound(void *arg) {
 
 void sg_tone_device(const char *name) {
   size_t i, len = name ? strlen(name) : 0;
-  if (!len || len >= sizeof device) return;
+  if (!len) return;
+  if (len >= sizeof device) {
+    fprintf(stderr, "sg: the sound device name is too long; the default output is used\n");
+    return;
+  }
   /* Letters, digits and the punctuation of a device name; nothing that could name a file or a program. */
   for (i = 0; i < len; i++) {
     char c = name[i];
-    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ':' || c == '=' || c == ',' || c == '_' || c == '-')) return;
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ':' || c == '=' || c == ',' || c == '_' || c == '-' || c == '.')) {
+      fprintf(stderr, "sg: the sound device name has a character a device name does not have; the default output is used\n");
+      return;
+    }
   }
   memcpy(device, name, len + 1);
 }
@@ -93,6 +109,7 @@ void sg_tone_play(unsigned tones) {
     started = pthread_create(&thread, NULL, sound, NULL) == 0;
     if (started) pthread_detach(thread);
   }
+  if (!waiting) asked_at = time(NULL);
   waiting |= tones;
   pthread_cond_signal(&wake);
   pthread_mutex_unlock(&lock);

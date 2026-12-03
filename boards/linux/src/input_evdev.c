@@ -2,10 +2,13 @@
 /*
  * Every input device the program may read is opened and kept for itself (EVIOCGRAB), so that a key pressed for
  * this screen is not also typed into a console behind it. What a device is, is read from what it can report:
- *   a touch screen reports absolute positions and BTN_TOUCH;
- *   a single button is a "gpio-keys" device (the gpio-key overlay) and reports one or a few keys;
- *   anything else with an Enter key is a keyboard.
- * A device that reports none of these (a mouse, the HDMI remote-control receiver) is left alone.
+ *   a touch screen is a direct-input device that reports absolute positions and BTN_TOUCH;
+ *   the single button is the device whose name the configuration gives, and only if it reports exactly one key
+ *     that is not the power key: an infrared receiver or a board's power button is never taken by its name;
+ *   anything else with an Enter key and a space bar is a keyboard.
+ * A device that is none of these (a mouse, a touch pad, the HDMI remote-control receiver) is left alone.
+ * How long something was held is measured on the kernel's own time stamps, not on when this program got round to
+ * reading: a loop that was busy for a second does not turn a five-second hold into a "choose".
  */
 #include "input_evdev.h"
 
@@ -24,6 +27,7 @@
 #define MAX_DEVICES 8
 #define QUEUE 16
 #define RESCAN_MS 2000u
+#define EVENTS_PER_POLL 256 /* from one device in one turn: a device that floods cannot hold the loop */
 
 typedef enum { KIND_KEYBOARD, KIND_BUTTON, KIND_TOUCH } dev_kind;
 
@@ -34,13 +38,15 @@ typedef struct {
   sg_press press;
   /* touch */
   int32_t min_x, max_x, min_y, max_y, raw_x, raw_y;
-  int touching, moved;
+  int touching, multi, slot;
+  int lost; /* the kernel dropped events: nothing is believed until the next whole report */
 } device;
 
 static device devices[MAX_DEVICES];
 static sg_raw_input queue[QUEUE];
 static unsigned queued, queue_head;
 static int32_t screen_w, screen_h;
+static char button_name[96];
 static uint64_t next_scan_ms;
 
 static uint64_t now_ms(void) {
@@ -86,28 +92,57 @@ static void try_open(const char *node) {
   ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys);
   ioctl(fd, EVIOCGBIT(EV_ABS, sizeof abs_bits), abs_bits);
   ioctl(fd, EVIOCGNAME(sizeof name - 1), name);
+  {
+    unsigned long props[INPUT_PROP_MAX / (8 * sizeof(unsigned long)) + 1] = {0};
+    int key_count = 0;
+    unsigned k;
+    ioctl(fd, EVIOCGPROP(sizeof props), props);
+    for (k = 0; k < KEY_MAX; k++) if (has_bit(keys, k)) key_count++;
+    if (button_name[0] && strcmp(name, button_name) == 0) {
+      if (!has_bit(ev, EV_KEY) || key_count != 1 || has_bit(keys, KEY_POWER)) {
+        fprintf(stderr, "sg: input %s: named as the button, but it must report exactly one key and not the power key\n", node);
+        close(fd);
+        return;
+      }
+      memset(d, 0, sizeof *d);
+      d->kind = KIND_BUTTON;
+      goto take;
+    }
+    if (!has_bit(props, INPUT_PROP_DIRECT) && has_bit(ev, EV_ABS) && has_bit(keys, BTN_TOUCH)) { close(fd); return; } /* a touch pad */
+  }
   memset(d, 0, sizeof *d);
   d->fd = -1; /* free until the device is really taken: 0 is a file of its own (the console) */
   if (has_bit(ev, EV_ABS) && has_bit(keys, BTN_TOUCH) && (has_bit(abs_bits, ABS_X) || has_bit(abs_bits, ABS_MT_POSITION_X))) {
     int mt = !has_bit(abs_bits, ABS_X);
     if (ioctl(fd, EVIOCGABS(mt ? ABS_MT_POSITION_X : ABS_X), &ax) < 0 || ioctl(fd, EVIOCGABS(mt ? ABS_MT_POSITION_Y : ABS_Y), &ay) < 0 ||
-        ax.maximum <= ax.minimum || ay.maximum <= ay.minimum) { close(fd); return; }
+        ax.maximum <= ax.minimum || ay.maximum <= ay.minimum) { close(fd); d->fd = -1; return; }
     d->kind = KIND_TOUCH;
     d->min_x = ax.minimum;
     d->max_x = ax.maximum;
     d->min_y = ay.minimum;
     d->max_y = ay.maximum;
-  } else if (strstr(name, "gpio") != NULL && has_bit(ev, EV_KEY)) {
-    d->kind = KIND_BUTTON;
+    d->multi = mt;
+    /* The kernel does not send a value again that did not change: the first touch starts from where the device
+     * says it is. */
+    d->raw_x = ax.value;
+    d->raw_y = ay.value;
   } else if (has_bit(ev, EV_KEY) && has_bit(keys, KEY_ENTER) && has_bit(keys, KEY_SPACE)) {
     d->kind = KIND_KEYBOARD;
   } else {
     close(fd);
+    d->fd = -1;
     return;
   }
+take:
   /* Without the grab a key would also reach whatever else reads the device; a device that cannot be had alone is
    * not used. */
-  if (ioctl(fd, EVIOCGRAB, 1) < 0) { close(fd); return; }
+  if (ioctl(fd, EVIOCGRAB, 1) < 0) { close(fd); d->fd = -1; return; }
+  {
+    /* Time stamps on the clock the press lengths are measured on. A device that cannot do this is not used:
+     * its times would mean nothing here. */
+    int clock_id = CLOCK_MONOTONIC;
+    if (ioctl(fd, EVIOCSCLOCKID, &clock_id) < 0) { close(fd); d->fd = -1; return; }
+  }
   d->fd = fd;
   snprintf(d->node, sizeof d->node, "%s", node);
   fprintf(stderr, "sg: input %s: %s\n", node, d->kind == KIND_TOUCH ? "touch" : d->kind == KIND_BUTTON ? "button" : "keyboard");
@@ -142,7 +177,21 @@ static int32_t scale(int32_t raw, int32_t lo, int32_t hi, int32_t size) {
   return (int32_t)v;
 }
 
-static void on_event(device *d, const struct input_event *e, uint64_t now) {
+static void on_event(device *d, const struct input_event *e) {
+  /* When it happened, by the kernel, on the same clock as now_ms(). */
+  const uint64_t now = (uint64_t)e->input_event_sec * 1000u + (uint64_t)e->input_event_usec / 1000u;
+  if (e->type == EV_SYN && e->code == SYN_DROPPED) {
+    /* Events were lost, perhaps the release of what is held. What was held was not pressed, and nothing is
+     * believed until the device has sent a whole report again. */
+    sg_press_drop(&d->press);
+    d->touching = 0;
+    d->lost = 1;
+    return;
+  }
+  if (d->lost) {
+    if (e->type == EV_SYN && e->code == SYN_REPORT) d->lost = 0;
+    return;
+  }
   switch (d->kind) {
     case KIND_KEYBOARD:
       if (e->type == EV_KEY) push(sg_press_keyboard(&d->press, class_of(e->code), e->value, now));
@@ -151,8 +200,10 @@ static void on_event(device *d, const struct input_event *e, uint64_t now) {
       if (e->type == EV_KEY) push(sg_press_button(&d->press, e->value, now));
       break;
     case KIND_TOUCH:
-      if (e->type == EV_ABS && (e->code == ABS_X || e->code == ABS_MT_POSITION_X)) d->raw_x = e->value;
-      else if (e->type == EV_ABS && (e->code == ABS_Y || e->code == ABS_MT_POSITION_Y)) d->raw_y = e->value;
+      /* One finger: the first slot of a multi-touch device, or the single-touch axes; never a mix of two. */
+      if (e->type == EV_ABS && e->code == ABS_MT_SLOT) d->slot = e->value;
+      else if (e->type == EV_ABS && e->code == (d->multi ? ABS_MT_POSITION_X : ABS_X)) { if (!d->multi || d->slot == 0) d->raw_x = e->value; }
+      else if (e->type == EV_ABS && e->code == (d->multi ? ABS_MT_POSITION_Y : ABS_Y)) { if (!d->multi || d->slot == 0) d->raw_y = e->value; }
       else if (e->type == EV_KEY && e->code == BTN_TOUCH) d->touching = e->value != 0;
       else if (e->type == EV_SYN && e->code == SYN_REPORT) {
         /* One report: the position and whether the finger is down belong together. */
@@ -162,8 +213,9 @@ static void on_event(device *d, const struct input_event *e, uint64_t now) {
   }
 }
 
-void sg_input_open(int32_t width, int32_t height) {
+void sg_input_open(int32_t width, int32_t height, const char *button) {
   int i;
+  snprintf(button_name, sizeof button_name, "%s", button ? button : "");
   for (i = 0; i < MAX_DEVICES; i++) devices[i].fd = -1;
   screen_w = width;
   screen_h = height;
@@ -183,9 +235,14 @@ sg_raw_input sg_input_poll(void) {
     struct input_event events[16];
     ssize_t n;
     if (d->fd < 0) continue;
-    while ((n = read(d->fd, events, sizeof events)) > 0) {
-      size_t k, count = (size_t)n / sizeof events[0];
-      for (k = 0; k < count; k++) on_event(d, &events[k], now);
+    {
+      size_t seen = 0;
+      while (seen < EVENTS_PER_POLL && (n = read(d->fd, events, sizeof events)) > 0) {
+        size_t k, count = (size_t)n / sizeof events[0];
+        for (k = 0; k < count; k++) on_event(d, &events[k]);
+        seen += count;
+      }
+      if (seen >= EVENTS_PER_POLL) n = 1; /* more is waiting; it is read next turn */
     }
     if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
       /* Unplugged. What it was holding was not pressed. */

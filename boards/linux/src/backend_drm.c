@@ -74,7 +74,7 @@ lv_display_t *sg_backend_drm(void) {
   drmModeModeInfo mode;
   struct drm_mode_create_dumb create;
   struct drm_mode_map_dumb map;
-  lv_display_t *disp;
+  lv_display_t *disp, *created = NULL;
   uint64_t has_dumb = 0;
   int i, fd = open_card(&res, &conn);
   if (fd < 0) return NULL;
@@ -121,6 +121,7 @@ lv_display_t *sg_backend_drm(void) {
 
   disp = lv_display_create(mode.hdisplay, mode.vdisplay);
   if (!disp) goto fail;
+  created = disp;
   lv_display_set_color_format(disp, LV_COLOR_FORMAT_XRGB8888);
   /* Drawn straight into the buffer on the screen. A line of that buffer may be longer than the picture is wide:
    * LVGL is told the buffer as it is. */
@@ -136,8 +137,14 @@ lv_display_t *sg_backend_drm(void) {
 
 fail:
   fprintf(stderr, "sg: the display could not be set up: %s\n", strerror(errno));
+  if (created) lv_display_delete(created); /* before its buffer goes */
   sg_backend_drm_close();
   return NULL;
+}
+
+void sg_backend_drm_blank(void) {
+  uint8_t *map = out.map;
+  if (map) memset(map, 0, out.size);
 }
 
 void sg_backend_drm_close(void) {

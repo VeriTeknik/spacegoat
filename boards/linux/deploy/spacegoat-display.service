@@ -5,6 +5,8 @@ Description=SpaceGoat display device
 Documentation=https://github.com/VeriTeknik/spacegoat
 After=systemd-user-sessions.service getty@tty1.service
 Conflicts=getty@tty1.service
+# Never given up on: a screen that was off at boot is tried again for as long as it takes.
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/local/bin/sg-display /etc/spacegoat/display.conf
@@ -12,11 +14,14 @@ User=spacegoat-display
 Group=spacegoat-display
 SupplementaryGroups=video render input audio
 Restart=always
-RestartSec=2
-# A loop that hangs is restarted: an old status must not stand on the screen.
+RestartSec=5
+# A loop that hangs is restarted. The program also blanks its own screen after three seconds without a turn; this
+# is for what that cannot see (the whole program stopped).
 Type=notify
 NotifyAccess=main
-WatchdogSec=20
+WatchdogSec=10
+# No core file: it would hold the device key and the company's status.
+LimitCORE=0
 
 # The key and the pairing: made here, mode 0700, never by the program.
 StateDirectory=spacegoat-display
@@ -31,9 +36,11 @@ TTYReset=yes
 TTYVHangup=yes
 TTYVTDisallocate=yes
 
-# It connects out and accepts nothing. The first line is enforced by seccomp and needs nothing from the kernel
-# build; the next two need cgroup v2 with BPF and do nothing without it.
+# It connects out and accepts nothing. The first two lines are enforced by seccomp and need nothing from the kernel
+# build (io_uring is refused whole: it can listen and accept without those system calls); the last one needs
+# cgroup v2 with BPF and does nothing without it.
 SystemCallFilter=~listen accept accept4
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 SocketBindDeny=any
 
