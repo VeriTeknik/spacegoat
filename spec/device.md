@@ -300,3 +300,49 @@ Each message is one line that ends in a line feed; a line longer than a card can
 - The answers depend only on what the card program holds; they say nothing about the display, the device or its status.
 - The display checks every card again as if nothing had been checked, reads only so much in one turn of its loop, and sends nothing that is read.
 
+### 9.5 Cards over a network
+
+A device may also take cards from other machines of the network it sits on.
+This is a door into the device, and it is treated as one:
+
+- It is closed until a person opens it at the device, and only a person at the device can open or close it, add a sender or remove one. Nothing that arrives over a network, and nothing the hub service says, does any of these.
+- While it is open, every screen says so.
+- The program that listens is the one that takes cards (9.3), never the one that holds the device key.
+- It takes cards and gives nothing back: no answer has a body, and no request reads anything.
+
+**The request.** TCP port 8765, HTTP/1.1 without TLS, one request per connection:
+
+| | |
+|---|---|
+| `PUT /cards/<id>` | show this card; the body is the JSON of 9.1 |
+| `DELETE /cards/<id>` | take that card off; no body |
+
+with three headers:
+
+| Header | Value |
+|---|---|
+| `X-SG-Sender` | the sender's name: 8 characters of `a-z` and `0-9`, made by the device |
+| `X-SG-Timestamp` | Unix time in milliseconds, in digits |
+| `X-SG-Signature` | 64 lower-case hex digits: `HMAC-SHA256(secret, "sg-card/v1\n" METHOD " " path "\n" timestamp "\n" sha256hex(body))` |
+
+The secret is 16 random bytes made by the device and shown once on its screen, as 32 hex digits.
+`Content-Length` is required for a `PUT` (1 to 1024). There is no query, no other verb, no `Transfer-Encoding`; lines end in CR LF.
+Vectors: [`vectors/card-signing.json`](vectors/card-signing.json).
+
+**When a request is believed.** Its signature is right for its exact verb, path, time and body, compared in constant time; its time is within 300 seconds of the device's clock; and its time is later than that of the last request taken from the same sender.
+What the device remembers of that last request does not outlive the program: when it starts it takes nothing older than the moment it first knows the time, and while the device's clock is not synchronised it takes nothing at all.
+
+**The answers.** A status line and no body:
+
+| Status | Meaning |
+|---|---|
+| 204 | taken (or cleared) |
+| 400 | signed rightly, but the body is not a card |
+| 409 | signed rightly, but eight cards are held |
+| 401 | anything else: not a request of this section, an unknown sender, a wrong signature, a time that is not believed. Always the same answer; which of these it was is not said |
+| 429 | more than 30 requests from this address this minute; said before anything of the request is read |
+
+A request that is not whole within 2 seconds is dropped without an answer. At most 4 connections are served at a time, and only from addresses of a local network (private and link-local ranges); anyone else is not answered.
+
+**What this does not protect.** There is no TLS: the text of a card can be read by anyone on the same network, and it is on a screen in a room anyway. The secret itself never travels. Whoever holds a sender's secret can put any text on the screen as a card, and can keep the card service busy; they cannot read anything from the device, and they cannot reach the program that holds the device key.
+

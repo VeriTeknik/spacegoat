@@ -53,6 +53,16 @@ static struct {
   uint64_t cards_retry_ms;
   size_t cards_used;
   char cards_line[SG_CARD_BODY_MAX + SG_CARD_ID_MAX + 32];
+  /* Cards from the network, as the card service says they stand; and the menu at the device that changes it. */
+  int net_open, sender_count;
+  char senders[4][SG_CARDNET_SENDER_LEN + 1];
+  char secret_id[SG_CARDNET_SENDER_LEN + 1], secret[2 * SG_CARDNET_SECRET_LEN + 8]; /* shown once, then wiped */
+  enum { MENU_CLOSED, MENU_MAIN, MENU_WAIT_SECRET, MENU_SECRET, MENU_SENDERS } menu;
+  int menu_focus;
+  uint64_t menu_until_ms;
+  sg_ui_menu menu_view;
+  char menu_text[SG_UI_MENU_ITEMS + SG_UI_MENU_LINES][96];
+  enum { DO_NOTHING, DO_NET, DO_ADD, DO_SENDERS, DO_RESET, DO_CLOSE, DO_DONE, DO_BACK, DO_REMOVE } menu_does[SG_UI_MENU_ITEMS];
 } app;
 
 static void *worker(void *arg) {
@@ -157,6 +167,10 @@ static int net_up(void) {
 
 /* Without its source there are no cards: what the service handed over goes when the connection does. */
 static void cards_lost(uint64_t now_ms) {
+  /* What was known about the network door went with the connection. */
+  app.net_open = 0;
+  app.sender_count = 0;
+  sg_wipe(app.senders, sizeof app.senders);
   if (app.cards_fd >= 0) close(app.cards_fd);
   app.cards_fd = -1;
   app.cards_used = 0;
@@ -167,7 +181,40 @@ static void cards_lost(uint64_t now_ms) {
 
 /* One line from the card service. Everything is checked again here, as if the service had checked nothing. */
 static void cards_line(char *line, uint64_t now_s) {
-  if (strncmp(line, "clear ", 6) == 0) {
+  if (strncmp(line, "state ", 6) == 0) {
+    /* state on|off <sender> <sender> ... */
+    char *p = line + 6, *next;
+    app.net_open = strncmp(p, "on", 2) == 0 && (p[2] == ' ' || p[2] == 0);
+    app.sender_count = 0;
+    sg_wipe(app.senders, sizeof app.senders);
+    for (p = strchr(p, ' '); p && app.sender_count < 4; p = next) {
+      p++;
+      next = strchr(p, ' ');
+      if (next) *next = 0;
+      if (sg_cardnet_sender_ok(p)) memcpy(app.senders[app.sender_count++], p, SG_CARDNET_SENDER_LEN + 1);
+      if (next) *next = ' ';
+    }
+  } else if (strncmp(line, "secret ", 7) == 0) {
+    /* secret <sender> <32 hex digits>: taken only when a person at the device has just asked for one. */
+    char *id = line + 7, *hex = strchr(id, ' ');
+    if (app.menu == MENU_WAIT_SECRET && hex && hex - id == SG_CARDNET_SENDER_LEN && strlen(hex + 1) == 2 * SG_CARDNET_SECRET_LEN) {
+      size_t i, n = 0;
+      *hex++ = 0;
+      if (sg_cardnet_sender_ok(id)) {
+        memcpy(app.secret_id, id, sizeof app.secret_id);
+        /* In groups of four, on two lines, as it is easiest read off a screen. */
+        for (i = 0; hex[i] && n + 2 < sizeof app.secret; i++) {
+          if (i && i % 16 == 0) app.secret[n++] = '\n';
+          else if (i && i % 4 == 0) app.secret[n++] = ' ';
+          app.secret[n++] = hex[i];
+        }
+        app.secret[n] = 0;
+        app.menu = MENU_SECRET;
+        app.menu_focus = 0;
+      }
+    }
+    sg_wipe(line, strlen(line));
+  } else if (strncmp(line, "clear ", 6) == 0) {
     (void)sg_cards_clear(&app.cards, line + 6);
   } else if (strncmp(line, "set ", 4) == 0) {
     /* set <id> <seconds left> <json> */
@@ -242,6 +289,152 @@ static void cards_pump(uint64_t now_ms) {
   }
 }
 
+/* ---- the menu at the device ---- */
+
+#define MENU_IDLE_MS 60000u
+
+/* One of the four things the display may say to the card service. Never waited for. */
+static void cards_say(const char *command) {
+  char line[40];
+  int n = snprintf(line, sizeof line, "%s\n", command);
+  if (app.cards_fd < 0 || n <= 0 || (size_t)n >= sizeof line) return;
+  (void)send(app.cards_fd, line, (size_t)n, MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
+static void menu_close(void) {
+  app.menu = MENU_CLOSED;
+  /* A secret is on the screen once; when the screen goes, so does it. */
+  sg_wipe(app.secret, sizeof app.secret);
+  sg_wipe(app.secret_id, sizeof app.secret_id);
+}
+
+/* The first address another machine could reach this one at, for the person who is setting a sender up. */
+static void own_address(char *out, size_t cap) {
+  struct ifaddrs *list, *it;
+  out[0] = 0;
+  if (getifaddrs(&list) != 0) return;
+  for (it = list; it && !out[0]; it = it->ifa_next) {
+    if (!it->ifa_addr || it->ifa_addr->sa_family != AF_INET || !(it->ifa_flags & IFF_UP) || (it->ifa_flags & IFF_LOOPBACK)) continue;
+    {
+      const struct sockaddr_in *a = (const struct sockaddr_in *)(const void *)it->ifa_addr;
+      const unsigned char *b = (const unsigned char *)&a->sin_addr;
+      snprintf(out, cap, "%u.%u.%u.%u:8765", b[0], b[1], b[2], b[3]);
+    }
+  }
+  freeifaddrs(list);
+}
+
+/* What the menu shows now, from how things stand now. Returns NULL when it is closed. */
+static const sg_ui_menu *menu_build(void) {
+  sg_ui_menu *m = &app.menu_view;
+  sg_lang lang = app.config.lang;
+  int n = 0, i;
+  if (app.menu == MENU_CLOSED) return NULL;
+  memset(m, 0, sizeof *m);
+  m->big_line = -1;
+  if (app.menu == MENU_SECRET) {
+    char address[32];
+    own_address(address, sizeof address);
+    m->title = sg_text_of(lang, SG_T_SENDER_NEW_TITLE);
+    m->lines[0] = sg_text_of(lang, SG_T_SENDER_NEW_BODY);
+    snprintf(app.menu_text[0], sizeof app.menu_text[0], sg_text_of(lang, SG_T_SENDER_ID), app.secret_id);
+    m->lines[1] = app.menu_text[0];
+    m->lines[2] = app.secret;
+    m->big_line = 2;
+    if (address[0]) {
+      snprintf(app.menu_text[1], sizeof app.menu_text[1], sg_text_of(lang, SG_T_SENDER_ADDRESS), address);
+      m->lines[3] = app.menu_text[1];
+    }
+    m->items[n] = sg_text_of(lang, SG_T_SENDER_DONE);
+    app.menu_does[n++] = DO_DONE;
+  } else if (app.menu == MENU_SENDERS) {
+    m->title = sg_text_of(lang, SG_T_SENDERS_TITLE);
+    for (i = 0; i < app.sender_count; i++) {
+      snprintf(app.menu_text[i], sizeof app.menu_text[i], sg_text_of(lang, SG_T_SENDER_REMOVE), app.senders[i]);
+      m->items[n] = app.menu_text[i];
+      app.menu_does[n++] = DO_REMOVE;
+    }
+    m->items[n] = sg_text_of(lang, SG_T_MENU_BACK);
+    app.menu_does[n++] = DO_BACK;
+  } else {
+    m->title = sg_text_of(lang, SG_T_MENU_TITLE);
+    if (app.cards_fd >= 0) {
+      m->items[n] = sg_text_of(lang, app.net_open ? SG_T_MENU_NET_ON : SG_T_MENU_NET_OFF);
+      app.menu_does[n++] = DO_NET;
+      if (app.sender_count < 4) {
+        m->items[n] = sg_text_of(lang, SG_T_MENU_SENDER_ADD);
+        app.menu_does[n++] = DO_ADD;
+      }
+      if (app.sender_count > 0) {
+        m->items[n] = sg_text_of(lang, SG_T_MENU_SENDERS);
+        app.menu_does[n++] = DO_SENDERS;
+      }
+    } else if (app.config.cards_socket[0]) {
+      m->lines[0] = sg_text_of(lang, SG_T_MENU_NO_SERVICE);
+    }
+    m->items[n] = sg_text_of(lang, SG_T_RESET_BUTTON);
+    app.menu_does[n++] = DO_RESET;
+    m->items[n] = sg_text_of(lang, SG_T_MENU_CLOSE);
+    app.menu_does[n++] = DO_CLOSE;
+  }
+  m->count = n;
+  /* The list can grow or shrink under the focus (a sender was added); the focus stays on something that is there. */
+  if (app.menu_focus >= n || app.menu_focus < 0) app.menu_focus = n - 1;
+  m->focus = app.menu_focus;
+  return m;
+}
+
+/* What the person did while the menu was open. Nothing of it reaches the screen flow, except the one item that
+ * asks the flow for its reset question. */
+static void menu_input(const sg_raw_input *raw, uint64_t now_ms) {
+  int choose = -1;
+  (void)menu_build(); /* the items as they stand, so that a choice is of what is there */
+  switch (raw->kind) {
+    case SG_RAW_FOCUS_NEXT:
+    case SG_RAW_BUTTON_SHORT: app.menu_focus = (app.menu_focus + 1) % app.menu_view.count; break;
+    case SG_RAW_SELECT:
+    case SG_RAW_BUTTON_LONG: choose = app.menu_focus; break;
+    case SG_RAW_TOUCH: choose = sg_ui_menu_item_at(raw->x, raw->y); break;
+    case SG_RAW_HOLD: menu_close(); return;
+    default: break;
+  }
+  app.menu_until_ms = now_ms + MENU_IDLE_MS;
+  if (choose < 0 || choose >= app.menu_view.count) return;
+  switch (app.menu_does[choose]) {
+    case DO_NET: cards_say(app.net_open ? "net off" : "net on"); break;
+    case DO_ADD:
+      cards_say("sender new");
+      app.menu = MENU_WAIT_SECRET; /* the secret comes back in a moment, or the menu is as it was */
+      app.menu_until_ms = now_ms + 3000u;
+      break;
+    case DO_SENDERS:
+      app.menu = MENU_SENDERS;
+      app.menu_focus = app.sender_count; /* "back" */
+      break;
+    case DO_REMOVE: {
+      char command[32];
+      snprintf(command, sizeof command, "sender del %s", app.senders[choose]);
+      cards_say(command);
+      app.menu = MENU_MAIN;
+      app.menu_focus = SG_UI_MENU_ITEMS; /* the last item: "close" */
+      break;
+    }
+    case DO_RESET:
+      menu_close();
+      sg_flow_ask_reset(&app.flow);
+      break;
+    case DO_DONE:
+    case DO_BACK:
+      sg_wipe(app.secret, sizeof app.secret);
+      sg_wipe(app.secret_id, sizeof app.secret_id);
+      app.menu = MENU_MAIN;
+      app.menu_focus = SG_UI_MENU_ITEMS;
+      break;
+    case DO_CLOSE: menu_close(); break;
+    default: break;
+  }
+}
+
 /* The device key: loaded, or made once. 0, or -1 with the reason in `why`. */
 static int load_identity(sg_reason *why) {
   uint8_t seed[33], check[33];
@@ -301,7 +494,7 @@ void sg_app_start(const sg_app_config *config) {
   if ((have_code != SG_STORE_ABSENT && !sg_is_pairing_code(code)) || (have_id != SG_STORE_ABSENT && !sg_is_device_id(device_id)) ||
       (have_confirmed != SG_STORE_ABSENT && !sg_is_device_id(confirmed))) return;
   sg_flow_init(&app.flow, have_code > 0 ? code : NULL, have_id > 0 ? device_id : NULL, have_confirmed > 0 ? confirmed : NULL,
-               random_byte, NULL, 1);
+               random_byte, NULL, 0); /* the hold opens this board's menu; the reset question is one of its items */
   sg_wipe(code, sizeof code);
   if (pthread_create(&app.thread, NULL, worker, NULL) != 0) return;
   app.fatal = SG_REASON_NONE;
@@ -395,7 +588,23 @@ void sg_app_turn(const sg_raw_input *input) {
     /* Whatever the person did keeps the status on the screen for its full time: no card comes up under a hand
      * that is on the keys. */
     acted = did;
-    tick.input = did && app.card_shown ? SG_IN_NONE : to_flow_input(input);
+    if (app.menu != MENU_CLOSED) {
+      /* The menu has the keys. Left alone for a minute, or waiting too long for a secret, it closes itself. */
+      if (did) menu_input(input, tick.mono_ms);
+      else if (tick.mono_ms >= app.menu_until_ms) {
+        if (app.menu == MENU_WAIT_SECRET) app.menu = MENU_MAIN, app.menu_until_ms = tick.mono_ms + MENU_IDLE_MS;
+        else menu_close();
+      }
+      acted = 1;
+      tick.input = SG_IN_NONE;
+    } else if (did && input->kind == SG_RAW_HOLD) {
+      app.menu = MENU_MAIN;
+      app.menu_focus = SG_UI_MENU_ITEMS; /* the last item, "close": the focus starts on what changes nothing */
+      app.menu_until_ms = tick.mono_ms + MENU_IDLE_MS;
+      tick.input = SG_IN_NONE;
+    } else {
+      tick.input = did && app.card_shown ? SG_IN_NONE : to_flow_input(input);
+    }
   }
   cards_pump(tick.mono_ms);
   job = sg_flow_step(&app.flow, &tick);
@@ -444,6 +653,8 @@ void sg_app_turn(const sg_raw_input *input) {
     if (app.card_id[0]) fprintf(stderr, "sg: card %s is on the screen\n", app.card_id);
     else fprintf(stderr, "sg: the status is on the screen\n");
   }
+  frame.menu = menu_build();
+  frame.net_open = app.net_open;
   frame.view = &app.view;
   frame.fingerprint = app.fingerprint;
   frame.wall_unix = tick.wall_unix;

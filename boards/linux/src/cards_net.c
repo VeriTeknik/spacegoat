@@ -46,7 +46,7 @@ static counter counters[ADDRESSES];
 static unsigned counter_next;
 static sg_net_sink sink;
 static int listen_fd = -1, is_open, state_fd = -1;
-static uint64_t started_ms;
+static int floor_set; /* every sender's last time is at least the moment this program first knew the time */
 
 static uint64_t mono_ms(void) {
   struct timespec ts;
@@ -154,6 +154,20 @@ static void load_senders(void) {
   sg_wipe(text, sizeof text);
 }
 
+/*
+ * No request made before this program started is taken after it. What the program remembers of each sender's last
+ * request is lost when it stops, so it starts from "now" for all of them. On a machine without a clock of its own
+ * "now" is not known when the program starts: then nothing is taken at all (a request's time cannot be judged), and
+ * the floor is laid at the first moment the time is known, before any request is looked at.
+ */
+static void set_floor(void) {
+  uint64_t now = wall_ms();
+  int i;
+  if (floor_set || now == 0) return;
+  for (i = 0; i < SG_NET_SENDERS; i++) if (senders[i].last_ms < now) senders[i].last_ms = now;
+  floor_set = 1;
+}
+
 /* ---- the door ---- */
 
 static void close_door(void) {
@@ -247,7 +261,7 @@ static void serve(conn *c, const sg_card_request *request) {
     }
   }
   /* The same work whether the sender is known or not; a clock that is not set believes nobody. */
-  if (sg_cardnet_verify(request, secret, body, now, last) != 0 || !known || now == 0) {
+  if (sg_cardnet_verify(request, secret, body, now, last) != 0 || !known || now == 0 || !floor_set) {
     answer(c, 401);
     return;
   }
@@ -308,7 +322,6 @@ void sg_net_start(const char *state_dir, const sg_net_sink *to) {
   int i;
   sink = *to;
   for (i = 0; i < SG_NET_CONNS; i++) conns[i].fd = -1;
-  started_ms = wall_ms();
   if (!state_dir) return;
   state_fd = open(state_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   if (state_fd >= 0) {
@@ -323,9 +336,7 @@ void sg_net_start(const char *state_dir, const sg_net_sink *to) {
     return;
   }
   load_senders();
-  /* No request made before this program started is taken after it: the floor of every sender is now. A clock that
-   * is not set yet gives a floor of 0, and then the five-minute window alone stands guard. */
-  for (i = 0; i < SG_NET_SENDERS; i++) senders[i].last_ms = started_ms;
+  set_floor();
   is_open = load_file("net", setting, sizeof setting) == 0 && strcmp(setting, "on\n") == 0;
   if (is_open && open_door() != 0) fprintf(stderr, "sg-cards: port %d could not be opened\n", SG_NET_PORT);
   fprintf(stderr, "sg-cards: cards from the network are %s\n", is_open ? "open" : "closed");
@@ -348,6 +359,7 @@ int sg_net_poll_fds(struct pollfd *fds) {
 void sg_net_turn(void) {
   uint64_t now = mono_ms();
   int i, accepted;
+  set_floor();
   /* A door that could not be opened when it was asked for is tried again. */
   if (is_open && listen_fd < 0) (void)open_door();
   for (accepted = 0; listen_fd >= 0 && accepted < ACCEPTS_PER_TURN; accepted++) {
@@ -413,7 +425,8 @@ int sg_net_command(const char *line, char *secret_line, size_t cap) {
       s->id[i] = alphabet[random[i] % 36];
     }
     s->id[SG_CARDNET_SENDER_LEN] = 0;
-    s->last_ms = wall_ms();
+    s->last_ms = wall_ms(); /* 0 when the time is not known yet: then nothing is taken, and the floor is laid when it is */
+    if (s->last_ms == 0) floor_set = 0;
     if (save_senders() != 0) {
       sg_wipe(s, sizeof *s);
       return 0;

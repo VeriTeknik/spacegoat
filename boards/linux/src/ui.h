@@ -10,6 +10,18 @@
 #include "sg/core.h"
 #include "sg_strings.h"
 
+/* The device's own menu: a title, a few lines, and a list to choose from. Drawn in place of everything else: nothing
+ * of the company is on a menu. The strings must stay valid until the next sg_ui_draw. */
+#define SG_UI_MENU_ITEMS 7
+#define SG_UI_MENU_LINES 4
+typedef struct {
+  const char *title;
+  const char *lines[SG_UI_MENU_LINES]; /* NULL: none. lines[big_line] is drawn large (a secret to be read off) */
+  int big_line;                        /* -1: none */
+  const char *items[SG_UI_MENU_ITEMS];
+  int count, focus;
+} sg_ui_menu;
+
 typedef struct {
   const sg_flow_view *view;
   const char *fingerprint;
@@ -19,6 +31,8 @@ typedef struct {
   int focus_secondary; /* which button has the focus; the primary one unless the person moved it */
   const sg_card *card; /* not NULL: this card is drawn in place of the status screen. Only the loop decides that,
                           with sg_cards_showing; the screen layer draws it so that it cannot be taken for the status */
+  const sg_ui_menu *menu; /* not NULL: the menu is on the screen */
+  int net_open;           /* cards from the network are on: said on every screen */
   sg_text halt_text;   /* on the "stopped" screen: a text of the board's own in place of the reason; 0: none */
 } sg_ui_frame;
 
@@ -34,6 +48,8 @@ int sg_ui_overflowing(char *where, size_t cap);
 int sg_ui_text_of(const char *name, char *out, size_t cap);
 /* For tests: 1 when something of that name is on the screen. */
 int sg_ui_has(const char *name);
+/* For a touch screen on a menu: the item at the point, or -1. */
+int sg_ui_menu_item_at(int32_t x, int32_t y);
 /* For a touch screen: 1 when the point is on the primary button, 2 on the secondary, 0 elsewhere. */
 int sg_ui_button_at(int32_t x, int32_t y);
 

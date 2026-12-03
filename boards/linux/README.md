@@ -70,7 +70,7 @@ Inputs, on any screen (section 8.1 of the device spec):
 
 | Device | Move the focus | Choose | Tap | Hold |
 |---|---|---|---|---|
-| Keyboard | arrows, Tab | Enter | Space | F12 for 5 seconds |
+| Keyboard | arrows, Tab | Enter | Space | F12 for 5 seconds: the device's menu |
 | A single button | a short press | released after 1 to 5 seconds | a short press where there is nothing to choose | 5 seconds |
 | Touch screen | | a touch on a button | a touch elsewhere | 5 seconds |
 
@@ -101,6 +101,27 @@ sg-card clear claude
 - When a card does not come up: the status is not calm, or the device is not paired and confirmed (then no card is shown, by rule); `spacegoat-cards` is not running; the sender is not in the group (`sg-card` says it cannot reach the socket); the display has not connected to the card service yet (it tries every five seconds). `journalctl -u spacegoat-cards -u spacegoat-display` says which: the display writes when it connects, and the id of each card as it comes up. It writes a card's id and never its text.
 - If the display runs under another user than `spacegoat-display`, give that name to `sg-cards` as its second argument.
 - Tried on a Raspberry Pi 3: two cards took turns as described; a key, a critical status and stopping the card service each brought the status back at once; a user outside the group was refused by the socket.
+
+## Cards from another machine
+
+Closed until you open it at the device ([`spec/device.md`](../../spec/device.md), section 9.5).
+
+1. At the device, hold for five seconds: the device's menu. Choose "Cards from the network: off (turn on)".
+2. Choose "Add a sender". The screen shows a sender name, a secret of 32 hex digits and the device's address, once. Write the secret into a file on the machine that will send, readable by you alone.
+3. On that machine:
+
+```
+sg-card --to 192.168.1.50 --sender v07hdwa9 --secret-file ~/.config/sg-card.secret \
+        set claude --title Claude --value "62%" --bar 62
+```
+
+- While the door is open every screen of the device says so. It stays open across restarts until you close it in the same menu; "Remove senders" takes a sender's secret away.
+- At most four senders. The secret is never given on a command line (other users of a machine can read command lines); it comes from the file, or from `$SG_CARD_SECRET`.
+- `sg-card` says "not accepted (401)" for a wrong secret, an unknown sender, a door that is closed to it, and clocks that differ by more than five minutes alike: the device does not say which. Both machines need a synchronised clock.
+- The text of a card travels unencrypted and can be read on the network. The secret does not travel.
+- The card service keeps the senders' secrets and the setting in `/var/lib/spacegoat-cards` (its own user, mode 0700). The display never stores a secret; it shows it once.
+- The menu's other item, "Reset device", asks the same question the hold used to ask directly.
+- Tried on a Raspberry Pi 3 from another machine: see the pull request that added it for the list of requests that were refused.
 
 ## Known limits
 
