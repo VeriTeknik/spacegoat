@@ -175,6 +175,9 @@ int main(int argc, char **argv) {
   if (!state || !state[0] || strchr(state, ':')) state = "/var/lib/spacegoat-display";
   if (strlen(state) >= sizeof config.state_dir) return 2;
   snprintf(config.state_dir, sizeof config.state_dir, "%s", state);
+  /* Where the card service of this machine hands cards over, if there is one. The display connects; it does not
+   * listen. */
+  snprintf(config.cards_socket, sizeof config.cards_socket, "%s", "/run/spacegoat/display.sock");
 
   memset(&sa, 0, sizeof sa);
   sa.sa_handler = on_signal;

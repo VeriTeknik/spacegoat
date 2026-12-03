@@ -245,3 +245,37 @@ If the state changed before the input arrived (the name on the screen changed, a
 - While the board's clock cannot be set, it is tried again after 15 seconds, doubling up to 5 minutes, counted from the end of each attempt.
 - A board that waits inside a request (it cannot draw meanwhile) still takes a name or a status off its screen when its 60 seconds are over.
 
+## 9. Cards
+
+A display device may also show a few small things that belong to its owner and have nothing to do with the hub service: how much of a quota is left, whether a build passed.
+They are called cards. Cards never reach the hub service, and nothing of the hub service reaches whoever sends a card.
+
+### 9.1 A card
+
+| Field | Rule |
+|---|---|
+| id | 1 to 24 characters of `a-z`, `0-9` and `-`. A card sent under an id that is in use takes the place of the one before |
+| `title` | 1 to 32 code points |
+| `value` | 1 to 24 code points |
+| `note` | 0 to 48 code points; may be left out |
+| `bar` | a whole number from 0 to 100, or `null`, or left out |
+| `ttl_s` | a whole number from 60 to 86400: the card is forgotten that many seconds after it was received |
+
+- The body is a JSON object of these fields and no others, at most 1024 bytes, valid UTF-8 without control characters; in a text only `\"` and `\\` are escapes. A body with a field it should not have, a field twice, or a value out of its range is refused whole.
+- A device holds at most 8 cards. A ninth is refused; a card that is already held can still be replaced.
+- Cards are kept in memory only. A device that starts again has none.
+
+### 9.2 When a card is on the screen
+
+- A card is drawn only in place of the status screen, and only while that status is of a confirmed company, was read within its 60 seconds, and its level is `calm`. This is asked again for every frame: the moment one of the three is no longer true, the card is gone. A device that is not paired, or whose company is not confirmed, shows no card.
+- The status stands for 20 seconds, then one card for 8, then the status for 20 again, then the next card. The 20 seconds start over whenever a card could not be shown.
+- Anything the person does while a card is on the screen brings the status back, and is nothing else: it is not an answer to a screen the person was not looking at.
+- A card is drawn so that it is not taken for the status: in a frame of its own, under a fixed label that says it is a local card, without the status's face and colours, and without sound. This lowers the chance of a mix-up and does not remove it: the text of a card is its sender's, and whoever may send cards to a device is trusted by its owner.
+
+### 9.3 Where cards come from
+
+The program that holds the device key does not listen for cards.
+A second program, under a different user and with no access to the key or to anything of the company, takes cards from senders, checks them, and hands them to the display over a connection the display itself opens; the display checks each card again.
+Nothing about the device, its company or its status goes the other way.
+When that connection is lost, the display forgets every card.
+

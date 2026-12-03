@@ -26,6 +26,7 @@ typedef struct { sg_raw_kind kind; int32_t x, y; } sg_raw_input;
 
 typedef struct {
   char state_dir[256];
+  char cards_socket[104]; /* where the card service hands cards over; empty: this display shows no cards */
   int create_state_dir; /* make the state directory when it is missing; a device never sets this */
   sg_hub_config hub;
   sg_lang lang;
@@ -39,6 +40,8 @@ void sg_app_start(const sg_app_config *config);
 void sg_app_turn(const sg_raw_input *input);
 /* The name of the screen last drawn, for tests and logs. */
 const char *sg_app_screen_name(void);
+/* The id of the card on the screen, or "" when the status is: for tests and logs. */
+const char *sg_app_card_id(void);
 /* 1 after the device was erased: the program ends, and starts again as a new device. */
 int sg_app_finished(void);
 #endif

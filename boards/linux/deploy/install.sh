@@ -17,6 +17,16 @@ fi
 
 id spacegoat-display >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin spacegoat-display
 install -m 0755 -o root -g root "$here/build-drm/sg-display" /usr/local/bin/sg-display
+# The card service and its command, when they were built. Its user is not the display's: it never sees the key.
+if [ -x "$here/build-drm/sg-cards" ] && [ -x "$here/build-drm/sg-card" ]; then
+  id spacegoat-cards >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin spacegoat-cards
+  install -m 0755 -o root -g root "$here/build-drm/sg-cards" /usr/local/bin/sg-cards
+  install -m 0755 -o root -g root "$here/build-drm/sg-card" /usr/local/bin/sg-card
+  install -m 0644 -o root -g root "$here/deploy/spacegoat-cards.service" /etc/systemd/system/spacegoat-cards.service
+  cards=1
+else
+  cards=0
+fi
 install -d -m 0755 -o root -g root /etc/spacegoat
 if [ ! -e /etc/spacegoat/display.conf ]; then
   printf 'hub = %s\nlang = tr\n' "$hub" > /etc/spacegoat/display.conf
@@ -32,5 +42,8 @@ if systemctl is-active --quiet spacegoat-display; then
 else
   echo "installed. To start it now and at every boot (it takes the screen from the login prompt on tty1):"
   echo "  systemctl enable --now spacegoat-display"
+fi
+if [ "$cards" = 1 ]; then
+  echo "Cards (optional):  systemctl enable --now spacegoat-cards ; usermod -aG spacegoat-cards <user> ; sg-card set hello --title Hello --value 1"
 fi
 echo "To give the screen back:  systemctl disable --now spacegoat-display && systemctl start getty@tty1"

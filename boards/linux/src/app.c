@@ -5,9 +5,12 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 #include <sys/random.h>
@@ -43,6 +46,13 @@ static struct {
   sg_screen last_screen;
   sg_flow_view view;
   pthread_t thread;
+  /* Cards: a connection out to the card service, what it handed over, and whether one is on the screen. */
+  sg_cards cards;
+  int cards_fd, card_shown;
+  char card_id[SG_CARD_ID_MAX + 1];
+  uint64_t cards_retry_ms;
+  size_t cards_used;
+  char cards_line[SG_CARD_BODY_MAX + SG_CARD_ID_MAX + 32];
 } app;
 
 static void *worker(void *arg) {
@@ -136,6 +146,83 @@ static int net_up(void) {
   return up;
 }
 
+/* ---- cards ---- */
+
+#define CARDS_RETRY_MS 5000u
+
+/* Without its source there are no cards: what the service handed over goes when the connection does. */
+static void cards_lost(uint64_t now_ms) {
+  if (app.cards_fd >= 0) close(app.cards_fd);
+  app.cards_fd = -1;
+  app.cards_used = 0;
+  app.cards_retry_ms = now_ms + CARDS_RETRY_MS;
+  sg_wipe(app.cards_line, sizeof app.cards_line);
+  sg_cards_init(&app.cards);
+}
+
+/* One line from the card service. Everything is checked again here, as if the service had checked nothing. */
+static void cards_line(char *line, uint64_t now_s) {
+  if (strncmp(line, "clear ", 6) == 0) {
+    (void)sg_cards_clear(&app.cards, line + 6);
+  } else if (strncmp(line, "set ", 4) == 0) {
+    char *id = line + 4, *body = strchr(id, ' ');
+    sg_card card;
+    if (!body) return;
+    *body++ = 0;
+    if (sg_card_id_ok(id) && sg_card_parse(body, strlen(body), &card) == 0) (void)sg_cards_set(&app.cards, id, &card, now_s);
+  }
+}
+
+/* Connects out to the card service when it is not connected, and reads what is there. Never waits. */
+static void cards_pump(uint64_t now_ms) {
+  ssize_t n;
+  if (!app.config.cards_socket[0]) return;
+  if (app.cards_fd < 0) {
+    struct sockaddr_un addr;
+    int fd;
+    if (now_ms < app.cards_retry_ms) return;
+    app.cards_retry_ms = now_ms + CARDS_RETRY_MS;
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    memset(&addr, 0, sizeof addr);
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, app.config.cards_socket, strlen(app.config.cards_socket));
+    /* A local socket answers at once or not at all; then it is read without waiting. */
+    if (connect(fd, (const struct sockaddr *)&addr, sizeof addr) != 0 || fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) != 0 ||
+        fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+      close(fd);
+      return;
+    }
+    app.cards_fd = fd;
+    app.cards_used = 0;
+    fprintf(stderr, "sg: the card service is connected\n");
+  }
+  for (;;) {
+    char *end;
+    n = recv(app.cards_fd, app.cards_line + app.cards_used, sizeof app.cards_line - 1 - app.cards_used, MSG_DONTWAIT);
+    if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+    if (n <= 0) {
+      fprintf(stderr, "sg: the card service is gone\n");
+      cards_lost(now_ms);
+      return;
+    }
+    app.cards_used += (size_t)n;
+    app.cards_line[app.cards_used] = 0;
+    if (memchr(app.cards_line, 0, app.cards_used)) { cards_lost(now_ms); return; }
+    while ((end = strchr(app.cards_line, '\n')) != NULL) {
+      size_t rest;
+      *end = 0;
+      cards_line(app.cards_line, now_ms / 1000u);
+      rest = app.cards_used - (size_t)(end + 1 - app.cards_line);
+      memmove(app.cards_line, end + 1, rest);
+      app.cards_used = rest;
+      app.cards_line[app.cards_used] = 0;
+    }
+    /* A line longer than any card: this is not the card service's language. */
+    if (app.cards_used >= sizeof app.cards_line - 1) { cards_lost(now_ms); return; }
+  }
+}
+
 /* The device key: loaded, or made once. 0, or -1 with the reason in `why`. */
 static int load_identity(sg_reason *why) {
   uint8_t seed[33], check[33];
@@ -171,6 +258,9 @@ void sg_app_start(const sg_app_config *config) {
   app.config = *config;
   app.last_screen = SG_SCREEN_STARTING;
   app.fatal = SG_REASON_STORAGE;
+  app.cards_fd = -1;
+  sg_cards_init(&app.cards);
+  if (strlen(config->cards_socket) >= sizeof ((struct sockaddr_un *)0)->sun_path) app.config.cards_socket[0] = 0;
   if (sg_hub_origin_ok(config->hub.origin) != 0) {
     fprintf(stderr, "sg: the hub address must be https://host[:port]\n");
     app.fatal_text = SG_T_CONFIG_FAULT;
@@ -199,6 +289,8 @@ void sg_app_start(const sg_app_config *config) {
 }
 
 int sg_app_finished(void) { return app.finished; }
+
+const char *sg_app_card_id(void) { return app.card_id; }
 
 const char *sg_app_screen_name(void) {
   static const char *const names[] = {"starting", "no-network", "pairing", "connecting", "confirm", "status", "offline",
@@ -231,6 +323,7 @@ void sg_app_turn(const sg_raw_input *input) {
   sg_job job;
   unsigned tones;
   uint32_t jitter = 0;
+  int acted = 0;
 
   memset(&frame, 0, sizeof frame);
   frame.lang = app.config.lang;
@@ -276,7 +369,14 @@ void sg_app_turn(const sg_raw_input *input) {
     sg_wipe(&work.status, sizeof work.status);
   }
 
-  tick.input = to_flow_input(input);
+  /* While a card is on the screen, whatever the person does brings the status back and is nothing else: it is not
+   * an answer to a screen they were not looking at. */
+  {
+    int did = input && input->kind != SG_RAW_NONE;
+    acted = did && app.card_shown;
+    tick.input = acted ? SG_IN_NONE : to_flow_input(input);
+  }
+  cards_pump(tick.mono_ms);
   job = sg_flow_step(&app.flow, &tick);
   switch (job) {
     case SG_JOB_NONE: break;
@@ -312,6 +412,17 @@ void sg_app_turn(const sg_raw_input *input) {
   if (app.view.screen != app.last_screen || strcmp(app.focus_company, app.view.company ? app.view.company : "") != 0) app.focus_secondary = 0;
   app.last_screen = app.view.screen;
   snprintf(app.focus_company, sizeof app.focus_company, "%s", app.view.company ? app.view.company : "");
+  /* A card may stand only over a status screen that is calm; asked again on every frame. The view never hands out
+   * a status that is not fresh or not of a confirmed company. */
+  frame.card = sg_cards_showing(&app.cards, tick.now_s, tick.mono_ms,
+                                app.view.screen == SG_SCREEN_STATUS && app.view.status && app.view.status->level == SG_LEVEL_CALM, acted);
+  app.card_shown = frame.card != NULL;
+  if (strcmp(app.card_id, frame.card ? frame.card->id : "") != 0) {
+    snprintf(app.card_id, sizeof app.card_id, "%s", frame.card ? frame.card->id : "");
+    /* Its id only, which the owner chose; never what it says. */
+    if (app.card_id[0]) fprintf(stderr, "sg: card %s is on the screen\n", app.card_id);
+    else fprintf(stderr, "sg: the status is on the screen\n");
+  }
   frame.view = &app.view;
   frame.fingerprint = app.fingerprint;
   frame.wall_unix = tick.wall_unix;

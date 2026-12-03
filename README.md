@@ -31,7 +31,7 @@ The device software is published so that anyone can read what it collects, what 
 |---|---|---|
 | `hub/` | The Linux hub agent, in Rust: signs, queues and delivers observations to the hub service. Today it observes a simulated network only; listening on a real network, classifying devices and driving a display are not written yet | AGPL-3.0 |
 | `hub/profiles/` | The planned shape of a per-hardware profile (interface, display, key store, radios); nothing reads profiles yet | AGPL-3.0 |
-| `core/` | Portable C core of a display device: key, request signature, pairing code and fingerprint, the enrollment and status state machines, and the screen flow every board follows. Plain C99 with host tests | AGPL-3.0 (Monocypher under its own licence) |
+| `core/` | Portable C core of a display device: key, request signature, pairing code and fingerprint, the enrollment and status state machines, the screen flow every board follows, and cards. Plain C99 with host tests | AGPL-3.0 (Monocypher under its own licence) |
 | `boards/` | Thin per-board layers for microcontroller devices (display, input, sound, storage, network). Not started | AGPL-3.0 |
 | `spec/` | The wire contract and shared test vectors, so that other hardware can implement it without copying this code | Apache-2.0 |
 | `docs/` | Design notes | AGPL-3.0 |

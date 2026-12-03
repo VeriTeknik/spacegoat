@@ -44,6 +44,8 @@ typedef struct {
   /* An item of a critical headline, in parts: when the line is too long its name gives way, never its kind or
    * its time. */
   char item_head[64], item_name[SG_ITEM_NAME_POINTS * 4 + 1], item_tail[64];
+  /* A card: its own frame and label, no face, no status colour. */
+  int is_card, bar;
 } model;
 
 static struct {
@@ -158,6 +160,20 @@ static void describe(const sg_ui_frame *fr, model *m) {
   m->dev_mode = fr->dev_mode;
   if (fr->dev_mode) put(m->banner, sg_text_of(lang, SG_T_DEV_MODE));
   m->secondary_color = COLOR_BUTTON;
+  m->bar = -1;
+  if (fr->card && v->screen == SG_SCREEN_STATUS && v->status) {
+    /* Drawn only over a status screen the flow handed out, never over anything else. */
+    m->is_card = 1;
+    put(m->top, sg_text_of(lang, SG_T_CARD_LABEL));
+    drawable(m->title, TEXT_MAX, fr->card->title);
+    drawable(m->big, TEXT_MAX, fr->card->value);
+    if (fr->card->note[0]) {
+      drawable(m->body[2], TEXT_MAX, fr->card->note);
+      m->body_dim[2] = 1;
+    }
+    m->bar = fr->card->bar;
+    return;
+  }
   switch (v->screen) {
     case SG_SCREEN_STARTING:
       put(m->title, sg_text_of(lang, SG_T_STARTING));
@@ -449,7 +465,8 @@ static void build(const model *m, int density) {
   lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
   /* The frame of a fresh alert takes its room whether it is lit or not: lighting it moves nothing. */
   lv_obj_set_style_border_width(root, px(4), 0);
-  lv_obj_set_style_border_color(root, lv_color_hex(m->frame_on ? COLOR_CRITICAL : COLOR_BG), 0);
+  /* A card has a frame of its own, in no status colour, for as long as it stands. */
+  lv_obj_set_style_border_color(root, lv_color_hex(m->is_card ? COLOR_CLOSED : m->frame_on ? COLOR_CRITICAL : COLOR_BG), 0);
   lv_obj_set_style_pad_all(root, px(6), 0);
   /* On a wide display the column stays as wide as on a 4:3 one: a line of 150 letters is not read. */
   if (ui.w > ui.h * 4 / 3) lv_obj_set_style_pad_hor(root, (ui.w - ui.h * 4 / 3) / 2 + px(6), 0);
@@ -458,7 +475,7 @@ static void build(const model *m, int density) {
   lv_obj_set_style_pad_row(root, px(density ? 2 : 4), 0);
 
   if (m->banner[0]) line(root, "banner", m->banner, small, COLOR_WARN);
-  if (m->top[0]) line(root, "top", m->top, body, COLOR_DIM);
+  if (m->top[0]) line(root, "top", m->top, body, m->is_card ? COLOR_CLOSED : COLOR_DIM);
 
   /* What the screen says sits in the middle of the room the buttons leave. */
   gap = lv_obj_create(root);
@@ -467,9 +484,25 @@ static void build(const model *m, int density) {
   lv_obj_set_flex_grow(gap, 1);
   column = root;
   if (m->face != FACE_NONE) face(column, m->face, m->face_color);
-  if (m->title[0]) text(column, "title", m->title, title, COLOR_TEXT);
+  if (m->title[0]) text(column, "title", m->title, m->is_card ? body : title, m->is_card ? COLOR_DIM : COLOR_TEXT);
   for (i = 0; i < LINES; i++) {
-    if (i == 1 && m->big[0] && !m->big_is_name) text(column, "code", m->big, big, COLOR_TEXT);
+    if (i == 1 && m->big[0] && !m->big_is_name) text(column, m->is_card ? "value" : "code", m->big, density && m->is_card ? title : big, COLOR_TEXT);
+    if (i == 1 && m->is_card && m->bar >= 0) {
+      /* How full, as a plain bar in no status colour. */
+      lv_obj_t *track = lv_obj_create(column), *fill;
+      plain(track);
+      lv_obj_set_user_data(track, (void *)(uintptr_t) "bar");
+      lv_obj_set_size(track, lv_pct(70), px(10));
+      lv_obj_set_style_radius(track, px(5), 0);
+      lv_obj_set_style_bg_color(track, lv_color_hex(COLOR_BUTTON), 0);
+      lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
+      fill = lv_obj_create(track);
+      plain(fill);
+      lv_obj_set_size(fill, lv_pct(m->bar), lv_pct(100));
+      lv_obj_set_style_radius(fill, px(5), 0);
+      lv_obj_set_style_bg_color(fill, lv_color_hex(COLOR_DIM), 0);
+      lv_obj_set_style_bg_opa(fill, m->bar > 0 ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    }
     if (i == 1 && m->big[0] && m->big_is_name) {
       lv_obj_t *name = text(column, "name", m->big, density ? body : title, COLOR_TEXT);
       if (density >= 2) {
@@ -481,7 +514,7 @@ static void build(const model *m, int density) {
     }
     if (!m->body[i][0]) continue;
     /* An item of a critical headline is one line: its name gives way, the screen does not jump. */
-    if (m->screen == SG_SCREEN_STATUS) {
+    if (m->screen == SG_SCREEN_STATUS && !m->is_card) {
       char fitted[TEXT_MAX];
       snprintf(fitted, sizeof fitted, "%s", m->body[i]);
       if (i == 0 && m->item_name[0]) {
@@ -579,3 +612,13 @@ void sg_ui_forget(void) {
   ui.have_shown = 0;
   if (ui.root) lv_obj_invalidate(ui.root);
 }
+
+static int has(lv_obj_t *obj, const char *name) {
+  uint32_t i, n = lv_obj_get_child_count(obj);
+  const char *own = lv_obj_get_user_data(obj);
+  if (own && obj != ui.root && strcmp(own, name) == 0) return 1;
+  for (i = 0; i < n; i++) if (has(lv_obj_get_child(obj, (int32_t)i), name)) return 1;
+  return 0;
+}
+
+int sg_ui_has(const char *name) { return has(ui.root, name); }
