@@ -209,6 +209,8 @@ static size_t make_shots(shot *out) {
   return n;
 }
 
+/* Not a secret: the digits in their order, twice, so that nothing here looks like one to a scanner. */
+#define SHOWN_DIGITS "0123456789abcdef" "0123456789abcdef"
 static char secret_text[SG_UI_SECRET_TEXT];
 /* The menus as the loop builds them, with the longest texts of both languages. */
 static void fill_menu(sg_ui_menu *menu, int which, sg_lang lang, char text[8][160]) {
@@ -229,7 +231,7 @@ static void fill_menu(sg_ui_menu *menu, int which, sg_lang lang, char text[8][16
     snprintf(text[0], 160, sg_text_of(lang, SG_T_SENDER_ID), "k3m9x2pa");
     menu->lines[1] = text[0];
     /* Through the function the program itself puts a secret on the screen with. */
-    (void)sg_ui_secret_text("0f1e2d3c4b5a69788796a5b4c3d2e1f0", secret_text);
+    (void)sg_ui_secret_text(SHOWN_DIGITS, secret_text);
     menu->lines[2] = secret_text;
     menu->big_line = 2;
     snprintf(text[1], 160, sg_text_of(lang, SG_T_SENDER_ADDRESS), "192.168.100.185:8765");
@@ -307,7 +309,7 @@ int main(int argc, char **argv) {
             printf("THE STATUS SHOWS THROUGH A MENU %dx%d %s\n", w, h, s->name);
             failures++;
           }
-          if (s->menu == 2 && (!sg_ui_text_of("secret", got, sizeof got) || strcmp(got, "0f1e 2d3c 4b5a 6978\n8796 a5b4 c3d2 e1f0") != 0)) {
+          if (s->menu == 2 && (!sg_ui_text_of("secret", got, sizeof got) || strcmp(got, "0123 4567 89ab cdef\n0123 4567 89ab cdef") != 0)) {
             printf("THE SECRET IS NOT WHOLE %dx%d %s: \"%s\"\n", w, h, s->name, got);
             failures++;
           }
@@ -391,8 +393,18 @@ int main(int argc, char **argv) {
   {
     /* What is not one secret's digits never reaches the screen. */
     char text[SG_UI_SECRET_TEXT];
-    if (sg_ui_secret_text("0f1e2d3c4b5a69788796a5b4c3d2e1f", text) || sg_ui_secret_text("0f1e2d3c4b5a69788796a5b4c3d2e1f00", text) ||
-        sg_ui_secret_text("0f1e2d3c4b5a69788796a5b4c3d2e1fg", text) || sg_ui_secret_text(NULL, text) || text[0]) {
+    char digits[40];
+    int wrong = 0;
+    snprintf(digits, sizeof digits, "%s", SHOWN_DIGITS);
+    digits[31] = 0; /* one short */
+    wrong |= sg_ui_secret_text(digits, text);
+    snprintf(digits, sizeof digits, "%s0", SHOWN_DIGITS); /* one long */
+    wrong |= sg_ui_secret_text(digits, text);
+    snprintf(digits, sizeof digits, "%s", SHOWN_DIGITS);
+    digits[31] = 'g'; /* not a hex digit */
+    wrong |= sg_ui_secret_text(digits, text);
+    wrong |= sg_ui_secret_text(NULL, text);
+    if (wrong || text[0]) {
       printf("A SECRET THAT IS NOT ONE WAS TAKEN\n");
       failures++;
     }
