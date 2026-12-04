@@ -1,0 +1,162 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# The access point of the SpaceGoat setup network (spec/device.md, section 5). This is the one piece of the setup
+# network that runs as root, as the systemd unit spacegoat-setup-ap.service; the setup service (sg-setup, not root)
+# starts and stops that unit and does nothing else to it.
+#
+#   setup-ap run       put the fence up, open the access point, stay until it ends
+#   setup-ap cleanup   take everything down and give the radio back (also run after any end of `run`)
+#
+# Its only input is the request file sg-setup wrote: two lines, the network's name and its password. Both are
+# checked again here as if sg-setup had checked nothing, and nothing else is read from anywhere.
+#
+# Why hostapd and not NetworkManager's own access point: NetworkManager (1.42) announces WPA2-PSK-SHA256 beside
+# WPA2-PSK whatever the profile says, and phones do not get through the handshake on the radios this was tried on.
+# Here the network announces WPA2-PSK and nothing else.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 077
+
+request=/run/spacegoat-setup/ap-request
+state=/run/spacegoat-setup-ap
+ok="$state/ok"
+address=10.97.83.1
+owner=spacegoat-setup
+
+say() { echo "setup-ap: $*" >&2; }
+
+# The wireless interface this machine has: the first one the kernel names.
+radio() {
+  found="$(iw dev 2>/dev/null | sed -n 's/^[[:space:]]*Interface \([A-Za-z0-9_.-]*\)$/\1/p' | head -n 1)"
+  [ -n "$found" ] || return 1
+  echo "$found"
+}
+
+cleanup() {
+  rm -f "$ok"
+  [ -f "$state/hostapd.pid" ] && kill "$(cat "$state/hostapd.pid" 2>/dev/null)" 2>/dev/null
+  [ -f "$state/dnsmasq.pid" ] && kill "$(cat "$state/dnsmasq.pid" 2>/dev/null)" 2>/dev/null
+  nft delete table inet spacegoat_setup 2>/dev/null
+  # The interface that was taken, from this program's own note of it; never a name from anywhere else.
+  taken="$(cat "$state/iface" 2>/dev/null)"
+  case "$taken" in
+    *[!A-Za-z0-9_.-]* | "") ;;
+    *)
+      ip addr flush dev "$taken" 2>/dev/null
+      # The radio goes back to NetworkManager, which joins the network the device knows by itself.
+      nmcli device set "$taken" managed yes >/dev/null 2>&1
+      ;;
+  esac
+  rm -f "$state/hostapd.conf" "$state/hostapd.pid" "$state/dnsmasq.pid" "$state/leases" "$state/iface"
+  return 0
+}
+
+run() {
+  # The request: a plain file of the setup service's own user, two lines and nothing more.
+  if [ ! -f "$request" ] || [ -L "$request" ] || [ "$(stat -c %U "$request" 2>/dev/null)" != "$owner" ] ||
+     [ "$(stat -c %s "$request" 2>/dev/null)" -gt 64 ] || [ "$(wc -l < "$request")" != 2 ]; then
+    say "no request of the setup service's own; nothing is opened"
+    return 1
+  fi
+  name="$(sed -n 1p "$request")"
+  pass="$(sed -n 2p "$request")"
+  # A name of exactly "SpaceGoat-" and four letters or digits; a password of exactly twelve small letters or digits.
+  # Anything else, a line that would be a setting of hostapd's among it, is not a request.
+  case "$name" in
+    SpaceGoat-[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]) ;;
+    *) say "the request's name is not a setup network's name"; return 1 ;;
+  esac
+  case "$pass" in
+    *[!a-z0-9]*) say "the request's password is not a setup network's password"; return 1 ;;
+  esac
+  [ "${#pass}" = 12 ] || { say "the request's password is not a setup network's password"; return 1; }
+
+  iface="$(radio)" || { say "this machine has no wireless interface"; return 1; }
+  mkdir -p "$state" && chmod 0755 "$state" || return 1
+  cleanup
+  printf '%s' "$iface" > "$state/iface"
+  chmod 0644 "$state/iface"
+
+  # The radio is taken from NetworkManager for as long as the setup network is open.
+  nmcli device set "$iface" managed no >/dev/null 2>&1 || { say "NetworkManager did not let go of $iface"; return 1; }
+  sleep 2
+  ip addr flush dev "$iface" 2>/dev/null
+  ip link set "$iface" up || { say "$iface could not be brought up"; return 1; }
+
+  # The fence first: what joins the setup network reaches the form, name resolution and address assignment on this
+  # machine and nothing else; not the cable this machine may be plugged into, not another port of this machine.
+  # By interface, not by address: an address is whatever the other side says it is.
+  nft -f - <<RULES || { say "the fence could not be put up; nothing is opened"; return 1; }
+table inet spacegoat_setup
+delete table inet spacegoat_setup
+table inet spacegoat_setup {
+  chain forward {
+    type filter hook forward priority -200; policy accept;
+    iifname "$iface" drop
+    oifname "$iface" drop
+  }
+  chain input {
+    type filter hook input priority -200; policy accept;
+    iifname "$iface" ip daddr $address tcp dport { 53, 80 } accept
+    iifname "$iface" ip daddr $address udp dport 53 accept
+    iifname "$iface" udp dport 67 accept
+    iifname "$iface" drop
+  }
+}
+RULES
+  nft list table inet spacegoat_setup >/dev/null 2>&1 || { say "the fence is not there; nothing is opened"; return 1; }
+
+  ip addr add "$address/24" dev "$iface" || { say "the setup network's address could not be set"; return 1; }
+
+  # Addresses for what joins, and every name is this machine: a phone that looks for the internet finds the form.
+  dnsmasq --conf-file=/dev/null --no-hosts --no-resolv --interface="$iface" --bind-interfaces --listen-address="$address" \
+    --dhcp-range=10.97.83.10,10.97.83.100,5m --dhcp-leasefile="$state/leases" --address="/#/$address" \
+    --pid-file="$state/dnsmasq.pid" || { say "dnsmasq did not start"; return 1; }
+
+  # The country the system is set to, when it is set to one: the channels a radio may use depend on it.
+  country="$(iw reg get 2>/dev/null | sed -n 's/^country \([A-Z][A-Z]\):.*/\1/p' | head -n 1)"
+  {
+    echo "interface=$iface"
+    echo "driver=nl80211"
+    echo "ssid=$name"
+    [ -n "$country" ] && [ "$country" != "00" ] && echo "country_code=$country"
+    echo "hw_mode=g"
+    echo "channel=6"
+    echo "ieee80211n=1"
+    echo "wmm_enabled=1"
+    echo "auth_algs=1"
+    echo "wpa=2"
+    echo "wpa_key_mgmt=WPA-PSK"
+    echo "rsn_pairwise=CCMP"
+    echo "ieee80211w=0"
+    # What joins talks to this device, not to the other phones on the setup network.
+    echo "ap_isolate=1"
+    echo "wpa_passphrase=$pass"
+  } > "$state/hostapd.conf"
+  hostapd -B -P "$state/hostapd.pid" "$state/hostapd.conf" >/dev/null 2>&1 || { say "hostapd did not start"; return 1; }
+  # The password is in hostapd now; its copy on the disk goes.
+  rm -f "$state/hostapd.conf"
+
+  # The word the setup service waits for before it serves its form: the fence stands and the network is up.
+  ( umask 022; printf '%s' "$iface" > "$ok" )
+  say "the setup network is up on $iface"
+
+  # Here for as long as the access point is; when it ends, by itself or because the unit is stopped, so does this.
+  while kill -0 "$(cat "$state/hostapd.pid" 2>/dev/null)" 2>/dev/null; do sleep 1; done
+  say "the access point ended"
+  return 1
+}
+
+case "${1:-}" in
+  run)
+    # Stopped on purpose (the unit is stopped): that is an end, not a failure.
+    trap 'cleanup; exit 0' INT TERM
+    run
+    code=$?
+    cleanup
+    exit "$code"
+    ;;
+  cleanup) cleanup ;;
+  *) echo "usage: setup-ap run|cleanup" >&2; exit 64 ;;
+esac
