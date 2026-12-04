@@ -193,7 +193,7 @@ The cost: with it the device may not be able to join a network that offers WPA3 
 Remove the file and restart to undo it; the setup network then opens, and a phone cannot join it.
 
 - `install.sh` installs the setup network's files only when it is given `--with-setup`; give it again when you install a newer build. To remove it: `systemctl disable --now spacegoat-setup`, then delete `/usr/local/bin/sg-setup`, `/usr/local/lib/spacegoat/setup-ap`, the two units, `/etc/polkit-1/rules.d/49-spacegoat-setup.rules`, `/etc/modprobe.d/spacegoat-brcmfmac.conf` and the user `spacegoat-setup`.
-- Tried on a Raspberry Pi 4 (BCM43455) with an iPhone, from the device's own touch screen: joined by QR, the form opened by itself, the network entered was joined, named on the screen and saved; and with a second device as a client: joined, an address, names resolving to the device, everything taken down afterwards. An earlier version, with NetworkManager's access point, was tried on a Raspberry Pi 3; this one was not yet.
+- Tried on a Raspberry Pi 4 (BCM43455) with an iPhone, from the device's own touch screen: joined by QR, the form opened by itself, the network entered was joined, named on the screen and saved; and with a second device as a client: joined, an address, names resolving to the device, everything taken down afterwards. On a Raspberry Pi 3 (BCM43438) with a second device as a client: the same. An earlier version, with NetworkManager's access point, was tried on that Raspberry Pi 3 with an iPhone; this one was not yet tried there with a phone, and on neither with an Android phone.
 
 ## Known limits
 
