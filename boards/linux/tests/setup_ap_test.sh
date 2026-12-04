@@ -18,6 +18,8 @@ echo "$tool \$*" >> $T/calls
 [ "$tool" = iw ] && [ "\$1" = dev ] && printf 'phy#0\n\tInterface wlan0\n\t\tifindex 3\n'
 [ "$tool" = iw ] && [ "\$1" = reg ] && printf 'global\ncountry TR: DFS-ETSI\n'
 [ "$tool" = nft ] && [ "\$1" = -f ] && cat > $T/rules
+# When the fence is taken down: is the access point still on the air?
+[ "$tool" = nft ] && [ "\$1" = delete ] && kill -0 "\$(cat /run/spacegoat-setup-ap/hostapd.pid 2>/dev/null)" 2>/dev/null && echo yes >> $T/on-air-at-fence-down
 exit 0
 TOOL
   chmod 755 /usr/sbin/$tool
@@ -41,7 +43,7 @@ TOOL
   chmod 755 /usr/sbin/$tool
 done
 request() { mkdir -p /run/spacegoat-setup; rm -f /run/spacegoat-setup/ap-request; printf "$1" > /run/spacegoat-setup/ap-request; chown "${2:-spacegoat-setup}" /run/spacegoat-setup/ap-request; }
-fresh() { rm -f "$T"/calls "$T"/rules "$T"/fail-* "$T"/hostapd.conf.seen; rm -rf /run/spacegoat-setup-ap; }
+fresh() { rm -f "$T"/calls "$T"/rules "$T"/fail-* "$T"/hostapd.conf.seen "$T"/on-air-at-fence-down; rm -rf /run/spacegoat-setup-ap; }
 calls() { grep -c "$1" "$T/calls" 2>/dev/null; }
 line() { grep -n "$1" "$T/calls" | head -1 | cut -d: -f1; }
 
@@ -64,6 +66,7 @@ D="$(cat /run/spacegoat-setup-ap/dnsmasq.pid)"
 kill "$(cat /run/spacegoat-setup-ap/hostapd.pid)"; wait $RUN; CODE=$?
 check "when the access point ends, so does this, and not as a success" '[ "$CODE" != 0 ]'
 check "  the fence is taken down" '[ "$(calls "nft delete table inet spacegoat_setup")" -ge 1 ]'
+check "  and only after the access point was off the air and its address gone" '[ ! -e "$T/on-air-at-fence-down" ] && [ "$(grep -n "ip addr flush dev wlan0" "$T/calls" | tail -1 | cut -d: -f1)" -lt "$(grep -n "nft delete table" "$T/calls" | tail -1 | cut -d: -f1)" ] && [ "$(grep -n "nft delete table" "$T/calls" | tail -1 | cut -d: -f1)" -lt "$(grep -n "managed yes" "$T/calls" | tail -1 | cut -d: -f1)" ]'
 check "  the radio is given back to NetworkManager" '[ "$(calls "nmcli device set wlan0 managed yes")" -ge 1 ]'
 check "  the word is gone" '[ ! -e /run/spacegoat-setup-ap/ok ]'
 check "  the other helper is stopped too" '! kill -0 "$D" 2>/dev/null && [ ! -e /run/spacegoat-setup-ap/dnsmasq.pid ]'
@@ -76,6 +79,7 @@ for i in $(seq 1 60); do [ -f /run/spacegoat-setup-ap/ok ] && break; sleep 0.2; 
 H="$(cat /run/spacegoat-setup-ap/hostapd.pid)"
 kill -TERM $RUN; wait $RUN
 check "stopped: the access point is stopped, the radio given back, the word gone" '! kill -0 "$H" 2>/dev/null && [ "$(calls "managed yes")" -ge 1 ] && [ ! -e /run/spacegoat-setup-ap/ok ]'
+check "  and the fence came down only after the access point was off the air" '[ ! -e "$T/on-air-at-fence-down" ]'
 
 # ---- what is not a request opens nothing ----
 bad() {

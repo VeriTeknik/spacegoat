@@ -379,7 +379,7 @@ static void open_setup(const char *suffix) {
   }
   scan();
   if (ap_up() != 0) {
-    fprintf(stderr, "sg-setup: NetworkManager did not open the setup network\n");
+    fprintf(stderr, "sg-setup: the setup network could not be opened\n");
     close_setup(SG_SETUP_UNAVAILABLE);
     return;
   }

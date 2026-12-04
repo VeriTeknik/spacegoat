@@ -151,6 +151,9 @@ jobs:
         # Needs a clock the system calls synchronised: the service believes no request otherwise, and the test says so.
         working-directory: boards/linux
         run: python3 tests/cards_net_test.py build-drm/sg-cards
+      - name: The setup network's root script, with stand-ins for the tools it calls (in a container of its own)
+        working-directory: boards/linux
+        run: docker run --rm -v "$PWD":/src:ro debian:bookworm bash -c 'mkdir /w && cp -r /src/deploy /src/tests /w/ && bash /w/tests/setup_ap_test.sh /w/deploy/setup-ap'
       - name: The setup service, tried from outside with a stand-in for nmcli
         working-directory: boards/linux
         run: |

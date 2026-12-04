@@ -35,19 +35,24 @@ radio() {
 
 cleanup() {
   rm -f "$ok"
-  [ -f "$state/hostapd.pid" ] && kill "$(cat "$state/hostapd.pid" 2>/dev/null)" 2>/dev/null
-  [ -f "$state/dnsmasq.pid" ] && kill "$(cat "$state/dnsmasq.pid" 2>/dev/null)" 2>/dev/null
-  nft delete table inet spacegoat_setup 2>/dev/null
+  # The order matters: the access point goes off the air first and is waited for, then its address, and only then
+  # the fence; nothing that joined is ever on a setup network that has no fence around it. The fence goes before
+  # the radio is given back, because it is by interface and would stand in the way of the network joined next.
+  for helper in hostapd dnsmasq; do
+    pid="$(cat "$state/$helper.pid" 2>/dev/null)"
+    case "$pid" in "" | *[!0-9]*) continue ;; esac
+    kill "$pid" 2>/dev/null
+    tries=0
+    while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 50 ]; do sleep 0.1; tries=$((tries + 1)); done
+    kill -9 "$pid" 2>/dev/null
+  done
   # The interface that was taken, from this program's own note of it; never a name from anywhere else.
   taken="$(cat "$state/iface" 2>/dev/null)"
-  case "$taken" in
-    *[!A-Za-z0-9_.-]* | "") ;;
-    *)
-      ip addr flush dev "$taken" 2>/dev/null
-      # The radio goes back to NetworkManager, which joins the network the device knows by itself.
-      nmcli device set "$taken" managed yes >/dev/null 2>&1
-      ;;
-  esac
+  case "$taken" in *[!A-Za-z0-9_.-]* | "") taken="" ;; esac
+  [ -n "$taken" ] && ip addr flush dev "$taken" 2>/dev/null
+  nft delete table inet spacegoat_setup 2>/dev/null
+  # The radio goes back to NetworkManager, which joins the network the device knows by itself.
+  [ -n "$taken" ] && nmcli device set "$taken" managed yes >/dev/null 2>&1
   rm -f "$state/hostapd.conf" "$state/hostapd.pid" "$state/dnsmasq.pid" "$state/leases" "$state/iface"
   return 0
 }
@@ -134,6 +139,8 @@ RULES
     echo "ap_isolate=1"
     echo "wpa_passphrase=$pass"
   } > "$state/hostapd.conf"
+  # hostapd writes its events to the system's log by itself: which station came and whether it got through,
+  # never the password.
   hostapd -B -P "$state/hostapd.pid" "$state/hostapd.conf" >/dev/null 2>&1 || { say "hostapd did not start"; return 1; }
   # The password is in hostapd now; its copy on the disk goes.
   rm -f "$state/hostapd.conf"
