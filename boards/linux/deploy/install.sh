@@ -3,8 +3,9 @@
 # Installs a built sg-display as a service on this machine. Run as root, after building in boards/linux:
 #   cmake -S . -B build-drm -DSG_BACKEND=drm -DCMAKE_BUILD_TYPE=Release && cmake --build build-drm
 #   sudo sh deploy/install.sh https://hub.example [--with-setup]
-# --with-setup also installs the setup network (sg-setup): it needs NetworkManager and nft, and gives one system
-# user leave to change this machine's network through NetworkManager.
+# --with-setup also installs the setup network (sg-setup): it needs NetworkManager, hostapd, dnsmasq, nft and iw,
+# gives one system user leave to change this machine's network through NetworkManager and to start one root unit,
+# and on a machine whose wireless driver is brcmfmac writes a setting for that driver (see the README).
 # It makes a user that owns nothing but the device's state, and starts nothing by itself: see the last lines.
 set -eu
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,8 +38,10 @@ fi
 if [ "$setup" = 1 ]; then
   # Looked at before anything is installed, so that a machine that cannot have the setup network is left as it was.
   [ -x "$here/build-drm/sg-setup" ] || { echo "build first: $here/build-drm/sg-setup is missing" >&2; exit 2; }
-  [ -x /usr/bin/nmcli ] && [ -x /usr/sbin/nft ] && [ -d /etc/NetworkManager/dispatcher.d ] && [ -d /etc/polkit-1/rules.d ] || {
-    echo "stop: the setup network needs NetworkManager (nmcli), nft and polkit on this machine" >&2; exit 1; }
+  [ -x /usr/bin/nmcli ] && [ -x /usr/sbin/nft ] && [ -x /usr/sbin/hostapd ] && [ -x /usr/sbin/dnsmasq ] && [ -x /usr/sbin/iw ] &&
+    [ -d /etc/polkit-1/rules.d ] || {
+    echo "stop: the setup network needs NetworkManager (nmcli), hostapd, dnsmasq, nft, iw and polkit on this machine:" >&2
+    echo "  apt install hostapd dnsmasq-base nftables iw   (hostapd's own service stays off; it is not used)" >&2; exit 1; }
 fi
 
 id spacegoat-display >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin spacegoat-display
@@ -59,11 +62,23 @@ if [ "$setup" = 1 ]; then
   install -m 0755 -o root -g root "$here/build-drm/sg-setup" /usr/local/bin/sg-setup
   install -m 0644 -o root -g root "$here/deploy/spacegoat-setup.service" /etc/systemd/system/spacegoat-setup.service
   install -m 0644 -o root -g root "$here/deploy/49-spacegoat-setup.rules" /etc/polkit-1/rules.d/49-spacegoat-setup.rules
-  install -d -m 0755 -o root -g root /etc/NetworkManager/dnsmasq-shared.d /etc/NetworkManager/dispatcher.d/pre-up.d
-  install -m 0644 -o root -g root "$here/deploy/spacegoat-setup.dnsmasq.conf" /etc/NetworkManager/dnsmasq-shared.d/spacegoat-setup.conf
-  # Root's own, and written by nobody else: NetworkManager runs it as root.
-  install -m 0755 -o root -g root "$here/deploy/90-spacegoat-setup" /etc/NetworkManager/dispatcher.d/90-spacegoat-setup
-  ln -sf ../90-spacegoat-setup /etc/NetworkManager/dispatcher.d/pre-up.d/90-spacegoat-setup
+  # The access point: a script that runs as root, as a unit only the setup service starts. Root's own, written by
+  # nobody else.
+  install -d -m 0755 -o root -g root /usr/local/lib/spacegoat
+  install -m 0755 -o root -g root "$here/deploy/setup-ap" /usr/local/lib/spacegoat/setup-ap
+  install -m 0644 -o root -g root "$here/deploy/spacegoat-setup-ap.service" /etc/systemd/system/spacegoat-setup-ap.service
+  # What an earlier version of this installer put in NetworkManager's directories is not used any more.
+  rm -f /etc/NetworkManager/dispatcher.d/90-spacegoat-setup /etc/NetworkManager/dispatcher.d/pre-up.d/90-spacegoat-setup \
+        /etc/NetworkManager/dnsmasq-shared.d/spacegoat-setup.conf
+  # On the radios of the Raspberry Pi (driver brcmfmac) the firmware takes the handshake of a joining phone on
+  # itself and gets it wrong for an access point: no phone gets in. This turns that off in the driver. It takes
+  # effect when the driver is next loaded (the next start).
+  if [ -d /sys/module/brcmfmac ] && [ ! -e /etc/modprobe.d/spacegoat-brcmfmac.conf ]; then
+    printf '%s\n' '# Written by the SpaceGoat installer for the setup network (see boards/linux/README.md).' \
+      'options brcmfmac feature_disable=0x82000' > /etc/modprobe.d/spacegoat-brcmfmac.conf
+    chmod 0644 /etc/modprobe.d/spacegoat-brcmfmac.conf
+    brcmfmac_note=1
+  fi
 fi
 install -d -m 0755 -o root -g root /etc/spacegoat
 if [ ! -e /etc/spacegoat/display.conf ]; then
@@ -87,5 +102,6 @@ if [ "$cards" = 1 ]; then
 fi
 if [ "$setup" = 1 ]; then
   echo "Setup network (optional):  systemctl enable --now spacegoat-setup ; then at the device: hold, \"WiFi setup\""
+  [ "${brcmfmac_note:-0}" = 1 ] && echo "  A setting for the wireless driver was written (/etc/modprobe.d/spacegoat-brcmfmac.conf): restart the machine once before the setup network is used."
 fi
 echo "To give the screen back:  systemctl disable --now spacegoat-display && systemctl start getty@tty1"

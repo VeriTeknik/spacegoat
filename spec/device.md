@@ -96,7 +96,7 @@ On a board whose language is set elsewhere the form has no language field.
 - It opens by itself only when the device is on no network at all: no cable, and either no saved wireless network or a saved one that did not come up within five minutes of starting. With a cable it opens only when a person at the device asks.
 - While it is open the device sends nothing to the hub service and shows no status, although the cable could carry it.
 - What joins the setup network reaches the form, name resolution and address assignment on the device, and nothing else: not the wired network behind the device, not the internet, not any other port of the device.
-- The program that opens the network and serves the form is not the one that holds the device key, and is not root. It opens the network only while the program that draws the screen is connected to it and has asked for it: a setup network whose password no screen shows is not open.
+- The program that decides when the network opens and serves the form is not the one that holds the device key, and is not root. The access point itself may be opened by a small root unit that this program starts and stops, takes the network's name and password from it and nothing else, and ends when it does. It opens the network only while the program that draws the screen is connected to it and has asked for it: a setup network whose password no screen shows is not open.
 - A program on the device itself is not served the form: it is for what joined the setup network.
 - The network that was joined is named on the screen, and it becomes the saved network only after it was joined; a network that could not be joined takes nothing with it.
 - If the rules that fence the setup network cannot be put in place, it is not opened.

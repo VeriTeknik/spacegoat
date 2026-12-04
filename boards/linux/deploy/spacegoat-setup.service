@@ -11,8 +11,8 @@ Before=spacegoat-display.service
 
 [Service]
 ExecStart=/usr/local/bin/sg-setup
-# Whatever way this program ends, a setup network it left open is taken down.
-ExecStopPost=-/usr/bin/nmcli connection delete id spacegoat-setup
+# Whatever way this program ends, a setup network it left open is taken down: the unit that holds the access
+# point is bound to this one and stops with it.
 User=spacegoat-setup
 Group=spacegoat-setup
 Restart=always

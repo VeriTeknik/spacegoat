@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The access point of the SpaceGoat setup network: the one piece of it that runs as root. Started and stopped by
+# the setup service (spacegoat-setup, not root) and by nothing else; never enabled, never started at boot. It
+# ends with the setup service: a setup network nobody is serving a form on is not left on the air.
+[Unit]
+Description=SpaceGoat setup network access point
+Documentation=https://github.com/VeriTeknik/spacegoat
+BindsTo=spacegoat-setup.service
+After=spacegoat-setup.service NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/spacegoat/setup-ap run
+# Whatever way it ends: the fence down, the helpers stopped, the radio back with NetworkManager.
+ExecStopPost=/usr/local/lib/spacegoat/setup-ap cleanup
+TimeoutStopSec=20
+RuntimeDirectory=spacegoat-setup-ap
+RuntimeDirectoryMode=0755
+
+# Root, with what an access point needs and no more: the network, the low ports, dropping dnsmasq's privileges
+# and stopping it afterwards. The request the setup service wrote is read as a member of that service's group,
+# not by a privilege that reads every file on the machine.
+SupplementaryGroups=spacegoat-setup
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_KILL
+# A setup network is open for fifteen minutes; whatever became of the service that counts them, this ends too.
+RuntimeMaxSec=17min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~ptrace process_vm_readv process_vm_writev open_by_handle_at
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK AF_PACKET
+# The device's key, its configuration and the card service's secrets are not there for this unit either.
+InaccessiblePaths=-/var/lib/spacegoat-display -/etc/spacegoat -/var/lib/spacegoat-cards
+LimitCORE=0
+UMask=0077
