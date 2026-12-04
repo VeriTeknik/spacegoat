@@ -160,6 +160,33 @@ int main(void) {
     CHECK(sg_press_meaning(SG_RAW_SELECT, 1, 0, 0, &focus) == SG_IN_PRIMARY);
   }
 
+  /* Where a touch is on the screen, from what the panel reports and the range it reports it in. */
+  CHECK(sg_touch_place(200, 200, 3900, 800) == 0);
+  CHECK(sg_touch_place(3900, 200, 3900, 800) == 799);
+  CHECK(sg_touch_place(2050, 200, 3900, 800) == 399);
+  CHECK(sg_touch_place(100, 200, 3900, 800) == 0);    /* outside the range is the edge, not beyond it */
+  CHECK(sg_touch_place(4095, 200, 3900, 800) == 799);
+  /* A panel mounted the other way round is a range written the other way round. */
+  CHECK(sg_touch_place(3900, 3900, 200, 800) == 0);
+  CHECK(sg_touch_place(200, 3900, 200, 800) == 799);
+  CHECK(sg_touch_place(4095, 3900, 200, 800) == 0);
+  CHECK(sg_touch_place(5, 7, 7, 800) == 0);            /* a range with nothing in it places everything at the start */
+  {
+    /* The range as a person writes it in the configuration: four numbers, x from, x to, y from, y to. */
+    int32_t r[4] = {9, 9, 9, 9};
+    CHECK(sg_touch_range_parse("200 3900 470 3900", r) == 0 && r[0] == 200 && r[1] == 3900 && r[2] == 470 && r[3] == 3900);
+    CHECK(sg_touch_range_parse("  3900   200 3900 470 ", r) == 0 && r[0] == 3900 && r[3] == 470);
+    CHECK(sg_touch_range_parse("200 3900 470", r) != 0);
+    CHECK(sg_touch_range_parse("200 3900 470 3900 5", r) != 0);
+    CHECK(sg_touch_range_parse("200 200 470 3900", r) != 0);   /* nothing between its ends */
+    CHECK(sg_touch_range_parse("200 3900 470 470", r) != 0);
+    CHECK(sg_touch_range_parse("-1 3900 470 3900", r) != 0);
+    CHECK(sg_touch_range_parse("200 3900 470 70000", r) != 0);
+    CHECK(sg_touch_range_parse("200 3900 4x0 3900", r) != 0);
+    CHECK(sg_touch_range_parse("", r) != 0);
+    CHECK(sg_touch_range_parse(NULL, r) != 0);
+  }
+
   printf("%d checks, %d failed\n", checked, failed);
   return failed ? 1 : 0;
 }

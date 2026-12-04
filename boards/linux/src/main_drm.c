@@ -26,12 +26,15 @@
 
 #include "app.h"
 #include "input_evdev.h"
+#include "press.h"
 #include "tone_alsa.h"
 #include "ui.h"
 
 static volatile sig_atomic_t stopping;
 static int tty_fd = -1;
-static char button_name[96];
+static char button_name[96], touch_name[96];
+static int32_t touch_range[4];
+static int have_touch_range;
 /* When the loop last finished a turn, and whether the watcher blanked the screen since. */
 static volatile uint32_t turned_ms;
 static volatile sig_atomic_t blanked;
@@ -108,7 +111,7 @@ static char *trim(char *s) {
 /* 0 when the file was read and holds a hub address that fits; what is wrong is said on the screen, not here. */
 /* What a configuration file said, kept apart until the whole file was read: a file that is refused changes
  * nothing, not its hub and not its sound. */
-typedef struct { sg_hub_config hub; sg_lang lang; char sound[64], button[96]; } settings;
+typedef struct { sg_hub_config hub; sg_lang lang; char sound[64], button[96], touch[96]; int32_t touch_range[4]; int have_touch_range; } settings;
 
 static int read_config(const char *path, settings *config) {
   /* Not followed if it is a link, not waited for if it is a pipe, and not believed if anyone but root could have
@@ -156,6 +159,13 @@ static int read_config(const char *path, settings *config) {
     } else if (strcmp(key, "button") == 0) {
       if (strlen(value) >= sizeof config->button) { fclose(f); return -1; }
       memcpy(config->button, value, strlen(value) + 1);
+    } else if (strcmp(key, "touch") == 0) {
+      if (strlen(value) >= sizeof config->touch) { fclose(f); return -1; }
+      memcpy(config->touch, value, strlen(value) + 1);
+    } else if (strcmp(key, "touch_range") == 0) {
+      /* A range that is not four numbers is not half used: the panel's own range stands, and it is said. */
+      config->have_touch_range = sg_touch_range_parse(value, config->touch_range) == 0;
+      if (!config->have_touch_range) fprintf(stderr, "sg: touch_range must be four numbers (left right top bottom); it is not used\n");
     }
   }
   fclose(f);
@@ -185,6 +195,9 @@ int main(int argc, char **argv) {
       config.lang = read.lang;
       if (read.sound[0]) sg_tone_device(read.sound);
       memcpy(button_name, read.button, sizeof button_name);
+      memcpy(touch_name, read.touch, sizeof touch_name);
+      memcpy(touch_range, read.touch_range, sizeof touch_range);
+      have_touch_range = read.have_touch_range;
     }
   }
   if (!state || !state[0] || strchr(state, ':')) state = "/var/lib/spacegoat-display";
@@ -221,7 +234,8 @@ int main(int argc, char **argv) {
     console_graphics(0);
     return 3;
   }
-  sg_input_open(lv_display_get_horizontal_resolution(disp), lv_display_get_vertical_resolution(disp), button_name[0] ? button_name : NULL);
+  sg_input_open(lv_display_get_horizontal_resolution(disp), lv_display_get_vertical_resolution(disp), button_name[0] ? button_name : NULL,
+                touch_name[0] ? touch_name : NULL, have_touch_range ? touch_range : NULL);
   turned_ms = tick_ms();
   if (pthread_create(&watch, NULL, watcher, NULL) == 0) pthread_detach(watch);
   sg_app_start(&config);
