@@ -292,7 +292,9 @@ static int ap_up(void) {
   unlink(path);
   fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
   if (fd < 0) return -1;
-  ok = dprintf(fd, "%s\n%s\n", state.name, state.password) > 0;
+  /* This user and its group, which the access point's unit is given and nothing else is in: that unit reads the
+   * request as a member, not by a privilege that reads every file on the machine. */
+  ok = fchmod(fd, 0640) == 0 && dprintf(fd, "%s\n%s\n", state.name, state.password) > 0;
   close(fd);
   if (!ok || run_tool(systemctl, args, NULL, 0, 30) != 0) {
     ap_down();
@@ -706,6 +708,13 @@ int main(int argc, char **argv) {
     if (display_fd < 0 && (state.phase == SG_SETUP_OPEN || state.phase == SG_SETUP_TRYING)) {
       fprintf(stderr, "sg-setup: the display went away; the setup network closes\n");
       close_setup(SG_SETUP_CLOSED);
+    }
+
+    /* The access point's own word that it is up: when that is gone it has ended by itself (the radio was pulled,
+     * hostapd died), and a screen is not left showing the password of a network that is not there. */
+    if (state.phase == SG_SETUP_OPEN && access(hook_file, F_OK) != 0) {
+      fprintf(stderr, "sg-setup: the access point ended by itself; the setup network closes\n");
+      close_setup(SG_SETUP_UNAVAILABLE);
     }
 
     if (state.phase == SG_SETUP_OPEN) {

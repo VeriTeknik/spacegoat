@@ -221,8 +221,8 @@ def main():
             return
         password = told.split()[2]
         seen = open(d + "/request.seen").read() if os.path.exists(d + "/request.seen") else ""
-        check("the access point's unit is started, with the name and the password in a file only this user reads",
-              ["systemctl", "start", "spacegoat-setup-ap.service"] in calls(d) and seen == "600\nSpaceGoat-1a2B\n%s\n" % password)
+        check("the access point's unit is started, with the name and the password in a file this user and its group read and nobody else",
+              ["systemctl", "start", "spacegoat-setup-ap.service"] in calls(d) and seen == "640\nSpaceGoat-1a2B\n%s\n" % password)
         check("no command line carries its password", not any(password in part for c in calls(d) for part in c))
         check("NetworkManager is not asked to open any access point", not any("ap" in c or "shared" in c for c in calls(d) if c[0] != "systemctl"))
 
@@ -336,6 +336,23 @@ def main():
         display.say("open 0000")
         check("without its rules in place the setup network is not open: the display is told", display.line("unavailable", 30.0) == "unavailable")
         check("  and it was taken down again", until(lambda: stops(d) >= 2) and not form_open())
+        display.close()
+    finally:
+        service.terminate()
+        service.wait()
+    # ---- the access point ends by itself while the setup network is open ----
+    service = start(binary, d, "cable")
+    try:
+        until(lambda: os.path.exists(d + "/run/display.sock"))
+        display = Display(d + "/run/display.sock")
+        display.say("open 0000")
+        check("opened", display.line("open ") is not None and form_open())
+        os.unlink(d + "/hook-ok")
+        check("the access point ended by itself: the display is told, not left showing a network that is not there",
+              display.line("unavailable", 10.0) == "unavailable")
+        check("  and the form is not served any more, the unit is stopped and its request gone",
+              until(lambda: not form_open()) and ["systemctl", "stop", "spacegoat-setup-ap.service"] in calls(d)
+              and not os.path.exists(d + "/run/ap-request"))
         display.close()
     finally:
         service.terminate()

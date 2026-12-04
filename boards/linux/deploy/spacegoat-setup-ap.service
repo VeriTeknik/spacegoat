@@ -17,9 +17,13 @@ TimeoutStopSec=20
 RuntimeDirectory=spacegoat-setup-ap
 RuntimeDirectoryMode=0755
 
-# Root, with what an access point needs and no more: the network, the low ports, reading the request the setup
-# service wrote (a file of another user), dropping dnsmasq's privileges and stopping it afterwards.
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID CAP_KILL
+# Root, with what an access point needs and no more: the network, the low ports, dropping dnsmasq's privileges
+# and stopping it afterwards. The request the setup service wrote is read as a member of that service's group,
+# not by a privilege that reads every file on the machine.
+SupplementaryGroups=spacegoat-setup
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_KILL
+# A setup network is open for fifteen minutes; whatever became of the service that counts them, this ends too.
+RuntimeMaxSec=17min
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -35,6 +39,8 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~ptrace process_vm_readv process_vm_writev open_by_handle_at
 RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK AF_PACKET
 # The device's key, its configuration and the card service's secrets are not there for this unit either.
 InaccessiblePaths=-/var/lib/spacegoat-display -/etc/spacegoat -/var/lib/spacegoat-cards

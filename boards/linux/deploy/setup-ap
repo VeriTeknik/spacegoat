@@ -16,6 +16,9 @@
 # Here the network announces WPA2-PSK and nothing else.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
+# What the tools print is read below (iw, stat); it is read in one language whatever the system is set to.
+LC_ALL=C
+export LC_ALL
 umask 077
 
 request=/run/spacegoat-setup/ap-request
@@ -46,10 +49,16 @@ cleanup() {
     while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 50 ]; do sleep 0.1; tries=$((tries + 1)); done
     kill -9 "$pid" 2>/dev/null
   done
+  # An access point that never said where it is (it ended this program before its pid file came) is found by the
+  # settings file only this program gives it.
+  pkill -f "^hostapd .*$state/hostapd.conf" 2>/dev/null
   # The interface that was taken, from this program's own note of it; never a name from anywhere else.
   taken="$(cat "$state/iface" 2>/dev/null)"
   case "$taken" in *[!A-Za-z0-9_.-]* | "") taken="" ;; esac
   [ -n "$taken" ] && ip addr flush dev "$taken" 2>/dev/null
+  # And the radio itself is taken off the air, whatever became of the access point: the fence never comes down
+  # around a radio that may still be sending.
+  [ -n "$taken" ] && ip link set dev "$taken" down 2>/dev/null
   nft delete table inet spacegoat_setup 2>/dev/null
   # The radio goes back to NetworkManager, which joins the network the device knows by itself.
   [ -n "$taken" ] && nmcli device set "$taken" managed yes >/dev/null 2>&1
@@ -59,13 +68,23 @@ cleanup() {
 
 run() {
   # The request: a plain file of the setup service's own user, two lines and nothing more.
-  if [ ! -f "$request" ] || [ -L "$request" ] || [ "$(stat -c %U "$request" 2>/dev/null)" != "$owner" ] ||
-     [ "$(stat -c %s "$request" 2>/dev/null)" -gt 64 ] || [ "$(wc -l < "$request")" != 2 ]; then
+  if [ ! -f "$request" ] || [ -L "$request" ] || [ "$(stat -c %U "$request" 2>/dev/null)" != "$owner" ]; then
     say "no request of the setup service's own; nothing is opened"
     return 1
   fi
-  name="$(sed -n 1p "$request")"
-  pass="$(sed -n 2p "$request")"
+  # It is read once, and no further than a request goes: what is checked below is what is used, and neither a file
+  # without an end nor something put in its place after the look above holds this program.
+  nl='
+'
+  req="$(timeout 5 head -c 65 -- "$request" 2>/dev/null; echo .)"
+  req="${req%.}"
+  name="${req%%"$nl"*}"
+  rest="${req#*"$nl"}"
+  pass="${rest%%"$nl"*}"
+  if [ "$req" != "$name$nl$pass$nl" ]; then
+    say "the request is not two lines and nothing more; nothing is opened"
+    return 1
+  fi
   # A name of exactly "SpaceGoat-" and four letters or digits; a password of exactly twelve small letters or digits.
   # Anything else, a line that would be a setting of hostapd's among it, is not a request.
   case "$name" in
@@ -142,6 +161,14 @@ RULES
   # hostapd writes its events to the system's log by itself: which station came and whether it got through,
   # never the password.
   hostapd -B -P "$state/hostapd.pid" "$state/hostapd.conf" >/dev/null 2>&1 || { say "hostapd did not start"; return 1; }
+  # hostapd says where it is a moment after it has gone to the background; nothing is called open before it has,
+  # because that is how it is watched below and how it is stopped.
+  tries=0
+  until kill -0 "$(cat "$state/hostapd.pid" 2>/dev/null)" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 50 ] || { say "hostapd did not stay"; return 1; }
+    sleep 0.1
+  done
   # The password is in hostapd now; its copy on the disk goes.
   rm -f "$state/hostapd.conf"
 

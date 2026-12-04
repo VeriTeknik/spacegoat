@@ -37,13 +37,14 @@ for a in "\$@"; do
   prev="\$a"
 done
 sleep 600 &
-echo \$! > "\$pid"
+child=\$!
+if [ "$tool" = hostapd ] && [ -f $T/late-pid ]; then ( sleep 1; echo \$child > "\$pid" ) & else echo \$child > "\$pid"; fi
 exit 0
 TOOL
   chmod 755 /usr/sbin/$tool
 done
-request() { mkdir -p /run/spacegoat-setup; rm -f /run/spacegoat-setup/ap-request; printf "$1" > /run/spacegoat-setup/ap-request; chown "${2:-spacegoat-setup}" /run/spacegoat-setup/ap-request; }
-fresh() { rm -f "$T"/calls "$T"/rules "$T"/fail-* "$T"/hostapd.conf.seen "$T"/on-air-at-fence-down; rm -rf /run/spacegoat-setup-ap; }
+request() { mkdir -p /run/spacegoat-setup; rm -f /run/spacegoat-setup/ap-request; printf "$1" > /run/spacegoat-setup/ap-request; chown "${2:-spacegoat-setup}" /run/spacegoat-setup/ap-request; chmod 0640 /run/spacegoat-setup/ap-request; }
+fresh() { rm -f "$T"/calls "$T"/rules "$T"/fail-* "$T"/hostapd.conf.seen "$T"/on-air-at-fence-down "$T"/late-pid; rm -rf /run/spacegoat-setup-ap; }
 calls() { grep -c "$1" "$T/calls" 2>/dev/null; }
 line() { grep -n "$1" "$T/calls" | head -1 | cut -d: -f1; }
 
@@ -80,6 +81,28 @@ H="$(cat /run/spacegoat-setup-ap/hostapd.pid)"
 kill -TERM $RUN; wait $RUN
 check "stopped: the access point is stopped, the radio given back, the word gone" '! kill -0 "$H" 2>/dev/null && [ "$(calls "managed yes")" -ge 1 ] && [ ! -e /run/spacegoat-setup-ap/ok ]'
 check "  and the fence came down only after the access point was off the air" '[ ! -e "$T/on-air-at-fence-down" ]'
+
+# ---- hostapd says where it is a moment after it has gone to the background ----
+fresh; request 'SpaceGoat-0000\nabcdefghjkmn\n'; touch "$T/late-pid"
+sh "$AP" run > "$T/out" 2>&1 &
+RUN=$!
+for i in $(seq 1 80); do [ -f /run/spacegoat-setup-ap/ok ] && break; sleep 0.2; done
+check "a pid file that comes late is waited for: the network is up, not taken for ended" '[ -f /run/spacegoat-setup-ap/ok ] && kill -0 $RUN 2>/dev/null && kill -0 "$(cat /run/spacegoat-setup-ap/hostapd.pid 2>/dev/null)" 2>/dev/null'
+H="$(cat /run/spacegoat-setup-ap/hostapd.pid 2>/dev/null)"
+kill -TERM $RUN; wait $RUN
+check "  and when it is stopped the access point is stopped, before the fence comes down" '! kill -0 "$H" 2>/dev/null && [ ! -e "$T/on-air-at-fence-down" ]'
+check "  and the radio is taken off the air by itself as well, before the fence comes down" '[ "$(grep -n "ip link set dev wlan0 down" "$T/calls" | tail -1 | cut -d: -f1)" -lt "$(grep -n "nft delete table" "$T/calls" | tail -1 | cut -d: -f1)" ]'
+
+# ---- the request is read once, and only as far as a request goes ----
+fresh; mkdir -p /run/spacegoat-setup; rm -f /run/spacegoat-setup/ap-request
+head -c 1000000 /dev/zero | tr '\0' 'a' > /run/spacegoat-setup/ap-request; chown spacegoat-setup /run/spacegoat-setup/ap-request; chmod 0640 /run/spacegoat-setup/ap-request
+sh "$AP" run > "$T/out" 2>&1; CODE=$?
+check "a request that is far too long: nothing is opened" '[ "$CODE" != 0 ] && [ "$(calls "^hostapd")" = 0 ]'
+fresh; rm -f /run/spacegoat-setup/ap-request; mkfifo /run/spacegoat-setup/ap-request; chown spacegoat-setup /run/spacegoat-setup/ap-request
+timeout 20 sh "$AP" run > "$T/out" 2>&1; CODE=$?
+check "a pipe in the request's place does not hold the unit: nothing is opened" '[ "$CODE" != 0 ] && [ "$CODE" != 124 ] && [ "$(calls "^hostapd")" = 0 ]'
+rm -f /run/spacegoat-setup/ap-request
+check "the request's place is opened once by the script, not once per check" '[ "$(grep -c "\$request" "$AP")" -le 4 ]'
 
 # ---- what is not a request opens nothing ----
 bad() {
