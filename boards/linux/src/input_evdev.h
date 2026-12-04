@@ -5,8 +5,11 @@
 #include "app.h"
 
 /* `width`, `height`: the display, to place a touch on it. `button_name`: the name of the input device that is the
- * single button (as /proc/bus/input/devices shows it), or NULL: no device is taken for a button by guessing. */
-void sg_input_open(int32_t width, int32_t height, const char *button_name);
+ * single button (as /proc/bus/input/devices shows it), or NULL: no device is taken for a button by guessing.
+ * `touch_name`: the name of an input device that is this display's touch panel although it does not say it is a
+ * screen (a resistive panel on SPI does not), or NULL. `touch_range`: for that named panel, the values it reports
+ * at the screen's left, right, top and bottom edges, in place of the range the kernel gives; or NULL. */
+void sg_input_open(int32_t width, int32_t height, const char *button_name, const char *touch_name, const int32_t *touch_range);
 /* At most one input per call; SG_RAW_NONE when there is none. Never waits. Devices that come and go are found. */
 sg_raw_input sg_input_poll(void);
 #endif

@@ -40,4 +40,10 @@ sg_raw_input sg_press_tick(sg_press *press, uint64_t now_ms);
 sg_input sg_press_meaning(sg_raw_kind kind, int has_primary, int has_secondary, int hit, int *focus_secondary);
 /* The device went away while it was held: nothing was pressed. */
 void sg_press_drop(sg_press *press);
+/* Where on a screen `size` pixels across a touch is, when the panel reported `raw` in a range that runs from `from`
+ * (the screen's first pixel) to `to` (its last). `from` may be the larger of the two: a panel mounted the other
+ * way round. What is outside the range is at the edge. */
+int32_t sg_touch_place(int32_t raw, int32_t from, int32_t to, int32_t size);
+/* "x-from x-to y-from y-to", each 0 to 65535, the two ends of an axis not the same. 0, or -1. */
+int sg_touch_range_parse(const char *text, int32_t out[4]);
 #endif

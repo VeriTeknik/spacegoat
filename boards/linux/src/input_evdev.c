@@ -48,7 +48,9 @@ static device devices[MAX_DEVICES];
 static sg_raw_input queue[QUEUE];
 static unsigned queued, queue_head;
 static int32_t screen_w, screen_h;
-static char button_name[96];
+static char button_name[96], touch_name[96];
+static int32_t touch_range[4];
+static int have_touch_range;
 /* Devices that were looked at and are not for this program: not opened again every two seconds, and said once. */
 #define REFUSED 16
 static struct { char node[32]; long long made; } refused[REFUSED];
@@ -136,7 +138,10 @@ static void try_open(const char *node) {
       d->kind = KIND_BUTTON;
       goto take;
     }
-    if (!has_bit(props, INPUT_PROP_DIRECT) && has_bit(ev, EV_ABS) && has_bit(keys, BTN_TOUCH)) {
+    /* A device that reports touches and does not say it is a screen is left alone (it may be a touch pad), unless
+     * the configuration names it as this display's panel: that is a person's word for it. */
+    if (!has_bit(props, INPUT_PROP_DIRECT) && has_bit(ev, EV_ABS) && has_bit(keys, BTN_TOUCH) &&
+        !(touch_name[0] && strcmp(name, touch_name) == 0)) {
       refuse(node, "it reports touches but does not say it is a screen (a touch pad?)");
       close(fd);
       return;
@@ -153,6 +158,14 @@ static void try_open(const char *node) {
     d->max_x = ax.maximum;
     d->min_y = ay.minimum;
     d->max_y = ay.maximum;
+    /* The named panel's own edges, when they were measured: what the kernel says of a resistive panel is the range
+     * of its converter, not of the glass. */
+    if (have_touch_range && touch_name[0] && strcmp(name, touch_name) == 0) {
+      d->min_x = touch_range[0];
+      d->max_x = touch_range[1];
+      d->min_y = touch_range[2];
+      d->max_y = touch_range[3];
+    }
     d->multi = mt;
     /* The kernel does not send a value again that did not change: the first touch starts from where the device
      * says it is. */
@@ -206,14 +219,6 @@ static sg_key_class class_of(unsigned code) {
   }
 }
 
-static int32_t scale(int32_t raw, int32_t lo, int32_t hi, int32_t size) {
-  int64_t v;
-  if (raw < lo) raw = lo;
-  if (raw > hi) raw = hi;
-  v = ((int64_t)(raw - lo) * (size - 1)) / (hi - lo);
-  return (int32_t)v;
-}
-
 static void on_event(device *d, const struct input_event *e) {
   /* When it happened, by the kernel, on the same clock as now_ms(). */
   const uint64_t now = (uint64_t)e->input_event_sec * 1000u + (uint64_t)e->input_event_usec / 1000u;
@@ -255,7 +260,7 @@ static void on_event(device *d, const struct input_event *e) {
       else if (e->type == EV_KEY && e->code == BTN_TOUCH) d->touching = e->value != 0;
       else if (e->type == EV_SYN && e->code == SYN_REPORT) {
         /* One report: the position and whether the finger is down belong together. */
-        push(sg_press_touch(&d->press, d->touching, scale(d->raw_x, d->min_x, d->max_x, screen_w), scale(d->raw_y, d->min_y, d->max_y, screen_h), now));
+        push(sg_press_touch(&d->press, d->touching, sg_touch_place(d->raw_x, d->min_x, d->max_x, screen_w), sg_touch_place(d->raw_y, d->min_y, d->max_y, screen_h), now));
         /* Also when both fingers came down in this one report: the touch that has just begun is already spent. */
         if (d->extra && d->press.down) d->press.spent = 1;
         if (!d->touching) d->extra = 0;
@@ -264,7 +269,10 @@ static void on_event(device *d, const struct input_event *e) {
   }
 }
 
-void sg_input_open(int32_t width, int32_t height, const char *button) {
+void sg_input_open(int32_t width, int32_t height, const char *button, const char *touch, const int32_t *range) {
+  snprintf(touch_name, sizeof touch_name, "%s", touch ? touch : "");
+  have_touch_range = range != NULL;
+  if (range) memcpy(touch_range, range, sizeof touch_range);
   int i;
   snprintf(button_name, sizeof button_name, "%s", button ? button : "");
   for (i = 0; i < MAX_DEVICES; i++) devices[i].fd = -1;
