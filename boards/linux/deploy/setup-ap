@@ -36,6 +36,12 @@ radio() {
   echo "$found"
 }
 
+# Whether the process a pid file names is there; a file that is empty or not a number names none.
+alive() {
+  case "$1" in "" | *[!0-9]*) return 1 ;; esac
+  kill -0 "$1" 2>/dev/null
+}
+
 cleanup() {
   rm -f "$ok"
   # The order matters: the access point goes off the air first and is waited for, then its address, and only then
@@ -133,9 +139,13 @@ RULES
 
   ip addr add "$address/24" dev "$iface" || { say "the setup network's address could not be set"; return 1; }
 
+  # An address is offered at once (--no-ping): nothing else hands out addresses here, and asking first whether
+  # one is taken keeps a phone waiting three seconds.
   # Addresses for what joins, and every name is this machine: a phone that looks for the internet finds the form.
-  dnsmasq --conf-file=/dev/null --no-hosts --no-resolv --interface="$iface" --bind-interfaces --listen-address="$address" \
-    --dhcp-range=10.97.83.10,10.97.83.100,5m --dhcp-leasefile="$state/leases" --address="/#/$address" \
+  # A question for any other kind of record (an IPv6 address, an HTTPS record) is answered "there is none" and not
+  # refused: a phone that is refused asks again and waits before it opens the form.
+  dnsmasq --conf-file=/dev/null --no-hosts --no-resolv --interface="$iface" --except-interface=lo --bind-interfaces --no-ping --listen-address="$address" \
+    --dhcp-range=10.97.83.10,10.97.83.100,5m --dhcp-leasefile="$state/leases" --address="/#/$address" --local="/#/" \
     --pid-file="$state/dnsmasq.pid" || { say "dnsmasq did not start"; return 1; }
 
   # The country the system is set to, when it is set to one: the channels a radio may use depend on it.
@@ -164,7 +174,7 @@ RULES
   # hostapd says where it is a moment after it has gone to the background; nothing is called open before it has,
   # because that is how it is watched below and how it is stopped.
   tries=0
-  until kill -0 "$(cat "$state/hostapd.pid" 2>/dev/null)" 2>/dev/null; do
+  until alive "$(cat "$state/hostapd.pid" 2>/dev/null)"; do
     tries=$((tries + 1))
     [ "$tries" -lt 50 ] || { say "hostapd did not stay"; return 1; }
     sleep 0.1
@@ -177,7 +187,7 @@ RULES
   say "the setup network is up on $iface"
 
   # Here for as long as the access point is; when it ends, by itself or because the unit is stopped, so does this.
-  while kill -0 "$(cat "$state/hostapd.pid" 2>/dev/null)" 2>/dev/null; do sleep 1; done
+  while alive "$(cat "$state/hostapd.pid" 2>/dev/null)"; do sleep 1; done
   say "the access point ended"
   return 1
 }

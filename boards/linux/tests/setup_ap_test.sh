@@ -55,6 +55,9 @@ RUN=$!
 for i in $(seq 1 60); do [ -f /run/spacegoat-setup-ap/ok ] && break; sleep 0.2; done
 check "the word is left: the setup network is up" '[ "$(cat /run/spacegoat-setup-ap/ok 2>/dev/null)" = wlan0 ]'
 check "the radio was taken from NetworkManager first" '[ "$(line "nmcli device set wlan0 managed no")" -lt "$(line "nft -f")" ]'
+check "a question for a record the setup network does not have is answered 'none', not refused: a phone waits on a refusal" '[ "$(calls "^dnsmasq .*--local=/#/")" = 1 ]'
+check "an address is offered at once, not after three seconds of asking whether it is taken" '[ "$(calls "^dnsmasq .*--no-ping")" = 1 ]'
+check "the name server keeps to the setup network's interface, not this machine's own loopback" '[ "$(calls "^dnsmasq .*--except-interface=lo")" = 1 ]'
 check "the fence stands before anything is on the air" '[ "$(line "nft -f")" -lt "$(line "^dnsmasq")" ] && [ "$(line "nft -f")" -lt "$(line "^hostapd")" ]'
 check "the fence is by interface and lets in the form, DNS and DHCP only" 'grep -q "iifname \"wlan0\" drop" "$T/rules" && grep -q "oifname \"wlan0\" drop" "$T/rules" && grep -q "tcp dport { 53, 80 } accept" "$T/rules" && grep -q "udp dport 67 accept" "$T/rules"'
 check "the network announces WPA2-PSK and nothing else" 'grep -qx "wpa_key_mgmt=WPA-PSK" "$T/hostapd.conf.seen" && grep -qx "wpa=2" "$T/hostapd.conf.seen" && grep -qx "rsn_pairwise=CCMP" "$T/hostapd.conf.seen" && ! grep -q SHA256 "$T/hostapd.conf.seen"'
