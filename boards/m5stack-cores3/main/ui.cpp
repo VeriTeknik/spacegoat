@@ -6,7 +6,9 @@
 
 #include "esp_timer.h"
 
+#include "face_layout.h"
 #include "sg_glyph.h"
+#include "sg_status_view.h"
 #include "third_party/u8g2_fonts/sg_fonts.h"
 
 namespace {
@@ -55,10 +57,42 @@ const uint16_t COLOR_CRITICAL = 0xD9E6; /* 220, 60, 50 */
 const uint16_t COLOR_CLOSED = 0x7BF0;   /* 120, 125, 135 */
 const uint16_t COLOR_DIM = 0xC618;
 
+/* A tone's colour. This board shows no card, so it never draws the owner's blue: a local tone is grey here. */
+uint16_t tone_color(sg_tone tone) {
+  switch (tone) {
+    case SG_TONE_CALM: return COLOR_CALM;
+    case SG_TONE_ATTENTION: return COLOR_WARN;
+    case SG_TONE_CRITICAL: return COLOR_CRITICAL;
+    default: return COLOR_CLOSED;
+  }
+}
+
+/* The face on the status screen. Its eyes blink and look about, so they are drawn again on their own, at most every
+ * FACE_FRAME_US and only when a dot, the colour or the look moved by a whole pixel; the texts around them are not
+ * touched. What was drawn last is kept to compare with; nothing is allocated. */
+const int64_t FACE_FRAME_US = 70000; /* about 14 frames a second at most */
+bool face_on = false;
+sg_tone face_tone = SG_TONE_NONE;
+int face_top = 0;
+int64_t face_at_us = 0;
+struct {
+  uint16_t rows[2][SG_FACE_H];
+  sg_tone tone;
+  int px, py;
+  bool valid;
+} face_drawn;
+
+/* The status the screen draws, as the view the core's texts make of it; kept off the loop's stack, and wiped as soon
+ * as the screen is drawn. */
+sg_status view_status;
+sg_view status_view;
+
 void clear() {
   pairing_drawn = false;
   status_drawn = false;
   status_flash = -1;
+  face_on = false;
+  face_drawn.valid = false;
   /* What the status screen said does not outlive it. */
   memset(status_revision, 0, sizeof status_revision);
   memset(status_lines, 0, sizeof status_lines);
@@ -199,32 +233,6 @@ int name_block(const char *text, int x, int y, int width, const lgfx::IFont *fon
   return y;
 }
 
-enum Face { FACE_CALM, FACE_ATTENTIVE, FACE_SAD, FACE_NEUTRAL, FACE_OFFLINE };
-
-void face(int cx, int cy, int r, Face kind, uint16_t color) {
-  for (int i = 0; i < 3; i++) M5.Display.drawCircle(cx, cy, r - i, color);
-  const int ex = r * 2 / 5, ey = cy - r / 5, er = r / 9 + 1;
-  if (kind == FACE_OFFLINE) {
-    /* Closed eyes and no mouth to read a mood from. */
-    M5.Display.fillRect(cx - ex - er, ey, 2 * er, 3, color);
-    M5.Display.fillRect(cx + ex - er, ey, 2 * er, 3, color);
-    M5.Display.fillRect(cx - r / 4, cy + r * 2 / 5, r / 2, 3, color);
-    return;
-  }
-  M5.Display.fillCircle(cx - ex, ey, er, color);
-  M5.Display.fillCircle(cx + ex, ey, er, color);
-  switch (kind) {
-    case FACE_CALM: M5.Display.fillArc(cx, cy + r / 8, r / 2, r / 2 - 3, 25, 155, color); break;
-    case FACE_SAD: M5.Display.fillArc(cx, cy + r * 4 / 5, r / 2, r / 2 - 3, 205, 335, color); break;
-    case FACE_ATTENTIVE:
-      M5.Display.fillRect(cx - r / 3, cy + r * 2 / 5, r * 2 / 3, 3, color);
-      M5.Display.fillRect(cx - ex - er, ey - er - 6, 2 * er, 3, color);
-      M5.Display.fillRect(cx + ex - er, ey - er - 6, 2 * er, 3, color);
-      break;
-    default: M5.Display.fillRect(cx - r / 4, cy + r * 2 / 5, r / 2, 3, color); break;
-  }
-}
-
 void centered(const char *text, int y, const lgfx::IFont *font, uint16_t color, bool padded) {
   M5.Display.setFont(font);
   M5.Display.setTextColor(color, TFT_BLACK);
@@ -247,6 +255,108 @@ void elapsed(uint64_t now_unix, uint64_t since_unix, char *out, size_t cap) {
   else if (s < 3600) snprintf(out, cap, sg_text_of(lang, SG_T_FOR_MIN), (unsigned)(s / 60));
   else if (s < 86400) snprintf(out, cap, sg_text_of(lang, SG_T_FOR_HOUR), (unsigned)(s / 3600), (unsigned)(s % 3600 / 60));
   else snprintf(out, cap, sg_text_of(lang, SG_T_FOR_DAY), (unsigned)(s / 86400));
+}
+
+/* One rectangle of the face's band; `ctx` is the colour of a lit dot. */
+void band_rect(void *ctx, int x, int y, int w, int h, int lit) {
+  M5.Display.fillRect(x, y, w, h, lit ? *(const uint16_t *)ctx : (uint16_t)TFT_BLACK);
+}
+
+/* The whole band at `top`, every pixel once, in one write to the panel. */
+void paint_face(const sg_face *f, int top) {
+  uint16_t color = tone_color(f->tone);
+  M5.Display.startWrite();
+  sg_band_paint(f, top, band_rect, &color);
+  M5.Display.endWrite();
+}
+
+/* The status screen's eyes as they are now. `force`: draw them whatever was drawn last and whenever. */
+void status_eyes(bool force) {
+  const int64_t now = esp_timer_get_time();
+  sg_face f;
+  int px, py;
+  if (!face_on || (!force && now - face_at_us < FACE_FRAME_US)) return;
+  face_at_us = now;
+  /* The face repeats within its period: the time is taken within it, so a float holds it to a few microseconds after
+   * months of running as on the first day. */
+  sg_face_dots(SG_VIEW_SERVICE, face_tone, 1, (float)(now % ((int64_t)SG_FACE_PERIOD_S * 1000000)) / 1e6f, &f);
+  sg_band_shift(&f, &px, &py);
+  if (!force && face_drawn.valid && face_drawn.tone == f.tone && face_drawn.px == px && face_drawn.py == py &&
+      memcmp(face_drawn.rows, f.rows, sizeof f.rows) == 0) return;
+  paint_face(&f, face_top);
+  memcpy(face_drawn.rows, f.rows, sizeof f.rows);
+  face_drawn.tone = f.tone;
+  face_drawn.px = px;
+  face_drawn.py = py;
+  face_drawn.valid = true;
+}
+
+/* Where code point `index` of `text` starts, in bytes; its length when there are fewer. */
+size_t byte_of(const char *text, unsigned index) {
+  size_t i = 0;
+  unsigned cp = 0;
+  for (; text[i]; i++)
+    if (((unsigned char)text[i] & 0xC0) != 0x80 && cp++ == index) return i;
+  return i;
+}
+
+/* Bytes `from` to `to` of `line`, centred at `y` in the current font: what lies between `mark_from` and `mark_to` in
+ * `mark`, the rest in white. No background: the screen was cleared, and the cells of two lines overlap. */
+void sentence_part(const char *line, size_t from, size_t to, size_t mark_from, size_t mark_to, int y, uint16_t mark) {
+  char part[SG_VIEW_LINE_POINTS * 4 + 1];
+  const size_t cut[4] = {from, mark_from < from ? from : mark_from > to ? to : mark_from,
+                         mark_to < from ? from : mark_to > to ? to : mark_to, to};
+  int x;
+  memcpy(part, line + from, to - from);
+  part[to - from] = 0;
+  x = (W - M5.Display.textWidth(part)) / 2;
+  for (int i = 0; i < 3; i++) {
+    if (cut[i + 1] <= cut[i]) continue;
+    memcpy(part, line + cut[i], cut[i + 1] - cut[i]);
+    part[cut[i + 1] - cut[i]] = 0;
+    M5.Display.setTextColor(i == 1 ? mark : (uint16_t)TFT_WHITE);
+    M5.Display.drawString(part, x, y);
+    x += M5.Display.textWidth(part);
+  }
+}
+
+/*
+ * The view's line under the face, whole: in the large font when it fits on one line, else in the small font on one
+ * line, else in the small font on two, broken at a space (inside a word only when a word is wider than the line). Its
+ * emphasised part is drawn in `mark`.
+ */
+void sentence(const sg_view *v, int y, uint16_t mark) {
+  const int width = W - 16;
+  const char *line = v->line;
+  const size_t len = strlen(line);
+  const size_t mark_from = v->mark_len ? byte_of(line, v->mark_start) : 0;
+  const size_t mark_to = v->mark_len ? byte_of(line, v->mark_start + v->mark_len) : 0;
+  char trial[SG_VIEW_LINE_POINTS * 4 + 1];
+  size_t at_space = 0, at_point = 0, i, rest;
+  M5.Display.setFont(title_font());
+  if (M5.Display.textWidth(line) <= width) {
+    sentence_part(line, 0, len, mark_from, mark_to, y, mark);
+    return;
+  }
+  M5.Display.setFont(text_font());
+  if (M5.Display.textWidth(line) <= width) {
+    sentence_part(line, 0, len, mark_from, mark_to, y + (SG_CELL_LARGE - SG_CELL_SMALL) / 2, mark);
+    return;
+  }
+  /* The longest first line that fits: up to a space when there is one, else up to a code point. */
+  for (i = 1; i <= len; i++) {
+    if (i < len && ((unsigned char)line[i] & 0xC0) == 0x80) continue;
+    memcpy(trial, line, i);
+    trial[i] = 0;
+    if (M5.Display.textWidth(trial) > width) break;
+    at_point = i;
+    if (i < len && line[i] == ' ') at_space = i;
+  }
+  if (at_space == 0) at_space = at_point;
+  rest = at_space;
+  while (rest < len && line[rest] == ' ') rest++;
+  sentence_part(line, 0, at_space, mark_from, mark_to, y, mark);
+  sentence_part(line, rest, len, mark_from, mark_to, y + SG_LINE_STEP, mark);
 }
 
 sg_text kind_text(sg_kind kind) {
@@ -480,36 +590,42 @@ extern "C" void sg_ui_status(const sg_status_body *body, unsigned item_index, ui
   }
 
   if (!status_drawn || strcmp(status_revision, body->revision) != 0) {
-    char company[SG_COMPANY_NAME_POINTS * 4 + 1], headline[96];
-    uint16_t color = COLOR_CLOSED;
-    Face kind = FACE_NEUTRAL;
-    sg_text text = SG_T_HEAD_STALE;
-    switch (body->label) {
-      case SG_LABEL_ALL_CALM: color = COLOR_CALM; kind = FACE_CALM; text = SG_T_HEAD_CALM; break;
-      case SG_LABEL_DECISIONS_PENDING: color = COLOR_WARN; kind = FACE_ATTENTIVE; text = SG_T_HEAD_DECISIONS; break;
-      case SG_LABEL_UNREACHABLE: color = COLOR_CRITICAL; kind = FACE_SAD; text = SG_T_HEAD_DOWN; break;
-      case SG_LABEL_NO_MONITORING: text = SG_T_HEAD_NO_MONITORING; break;
-      case SG_LABEL_MONITORING_PAUSED: text = SG_T_HEAD_PAUSED; break;
-      case SG_LABEL_MONITORING_STALE: text = SG_T_HEAD_STALE; break;
-    }
+    char company[SG_COMPANY_NAME_POINTS * 4 + 1];
+    uint16_t color;
+    /* The same sentences as every other board: the view the core's texts make of the status (spec 10.7). */
+    memset(&view_status, 0, sizeof view_status);
+    view_status.body = *body;
+    view_status.have = 1;
+    view_status.confirmed = 1;
+    view_status.view = SG_SVIEW_STATUS;
+    sg_view_from_status(&view_status, lang, &status_view);
+    sg_wipe(&view_status, sizeof view_status);
+    color = tone_color(status_view.tone);
     clear();
+    /* The level's dot and the company's name, at the top; then the face; then the eyebrow and the line. */
+    M5.Display.fillCircle(14, y0 + SG_ROW_COMPANY + 12, 4, color);
     drawable(body->company, sg_font_helvR10_te, company, sizeof company);
     M5.Display.setFont(text_font());
-    fit(company, W - 20);
+    fit(company, W - 34);
     M5.Display.setTextColor(COLOR_DIM, TFT_BLACK);
-    M5.Display.drawString(company, 10, y0 + 4);
-    face(W / 2, y0 + 70, 42, kind, color);
-    /* The texts without a number ignore the argument. */
-    snprintf(headline, sizeof headline, sg_text_of(lang, text), (unsigned)body->count);
-    M5.Display.setFont(title_font());
-    centered(headline, y0 + 122, M5.Display.textWidth(headline) <= W - 16 ? title_font() : text_font(), TFT_WHITE, false);
+    M5.Display.drawString(company, 24, y0 + SG_ROW_COMPANY);
+    centered(status_view.eyebrow, y0 + SG_ROW_EYEBROW, text_font(), COLOR_DIM, false);
+    /* Grey is no emphasis: an unknown level's line is white throughout. */
+    sentence(&status_view, y0 + SG_ROW_LINE, status_view.tone == SG_TONE_NONE ? (uint16_t)TFT_WHITE : color);
+    face_on = true;
+    face_tone = status_view.tone;
+    face_top = y0 + SG_ROW_BAND;
+    sg_wipe(&status_view, sizeof status_view);
+    status_eyes(true);
     status_drawn = true;
     memcpy(status_revision, body->revision, sizeof status_revision);
     status_lines[0][0] = status_lines[1][0] = 1; /* not equal to any line: both are drawn below */
+  } else {
+    status_eyes(false);
   }
   for (int i = 0; i < 2; i++) {
     if (strcmp(status_lines[i], lines[i]) != 0) {
-      centered(lines[i], y0 + 156 + 20 * i, text_font(), i == 0 ? TFT_WHITE : COLOR_DIM, true);
+      centered(lines[i], y0 + SG_ROW_ITEMS + SG_ITEM_STEP * i, text_font(), i == 0 ? TFT_WHITE : COLOR_DIM, true);
       snprintf(status_lines[i], sizeof status_lines[i], "%s", lines[i]);
     }
   }
@@ -521,9 +637,12 @@ extern "C" void sg_ui_status(const sg_status_body *body, unsigned item_index, ui
 
 extern "C" void sg_ui_offline(sg_text reason) {
   const int y0 = top();
+  sg_face closed;
   clear();
-  face(W / 2, y0 + 56, 36, FACE_OFFLINE, COLOR_CLOSED);
-  centered(sg_text_of(lang, SG_T_OFFLINE_TITLE), y0 + 100, title_font(), COLOR_DIM, false);
+  /* The face's eyes nearly closed, in grey: they do not move, so they are drawn once. */
+  sg_face_dots(SG_VIEW_SERVICE, SG_TONE_NONE, 0, 0.0f, &closed);
+  paint_face(&closed, y0 + SG_ROW_OFFLINE_BAND);
+  centered(sg_text_of(lang, SG_T_OFFLINE_TITLE), y0 + SG_ROW_OFFLINE_TITLE, title_font(), COLOR_DIM, false);
   int y = paragraph(sg_text_of(lang, reason), 12, y0 + 136, W - 24, text_font(), COLOR_DIM);
   paragraph(sg_text_of(lang, SG_T_OFFLINE_NOTE), 12, y + 2, W - 24, text_font(), COLOR_CLOSED);
 }
