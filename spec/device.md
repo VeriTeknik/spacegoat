@@ -302,7 +302,9 @@ These are the conditions for reading views.
 They are kept in memory only: nothing of them is kept across a restart.
 
 - A views request that is out when one of these happens, or when the conditions for reading views end in any other way, is discarded whole, whatever its answer, and whether or not the device held any views: nothing is taken from it, it is not an answer that was read, it forgives nothing and adds no step to the back-off.
-- Dropping the views does not forgive the back-off. When the conditions hold again, the first request is made at once if no back-off is running, and otherwise when the back-off ends.
+- While the status screen is covered by something else on the device (its setup network, a menu, the reset question), no request is made and an answer to one already out is discarded whole, as above, but the hub views already held are kept, and their hold time keeps running.
+- Dropping the views does not forgive the back-off, and no wait is shortened by the conditions ending: the pace after a taken answer, a back-off and the 5 minutes after a newer contract keep running while the conditions are gone and after they return. When the conditions hold again, the first request is made at once if none of these is running, and otherwise when it ends.
+- A change of the device's language is the one exception, and only for the pace: that pace was for the answer in the old language, so the first request in the new one is made at once unless a back-off or the 5 minutes are running.
 
 **How they are shown.** A hub view is a live view of section 10 while the device holds it; where it stands among the views is section 10.5.
 It is drawn in the colour of its tone (10.3).
@@ -594,7 +596,7 @@ It orders local views (and may place the status view among them); it cannot name
 
 - With no rotation set, every live local view takes its turn, in the order of the ids, after the status view and the hub views.
 - With a rotation set, its local views take their turns in its order, and a local view it does not name is not shown. An id it names twice counts at its first place.
-- The status view cannot be left out: a rotation that does not name `status` has it first. A rotation that names `status` elsewhere puts it there, and the hub views stand right after it, wherever it is.
+- The status view cannot be left out: a rotation that does not name `status` has it first. A rotation that names `status` elsewhere puts it there, and the hub views stand right after the status, wherever it is. With the rotation `a status b` and two hub views held, the turn is `a`, the status, the two hub views in the order sent, `b`; under `decision_pending` the views shown are the status, `a`, the status, the first hub view, the status, the second hub view, the status, `b`, and again from the start.
 - A rotation that names an id starting with `hub-` is refused, as is any rotation the device cannot read; a device with a refused rotation turns as if none were set.
 - A view that is not live (a card that is not held, or whose time is over, a hub view the device no longer holds, or an id nothing has) is passed over without waiting. When the status view is the only live view, nothing turns.
 - Turning starts from the status view, whenever it starts: when the level becomes `calm` or `decision_pending`, and when a live hub or local view appears while only the status was live.
