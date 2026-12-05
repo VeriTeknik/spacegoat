@@ -250,13 +250,14 @@ A hub view's source is `service`; the body does not say so, and nothing in it ch
 
 How a device reads it:
 
-- The body is refused whole when it is longer than 4096 bytes, is not UTF-8, is not well-formed JSON, has a byte below 0x20 inside a string, is nested deeper than the rule below allows, or is not an object with `v` an integer. With `v` 1 it is also refused whole when `generatedAt`, `revision`, `nextPollSeconds` or `views` is missing, present twice, or not of the form of the table above, when `views` has more than three elements, or when two elements of `views` are objects with the same `id` text. These are judged on the elements as sent, before any view is left out.
+- The body is refused whole when it is longer than 4096 bytes, is not UTF-8, is not well-formed JSON, has a byte below 0x20 inside a string, is nested deeper than the rule below allows, or is not an object with `v` an integer present once. With `v` 1 it is also refused whole when `generatedAt`, `revision`, `nextPollSeconds` or `views` is missing, present twice, or not of the form of the table above, when `views` has more than three elements, or when two elements of `views` are objects with the same `id` text. These are judged on the elements as sent, before any view is left out.
 - With `v` an integer other than 1, a body that is otherwise well-formed (and nested no deeper than a version 1 body may be) is a newer contract.
 - An element of `views` is left out, and the others are kept in their order, when it is not an object, or a part of the second table is missing, present twice or out of its bounds, its `shape` is not of 10.2 or is a `sphere`, or its `id` does not start with `hub-`. `more` and `figures` cannot be `null`; left out and empty are the same. A `constellation` node without a `tone`, or with one outside the three, leaves its view out.
 - A field the device does not know is skipped, whatever it holds and wherever it sits: at the top level, in a view, in its `shape`, a node, a body, a step or a figure. This is where a hub view differs from a card, whose fields are exact (9.1, 10.2). A view carries no `source`; a `source` field is one the device does not know. The fields of a version change only with a new `v`.
 - Eight levels of nesting are always accepted and ten are always refused, wherever the field sits (a version 1 body is six deep at a `constellation` node).
 - A field's name is read as written; a name written with an escape is not one the device knows. In the texts of a view only the escapes `\"` and `\\` occur; a view with any other escape in a text is left out.
 - Numbers are written in digits only: no sign, no fraction, no exponent, no leading zero, and they fit in 32 bits. A number written otherwise at the top level refuses the body whole; in a view it leaves the view out.
+- The rules for texts and numbers are for the fields of the two tables and of 10.2. A field the device does not know may hold any well-formed JSON (a fraction, any escape); only the rules of the first point (UTF-8, no byte below 0x20 in a string, the nesting) reach it.
 
 **Answers.**
 
@@ -324,8 +325,8 @@ If the state changed before the input arrived (the name on the screen changed, a
 | Company question | A name was read in the last 60 seconds and is not confirmed yet. Only the name is shown | "Not my company": asks to reset | "Correct" | |
 | Status | Confirmed, and an answer was read in the last 60 seconds. Shows the status view, or a hub view or a local view in its turn (section 10) | Next view, while views turn | Previous view, while views turn | On the status view, silences reminders (7.6); on any other view, nothing |
 | Cannot be read | Paired, and nothing that was read may be shown: the last request failed and nothing is held, or what is held is older than 60 seconds; says why | | | |
-| Refused | Two 401s in a row | Pair again | | |
-| Update needed | The service answered in a newer version | | | |
+| Refused | Two 401s in a row to the status request (7.2) | Pair again | | |
+| Update needed | The service answered the status request in a newer version (7.2); a views answer never leads here (7.7) | | | |
 | Reset question | "Not my company", or a hold. It stands in front of every screen but "stopped" | Cancel | Erase everything, the key included, and start over | |
 | Stopped | Storage or the random generator failed. Nothing leaves this screen | | | |
 
