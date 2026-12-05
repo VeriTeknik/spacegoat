@@ -422,7 +422,7 @@ typedef struct {
   char pressed_company[SG_COMPANY_NAME_POINTS * 4 + 1]; /* the name "correct" was pressed on, while it waits */
   uint8_t (*random_byte)(void *ctx);
   void *random_ctx;
-  uint64_t flash_until_s, clock_retry_at, shown_until_s;
+  uint64_t flash_until_s, clock_retry_at, shown_until_s, hub_shown_until_s;
   uint32_t clock_backoff_s;
   unsigned tones;
   sg_job out;
@@ -438,6 +438,7 @@ typedef struct {
   uint64_t views_taken_at, views_next_at;
   uint32_t views_backoff_s;
   uint8_t views_held, views_paced, views_void;
+  uint8_t covered; /* the board covers the status screen with something of its own (sg_flow_cover) */
 } sg_flow;
 
 /*
@@ -477,11 +478,16 @@ const char *sg_flow_device_id(const sg_flow *f);
 /*
  * Hub views (spec/device.md, "Views from the hub service"). A board that reads them gives the flow the memory to
  * hold them in and the device's language, "tr" or "en"; until it does, SG_JOB_VIEWS is never handed out. The memory
- * is the board's (an sg_hubviews is about 5.4 KB: keep it static, never on a small stack) and is written by the flow
- * only: the flow parses an answer straight into it, wipes it when the views are dropped, and says through
- * sg_flow_view when it may be drawn. Call again when the language changes: the views held are dropped and a request
- * that is out is discarded when it comes back. NULL, or a language that is neither: no views are read, and what was
- * held is dropped. 0, or -1 for a language that is neither.
+ * is the board's: sizeof (sg_hubviews), about 5.4 KB, in static storage that outlives the flow, never on a stack. It
+ * is written by the flow only: the flow parses an answer straight into it, wipes it (zeroes, never frees) when the
+ * views are dropped, and says through sg_flow_view when it may be drawn. Call again when the language changes: the
+ * views held are dropped and a request that is out is discarded when it comes back. NULL, or a language that is
+ * neither: no views are read, and what was held is dropped. 0, or -1 for a language that is neither.
+ *
+ * Threads and lifetimes: every sg_flow_* call is made from one thread; a worker that sends the request only fills
+ * its own buffers. The reply and its body handed to sg_flow_done need only live during that call: the flow keeps no
+ * pointer to them. The hub views a board gets from sg_flow_view_get are valid until its next call into the flow; a
+ * later call may wipe them.
  *
  * SG_JOB_VIEWS is the last in line: it is handed out only while the status screen stands (of a confirmed company,
  * with a status read within its time), when no stored write and no status read is due, the next status read is at
@@ -492,6 +498,19 @@ const char *sg_flow_device_id(const sg_flow *f);
 int sg_flow_views(sg_flow *f, struct sg_hubviews *store, const char *lang);
 /* SG_HUBVIEWS_PATH and the language: read it when SG_JOB_VIEWS is handed out. "" when no views are read. */
 const char *sg_flow_views_path(const sg_flow *f);
+/*
+ * The board covers the status screen with something the flow cannot see (its setup network, a menu of its own): 1
+ * when that starts, 0 when it ends. While covered the conditions for reading views do not hold: no request starts,
+ * the views held are dropped at once, and the answer to a request that is out is discarded whole, as when the
+ * conditions end any other way. Uncovered, reading goes on by the usual rule: at once only if no wait is running.
+ * The status is read and judged exactly as before, covered or not; whether the flow is stepped meanwhile is the
+ * board's.
+ */
+void sg_flow_cover(sg_flow *f, int covered);
+/* Until when, on the monotonic clock, a hub view of those the last sg_flow_view_get handed out may stand: the earlier
+ * of the status's own time (sg_flow_shown_until) and the hold end of the views; 0 when none were handed out. For a
+ * board whose loop waits inside a job and draws a hub view: it takes the hub view down at that moment. */
+uint64_t sg_flow_hub_shown_until(const sg_flow *f);
 
 /* ---- views: what stands on the status screen (spec/device.md, "Views") ---- */
 

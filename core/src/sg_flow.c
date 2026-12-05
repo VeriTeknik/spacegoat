@@ -108,9 +108,10 @@ static void views_drop(sg_flow *f) {
 }
 
 /* The views held may stand: a board gave memory and a language, and the status is of a confirmed company and fresh.
- * A reset question in front of the status screen does not change this; everything else that ends it drops them. */
+ * A reset question in front of the status screen does not change this; everything else that ends it, a board's own
+ * cover over the screen included, drops them. */
 static int views_may_hold(const sg_flow *f, uint64_t now_s) {
-  return f->views && f->views_path[0] && !f->halted && !f->finished && paired(f) && f->status_ready && f->status.confirmed &&
+  return f->views && f->views_path[0] && !f->covered && !f->halted && !f->finished && paired(f) && f->status_ready && f->status.confirmed &&
          fresh(f, now_s);
 }
 
@@ -120,13 +121,17 @@ static int views_may_read(const sg_flow *f, const sg_flow_tick *t) {
 }
 
 /* Held views last twice the pace kept plus half a minute from the answer taken, whatever happened since. */
+static uint64_t views_hold_s(const sg_flow *f) { return 2u * (uint64_t)f->views->next_poll_s + SG_HUBVIEWS_HOLD_EXTRA_S; }
+
 static int views_lapsed(const sg_flow *f, uint64_t now_s) {
   /* Unsigned on purpose: a clock that went backwards makes the difference huge, and the views gone. */
-  return now_s - f->views_taken_at >= 2u * (uint64_t)f->views->next_poll_s + SG_HUBVIEWS_HOLD_EXTRA_S;
+  return now_s - f->views_taken_at >= views_hold_s(f);
 }
 
 /* The conditions ended: a request that is out is discarded when it comes back, and a wait that was only the pace of
- * an answer taken is over. A back-off, and the wait after a newer version, run on. */
+ * an answer taken is over. A back-off, and the wait after a newer version, run on. The five minutes after a newer
+ * version are read as a wait of that kind: the conditions ending and returning do not cut them short, as they do
+ * not cut a back-off short. */
 static void views_end(sg_flow *f) {
   if (f->out == SG_JOB_VIEWS) f->views_void = 1;
   if (f->views_paced) {
@@ -218,6 +223,15 @@ int sg_flow_views(sg_flow *f, struct sg_hubviews *store, const char *lang) {
 
 const char *sg_flow_views_path(const sg_flow *f) { return f->views ? f->views_path : ""; }
 
+void sg_flow_cover(sg_flow *f, int covered) {
+  f->covered = covered ? 1 : 0;
+  /* The conditions end now, not at the next step: covered and uncovered again before a step is still an end. */
+  if (f->covered) {
+    views_drop(f);
+    views_end(f);
+  }
+}
+
 void sg_flow_init(sg_flow *f, const char *code, const char *device_id, const char *confirmed_id,
                   uint8_t (*random_byte)(void *ctx), void *random_ctx, int hold_resets) {
   memset(f, 0, sizeof *f);
@@ -233,7 +247,10 @@ const char *sg_flow_code(const sg_flow *f) { return f->fresh_code[0] ? f->fresh_
 const char *sg_flow_device_id(const sg_flow *f) { return f->enroll.device_id; }
 
 void sg_flow_ask_reset(sg_flow *f) {
-  if (!f->halted && !f->finished) f->asking_reset = 1;
+  if (f->halted || f->finished) return;
+  f->asking_reset = 1;
+  /* The status screen is covered from now: a cancel in the very next step does not let a views answer through. */
+  views_end(f);
 }
 
 unsigned sg_flow_take_tones(sg_flow *f) {
@@ -549,6 +566,13 @@ void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
   if (out->screen == SG_SCREEN_CONFIRM) memcpy(f->shown_company, f->status.body.company, sizeof f->shown_company);
   else sg_wipe(f->shown_company, sizeof f->shown_company);
   f->shown_until_s = (out->screen == SG_SCREEN_STATUS || out->screen == SG_SCREEN_CONFIRM) ? sg_status_shown_until(&f->status) : 0;
+  f->hub_shown_until_s = 0;
+  if (out->hub_views) {
+    uint64_t hold_end = f->views_taken_at + views_hold_s(f);
+    f->hub_shown_until_s = hold_end < f->shown_until_s ? hold_end : f->shown_until_s;
+  }
 }
 
 uint64_t sg_flow_shown_until(const sg_flow *f) { return f->shown_until_s; }
+
+uint64_t sg_flow_hub_shown_until(const sg_flow *f) { return f->hub_shown_until_s; }

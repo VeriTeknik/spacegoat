@@ -1605,7 +1605,7 @@ static void test_views_back_off(void) {
 /* At a pace of 30, 60 and 300 the views go exactly 2 * pace + 30 after the answer taken, though no request was made
  * since, and while one is out; that request's answer, coming after, is taken. The status is read every 7 seconds,
  * so that a request can start within 5 seconds of the end. */
-static void test_views_hold_time(void) {
+static void hold_time(int answer_503) {
   static const char *const bodies[] = {HV30, HV60, HV300};
   static const uint64_t paces[] = {30, 60, 300};
   unsigned i;
@@ -1636,10 +1636,27 @@ static void test_views_hold_time(void) {
     CHECK_INT(hubs_shown(&r), 0);
     CHECK_INT(r.f.views_held, 0);
     pass(&r, 1);
-    views_answer(&r, 200, bodies[i]);
-    CHECK(hubs_shown(&r) > 0);
-    if (t_failed != failed_before) printf("  at a pace of %u\n", (unsigned)paces[i]);
+    if (answer_503) {
+      /* "Not now" for the request that was out as the hold ended: nothing held, one step of back-off. */
+      views_answer(&r, 503, NULL);
+      CHECK_INT(hubs_shown(&r), 0);
+      CHECK_INT(r.f.views_backoff_s, SG_HUBVIEWS_BACKOFF_MIN_S);
+      {
+        /* At the end of the back-off, or the first moment after it that the status reads every 7 seconds leave. */
+        uint64_t at = views_at(&r, end + 200);
+        CHECK(at >= end + 1 + SG_HUBVIEWS_BACKOFF_MIN_S && at < end + 1 + SG_HUBVIEWS_BACKOFF_MIN_S + 7);
+      }
+    } else {
+      views_answer(&r, 200, bodies[i]);
+      CHECK(hubs_shown(&r) > 0);
+    }
+    if (t_failed != failed_before) printf("  at a pace of %u, answer %s\n", (unsigned)paces[i], answer_503 ? "503" : "200");
   }
+}
+
+static void test_views_hold_time(void) {
+  hold_time(0);
+  hold_time(1);
 }
 
 static void test_views_401_and_newer(void) {
@@ -1681,7 +1698,7 @@ static void test_views_401_and_newer(void) {
 
 /* A request out when the conditions end is discarded whole, whatever comes back: nothing taken, nothing forgiven,
  * no step added. */
-enum { END_STALE, END_RESET, END_LANG };
+enum { END_STALE, END_RESET, END_LANG, END_ASK, END_COVER, END_COVER_BACK };
 static void discarded(int how, int status, const char *body) {
   rig r;
   sg_job next = SG_JOB_NONE;
@@ -1730,6 +1747,44 @@ static void discarded(int how, int status, const char *body) {
       CHECK_INT(hubs_shown(&r), 0);
       next = step(&r);
       break;
+    case END_ASK:
+      /* A board's own menu asks the reset question; the person cancels in the very next step. */
+      pass(&r, 1);
+      sg_flow_ask_reset(&r.f);
+      CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+      pass(&r, 1);
+      CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_NONE);
+      CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+      pass(&r, 1);
+      views_answer(&r, status, body);
+      CHECK_INT(hubs_shown(&r), 2);
+      next = step(&r);
+      break;
+    case END_COVER:
+      pass(&r, 1);
+      sg_flow_cover(&r.f, 1);
+      /* Dropped at once, before any step. */
+      CHECK_INT(hubs_shown(&r), 0);
+      CHECK_INT(r.f.views_held, 0);
+      pass(&r, 1);
+      views_answer(&r, status, body);
+      CHECK_INT(hubs_shown(&r), 0);
+      /* Nothing starts while covered; the status is still read. */
+      CHECK_INT(run_to(&r, 1150), SG_JOB_NONE);
+      CHECK_INT(r.f.status.last_ok_at, 1150);
+      sg_flow_cover(&r.f, 0);
+      next = step(&r);
+      break;
+    case END_COVER_BACK:
+      /* Covered and uncovered again before the answer comes: still discarded. */
+      pass(&r, 1);
+      sg_flow_cover(&r.f, 1);
+      sg_flow_cover(&r.f, 0);
+      pass(&r, 1);
+      views_answer(&r, status, body);
+      CHECK_INT(hubs_shown(&r), 0);
+      next = step(&r);
+      break;
   }
   CHECK_INT(r.f.views_backoff_s, 60);
   /* The back-off is over by then, so the first request goes at once, in the language now set. */
@@ -1742,11 +1797,114 @@ static void discarded(int how, int status, const char *body) {
 
 static void test_views_out_when_the_conditions_end(void) {
   int how;
-  for (how = END_STALE; how <= END_LANG; how++) {
+  for (how = END_STALE; how <= END_COVER_BACK; how++) {
     discarded(how, 200, HV30);
     discarded(how, 503, NULL);
     discarded(how, 401, NULL);
+    discarded(how, 200, HV_NEWER);
+    discarded(how, 200, HV_BAD);
+    discarded(how, 404, NULL);
+    discarded(how, 429, NULL);
+    discarded(how, 302, NULL);
   }
+}
+
+/* Two requests discarded one after the other: neither adds a step or forgives one. */
+static void test_two_discarded_requests(void) {
+  rig r;
+  int i;
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  CHECK_INT(views_at(&r, 1100), 1060);
+  views_answer(&r, 503, NULL);
+  CHECK_INT(views_at(&r, 1200), 1120);
+  for (i = 0; i < 2; i++) {
+    pass(&r, 1);
+    press(&r, SG_IN_HOLD);
+    pass(&r, 1);
+    views_answer(&r, i ? 200 : 503, i ? HV30 : NULL);
+    CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_VIEWS);
+    CHECK_INT(r.f.views_backoff_s, 60);
+    CHECK_INT(hubs_shown(&r), 2);
+  }
+  views_answer(&r, 503, NULL);
+  CHECK_INT(r.f.views_backoff_s, 120);
+}
+
+static void test_views_while_covered(void) {
+  rig r;
+  int i;
+  /* Covered with nothing out: the views go at once, no request starts, the status is read as ever. */
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  sg_flow_cover(&r.f, 1);
+  CHECK_INT(hubs_shown(&r), 0);
+  CHECK_INT(run_to(&r, 1300), SG_JOB_NONE);
+  CHECK_INT(r.f.status.last_ok_at, 1300);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  /* Uncovered: the pace of the answer taken ended with the conditions, so the first request goes at once. */
+  sg_flow_cover(&r.f, 0);
+  CHECK_INT(step(&r), SG_JOB_VIEWS);
+  views_answer(&r, 503, NULL);
+  /* A back-off that runs is not cut short, however often the screen is covered and uncovered. */
+  for (i = 0; i < 59; i++) {
+    sg_flow_cover(&r.f, 1);
+    CHECK_INT(run_to(&r, r.t.now_s), SG_JOB_NONE);
+    sg_flow_cover(&r.f, 0);
+    CHECK_INT(run_to(&r, r.t.now_s + 1), SG_JOB_NONE);
+    if (r.t.now_s >= 1359) break;
+  }
+  CHECK_INT(views_at(&r, 1400), 1360);
+  /* Nor is the wait after a newer version. */
+  views_answer(&r, 200, HV_NEWER);
+  for (i = 0; i < 299; i++) {
+    sg_flow_cover(&r.f, i % 2);
+    CHECK_INT(run_to(&r, r.t.now_s + 1), SG_JOB_NONE);
+    if (r.t.now_s >= 1659) break;
+  }
+  sg_flow_cover(&r.f, 0);
+  CHECK_INT(views_at(&r, 1700), 1660);
+  /* A board that does not read views may cover too: nothing changes. */
+  rig_reading(&r, CALM);
+  sg_flow_cover(&r.f, 1);
+  status_body = CALM;
+  status_code = 200;
+  CHECK_INT(run_to(&r, 1100), SG_JOB_NONE);
+  CHECK_INT(r.f.status.last_ok_at, 1090);
+}
+
+/* A board that waits inside a job takes a hub view down when its hold ends or the status's own time does, whichever
+ * comes first. */
+static void test_hub_shown_until(void) {
+  rig r;
+  sg_job job;
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  CHECK_INT(sg_flow_hub_shown_until(&r.f), 0);
+  views_answer(&r, 200, HV30);
+  view(&r);
+  CHECK_INT(sg_flow_shown_until(&r.f), 1060);
+  CHECK_INT(sg_flow_hub_shown_until(&r.f), 1060);
+  /* The hold end first: the status is read on, the views requests fail. */
+  while ((job = run_to(&r, 1075)) == SG_JOB_VIEWS) views_answer(&r, 503, NULL);
+  view(&r);
+  CHECK_INT(sg_flow_shown_until(&r.f), 1135);
+  CHECK_INT(sg_flow_hub_shown_until(&r.f), 1090);
+  /* The status's time first: it is no longer read. */
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV30);
+  status_code = 503;
+  while ((job = run_to(&r, 1050)) == SG_JOB_VIEWS) views_answer(&r, 503, NULL);
+  view(&r);
+  CHECK_INT(sg_flow_shown_until(&r.f), 1060);
+  CHECK_INT(sg_flow_hub_shown_until(&r.f), 1060);
+  /* Nothing handed out, nothing to take down. */
+  sg_flow_cover(&r.f, 1);
+  view(&r);
+  CHECK_INT(sg_flow_hub_shown_until(&r.f), 0);
 }
 
 /* Refused, a newer status version and an erased confirmation each need another job's answer, and no other job is
@@ -1899,6 +2057,8 @@ static unsigned run_script(int with_views, status_record *records, tone_record *
     sg_job job;
     /* The jitter is the same at the same moment in both runs. */
     r.t.jitter = (uint32_t)(r.t.now_s * 2654435761u);
+    /* The views run has its screen covered and uncovered now and then, as a board's menu would. */
+    if (with_views && (r.t.now_s * 7919u) % 37u == 0) sg_flow_cover(&r.f, !r.f.covered);
     job = step(&r);
     {
       unsigned made = sg_flow_take_tones(&r.f);
@@ -2051,4 +2211,7 @@ void test_flow(void) {
   test_views_after_the_conditions_return();
   test_a_status_read_waits_for_the_views_and_no_longer();
   test_status_path_unchanged_by_views();
+  test_two_discarded_requests();
+  test_views_while_covered();
+  test_hub_shown_until();
 }
