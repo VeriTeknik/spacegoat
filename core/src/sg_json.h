@@ -42,8 +42,10 @@ static inline int is_utf8(const char *s, size_t len) {
   return 1;
 }
 
+static inline int is_hex(char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'); }
+
 /* A string token as it stands in the body, escapes and all. Used for keys, words of a vocabulary and anything
- * skipped: such text is compared or dropped, never shown. */
+ * skipped: such text is compared or dropped, never shown. Its escapes are those of JSON and no others. */
 static inline int raw_string(cursor *c, const char **start, size_t *len) {
   if (!at(c, '"')) return 0;
   c->p++;
@@ -52,7 +54,15 @@ static inline int raw_string(cursor *c, const char **start, size_t *len) {
     if ((unsigned char)*c->p < 0x20) return 0;
     if (*c->p == '\\') {
       c->p++;
-      if (c->p >= c->end || (unsigned char)*c->p < 0x20) return 0;
+      if (c->p >= c->end) return 0;
+      if (*c->p == 'u') {
+        int i;
+        if (c->end - c->p < 5) return 0;
+        for (i = 1; i <= 4; i++) if (!is_hex(c->p[i])) return 0;
+        c->p += 4;
+      } else if (*c->p == 0 || !strchr("\"\\/bfnrt", *c->p)) {
+        return 0;
+      }
     }
     c->p++;
   }
@@ -168,6 +178,52 @@ static inline int object_next(cursor *c) {
   return 1;
 }
 
+static inline int skip_digits(cursor *c) {
+  const char *start = c->p;
+  while (c->p < c->end && *c->p >= '0' && *c->p <= '9') c->p++;
+  return c->p > start;
+}
+
+/* A number as JSON writes it: a sign only in front, no leading zero, digits around a point, an exponent with
+ * digits. */
+static inline int skip_number(cursor *c) {
+  if (at(c, '-')) c->p++;
+  if (at(c, '0')) c->p++;
+  else if (!skip_digits(c)) return 0;
+  if (at(c, '.')) {
+    c->p++;
+    if (!skip_digits(c)) return 0;
+  }
+  if (at(c, 'e') || at(c, 'E')) {
+    c->p++;
+    if (at(c, '+') || at(c, '-')) c->p++;
+    if (!skip_digits(c)) return 0;
+  }
+  /* "01" is not 0 followed by 1. */
+  return !(c->p < c->end && *c->p >= '0' && *c->p <= '9');
+}
+
+/* ---- arrays ---- */
+
+/* After '[': 1 an element is ahead, 0 the array was empty and is closed, -1 malformed. */
+static inline int array_open(cursor *c) {
+  skip_space(c);
+  if (!at(c, '[')) return -1;
+  c->p++;
+  skip_space(c);
+  if (at(c, ']')) { c->p++; return 0; }
+  return 1;
+}
+
+/* After an element: 1 another follows, 0 the array is closed, -1 malformed. */
+static inline int array_next(cursor *c) {
+  skip_space(c);
+  if (at(c, ']')) { c->p++; return 0; }
+  if (!at(c, ',')) return -1;
+  c->p++;
+  return 1;
+}
+
 /* Skips any JSON value. */
 static inline int skip_value(cursor *c, int depth) {
   const char *s;
@@ -196,11 +252,7 @@ static inline int skip_value(cursor *c, int depth) {
     }
   }
   if (take(c, "true") || take(c, "false") || take(c, "null")) return 1;
-  {
-    const char *start = c->p;
-    while (c->p < c->end && ((*c->p >= '0' && *c->p <= '9') || *c->p == '-' || *c->p == '+' || *c->p == '.' || *c->p == 'e' || *c->p == 'E')) c->p++;
-    return c->p > start;
-  }
+  return skip_number(c);
 }
 
 static inline int at_end(cursor *c) {

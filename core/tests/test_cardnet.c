@@ -103,6 +103,10 @@ static void test_head_edges(void) {
   snprintf(text, sizeof text, EDGE("PUT /cards/%s HTTP/1.1", "Content-Length: 5\r\n"), id);
   CHECK_INT(head_of(text), SG_REQ_BAD);
   CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 1\r\n")), SG_REQ_OK);
+  /* Ids no card can have: the status view's and the hub service's. */
+  CHECK_INT(head_of(EDGE("PUT /cards/status HTTP/1.1", "Content-Length: 1\r\n")), SG_REQ_BAD);
+  CHECK_INT(head_of(EDGE("PUT /cards/hub-a HTTP/1.1", "Content-Length: 1\r\n")), SG_REQ_BAD);
+  CHECK_INT(head_of(EDGE("DELETE /cards/hub-a HTTP/1.1", "Content-Length: 0\r\n")), SG_REQ_BAD);
   CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 1024\r\n")), SG_REQ_OK);
   CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 1025\r\n")), SG_REQ_BAD);
   CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 10240\r\n")), SG_REQ_BAD);

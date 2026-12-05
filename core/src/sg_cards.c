@@ -17,8 +17,8 @@ int sg_card_id_ok(const char *id) {
     if (i >= SG_CARD_ID_MAX) return 0;
     if (!((id[i] >= 'a' && id[i] <= 'z') || (id[i] >= '0' && id[i] <= '9') || id[i] == '-')) return 0;
   }
-  /* The status view's id names no card. */
-  return strcmp(id, SG_VIEW_STATUS_ID) != 0;
+  /* The status view's id names no card, and neither does an id of the hub service's. */
+  return strcmp(id, SG_VIEW_STATUS_ID) != 0 && strncmp(id, SG_HUBVIEW_ID_PREFIX, strlen(SG_HUBVIEW_ID_PREFIX)) != 0;
 }
 
 int sg_card_parse(const char *body, size_t len, sg_card *out) {

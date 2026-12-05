@@ -166,6 +166,24 @@ static void test_status_id_refused(void) {
   CHECK_INT(sg_view_from_card(NULL, 10, "x", &v), -1);
   CHECK_INT(sg_view_from_card(body, strlen(body), "ok-1", &v), 0);
   CHECK_STR(v.id, "ok-1");
+  /* The hub service's prefix is refused the same way. */
+  memset(&v, 0x55, sizeof v);
+  CHECK_INT(sg_view_from_card(body, strlen(body), "hub-x", &v), -1);
+  CHECK(all_zero(&v, sizeof v));
+  memset(&v, 0x55, sizeof v);
+  CHECK_INT(sg_view_from_card(body, strlen(body), "hub-", &v), -1);
+  CHECK(all_zero(&v, sizeof v));
+  CHECK_INT(sg_view_from_card(body, strlen(body), "hubx", &v), 0);
+  {
+    sg_cards t;
+    sg_card c;
+    sg_cards_init(&t);
+    CHECK_INT(sg_card_parse(body, strlen(body), &c), 0);
+    CHECK_INT(sg_cards_set(&t, "status", &c, 0), SG_CARDS_BAD);
+    CHECK_INT(sg_cards_set(&t, "hub-x", &c, 0), SG_CARDS_BAD);
+    CHECK_INT(sg_cards_set_left(&t, "hub-x", &c, 0, 60), SG_CARDS_BAD);
+    CHECK_INT(t.count, 0);
+  }
 }
 
 static void test_both_formats_refused(void) {

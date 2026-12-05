@@ -120,6 +120,14 @@ static void test_shape(void) {
   CHECK_INT(parse("{" V1 ",\"later\":{\"a\":[1,{\"b\":null},\"x\\u0041\\n\"],\"c\":-1.5e3}," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_OK);
   CHECK_INT(parse("{" V1 ",\"company\":{\"name\":\"Acme\",\"id\":7}," CALM "," MON "," TAIL ",\"x\":true}"), SG_PARSE_OK);
   CHECK_INT(parse(item("\"kind\":\"vps\",\"ref\":\"abc\",\"name\":null,\"since\":\"2026-12-01T09:12:00.000Z\"")), SG_PARSE_OK);
+  /* ... as long as it is well-formed JSON: an escape or a number JSON does not have is not. */
+  CHECK_INT(parse("{" V1 ",\"later\":\"\\x41\"," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
+  CHECK_INT(parse("{" V1 ",\"later\":\"\\u00g1\"," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
+  CHECK_INT(parse("{" V1 ",\"later\":1.2.3," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
+  CHECK_INT(parse("{" V1 ",\"later\":-," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
+  CHECK_INT(parse("{" V1 ",\"later\":01," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
+  CHECK_INT(parse("{" V1 ",\"later\":1e," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
+  CHECK_INT(parse("{" V1 ",\"later\":[-0.5E-2,1e+9,0]," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_OK);
   /* ... but not without end: nesting deeper than the parser follows is refused. */
   CHECK_INT(parse("{" V1 ",\"later\":[[[[[[[[[1]]]]]]]]]," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
   CHECK_INT(parse("{" V1 ",\"later\":[[[[[[[1]]]]]]]," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_OK);

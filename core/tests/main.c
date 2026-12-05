@@ -13,6 +13,7 @@ int main(void) {
   test_status();
   test_flow();
   test_view();
+  test_hubviews();
   test_cards();
   test_cardnet();
   test_rotation();

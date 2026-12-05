@@ -544,6 +544,47 @@ int sg_view_ok(const sg_view *v);
  * the view's own tone below. NONE for no view. */
 sg_tone sg_view_fill_tone(const sg_view *v, unsigned fill);
 
+/* ---- hub views: views of the company's services, made by the hub service (spec/device.md, "Views from the hub
+ * service") ---- */
+
+/* GET this path with the device's language after it ("tr" or "en"), signed as the status request is. */
+#define SG_HUBVIEWS_PATH "/api/ops/devices/views/"
+/* The longest body, by contract. A longer one is not parsed. */
+#define SG_HUBVIEWS_BODY_MAX 4096
+#define SG_HUBVIEWS_MAX 3
+/* Every hub view's id starts so, and no card's may. */
+#define SG_HUBVIEW_ID_PREFIX "hub-"
+/* The pace the device keeps, whatever nextPollSeconds says. */
+#define SG_HUBVIEWS_POLL_MIN_S 30u
+#define SG_HUBVIEWS_POLL_MAX_S 300u
+
+/* The hub views a device holds: service views, each with its tone, in the order they were sent. */
+typedef struct {
+  sg_view view[SG_HUBVIEWS_MAX]; /* those past `n` are all zero */
+  unsigned n;
+  char revision[17];    /* compared for equality only */
+  unsigned next_poll_s; /* within SG_HUBVIEWS_POLL_MIN_S..SG_HUBVIEWS_POLL_MAX_S */
+} sg_hubviews;
+
+typedef enum {
+  SG_HUBVIEWS_OK,    /* a version 1 body: its views are held, those that are not views left out */
+  SG_HUBVIEWS_NEWER, /* well-formed, of a version this software does not know */
+  SG_HUBVIEWS_BAD    /* not a body of this contract */
+} sg_hubviews_result;
+
+/* "hub-" and then 1 to 20 characters of a-z, 0-9 and '-'. */
+int sg_hubview_id_ok(const char *id);
+/*
+ * Reads a views body. BAD, the body refused whole: more than SG_HUBVIEWS_BODY_MAX bytes, not UTF-8, not well-formed
+ * JSON, nested too deep, `v` missing or twice, a field of the top level missing, twice or out of its form, more
+ * than three elements in `views`, or two elements with the same id. NEWER: any `v` but the integer 1. A view out of
+ * its bounds, with a sphere, an id without the prefix, a tone outside the three or a text with an escape but \" and
+ * \\, and an element that is not an object, are left out and the others kept; a field this version does not know
+ * is skipped wherever it is. On anything but OK, `*out` is left exactly as it was. No memory is allocated and
+ * nothing past `len` is read.
+ */
+sg_hubviews_result sg_hubviews_parse(const char *body, size_t len, sg_hubviews *out);
+
 /* ---- shapes: where a cloud of particles stands for a view (spec/device.md, "Shapes") ---- */
 
 /*
@@ -641,7 +682,8 @@ typedef struct {
   uint64_t expires_s; /* set by sg_cards_set, on its clock */
 } sg_card;
 
-/* 1 to SG_CARD_ID_MAX characters of a-z, 0-9 and '-', and not "status", which is the status view's. */
+/* 1 to SG_CARD_ID_MAX characters of a-z, 0-9 and '-'; not "status", which is the status view's, and not starting
+ * with SG_HUBVIEW_ID_PREFIX, which is the hub service's. */
 int sg_card_id_ok(const char *id);
 /*
  * Reads a card body in either format. The first: {"title":..,"value":..,"note":..,"bar":..,"ttl_s":..}. The second:

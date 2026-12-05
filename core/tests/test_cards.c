@@ -20,6 +20,15 @@ static void test_id(void) {
   CHECK(!sg_card_id_ok(".."));
   CHECK(!sg_card_id_ok("a_b"));
   CHECK(!sg_card_id_ok(NULL));
+  /* The prefix "hub-" is the hub service's, refused as the status view's id is. */
+  CHECK(!sg_card_id_ok("status"));
+  CHECK(!sg_card_id_ok("hub-x"));
+  CHECK(!sg_card_id_ok("hub-"));
+  CHECK(!sg_card_id_ok("hub-abcdefghij0123456789"));
+  CHECK(sg_card_id_ok("hub"));
+  CHECK(sg_card_id_ok("hubx"));
+  CHECK(sg_card_id_ok("x-hub-"));
+  CHECK(sg_card_id_ok("my-hub-1"));
 }
 
 static void test_parse(void) {
