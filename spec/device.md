@@ -196,7 +196,7 @@ A service cannot enforce this step; it is a duty of the device software, and the
 
 - What a device shows is the last status it read, for at most 60 seconds after reading it. After that it shows "the hub cannot be read" and why, never the old status and never something that looks like calm. The 60 seconds are counted on a clock that only runs forward.
 - The status is kept in memory only. After a restart the device shows nothing of the company until it has read a status again.
-- A refused device (two 401s) and a device that met a newer version keep nothing of the company in memory.
+- A refused device (two 401s) and a device that met a newer version keep nothing of the company in memory: no status, and no hub views (7.7).
 - When the level is critical the items are shown in turn, each with its kind, its name if it has one, and for how long (from `since` to the device's clock). When `count` is larger than the items listed, the device says how many more there are.
 - A name is shown as sent. A character the device has no glyph for is shown as `?`; the name is not dropped. On the confirmation screen the company's name is whole, or visibly marked as cut when it is too long even for the small letters; on the status screen a name too long for its line is cut and ends in `...`.
 - A device whose loop can be held up by a slow request still takes the status off its screen when the 60 seconds are over.
@@ -220,7 +220,8 @@ It is signed exactly like the status request (7.1): the same four headers, the s
 No query string and no body (no `Content-Length` other than `0`, no `Transfer-Encoding`).
 The device does not follow a redirect and does not relax certificate verification.
 
-**Body, version 1.** At most 4096 bytes, UTF-8, sent without white space:
+**Body, version 1.** At most 4096 bytes, UTF-8, sent without white space.
+This is what a device whose "show service names" setting is on may receive:
 
 ```json
 {"v":1,"generatedAt":"2026-12-01T09:15:30.123Z","revision":"3f9a0c51d2e47b86","nextPollSeconds":60,"views":[{"id":"hub-servers","eyebrow":"Servers","line":"*6 of 7* servers reachable","more":"web-1 has not answered since 09:12.","figures":[{"value":"6","label":"reachable"},{"value":"7","label":"watched"}],"shape":{"kind":"ring","fill":86},"tone":"attention"}]}
@@ -229,8 +230,8 @@ The device does not follow a redirect and does not relax certificate verificatio
 | Field | Value |
 |---|---|
 | `v` | `1` |
-| `generatedAt` | Exactly `YYYY-MM-DDTHH:MM:SS.fffZ` |
-| `revision` | 16 lower-case hex digits: equal revisions are equal views. Compared for equality only |
+| `generatedAt` | Exactly `YYYY-MM-DDTHH:MM:SS.fffZ`. Its form is checked; the device makes no other use of it |
+| `revision` | 16 lower-case hex digits: equal revisions are equal views. Compared for equality only: a device that already holds the views of this revision may keep them as they are |
 | `nextPollSeconds` | A non-negative integer. The device keeps it between 30 and 300 |
 | `views` | An array of 0 to 3 views, in the order they are to be shown |
 
@@ -238,7 +239,7 @@ A view carries the parts of section 10.1:
 
 | Field | Value |
 |---|---|
-| `id` | The id grammar of 10.1 (1 to 24 characters of `a-z`, `0-9` and `-`), starting with `hub-` (`hub-` alone is one). That prefix is the hub service's: no card and no rotation line can use it (9.1, 10.5) |
+| `id` | `hub-` and then 1 to 20 characters of `a-z`, `0-9` and `-` (the id grammar of 10.1, at most 24 characters in all). That prefix is the hub service's: no card and no rotation line can use it (9.1, 10.5) |
 | `eyebrow` | 1 to 32 code points |
 | `line` | 1 to 48 code points, the emphasis marks not counted, with the emphasis rules of 10.1 |
 | `more` | 0 to 96 code points; may be left out |
@@ -248,48 +249,65 @@ A view carries the parts of section 10.1:
 
 A hub view's source is `service`; the body does not say so, and nothing in it changes that.
 
-How a device reads it:
+**Names.** The views body carries no `showNames`.
+When the device's "show service names" setting is off, the hub service leaves service names out of the views it sends, in every text and every shape.
+The device shows a view as it is sent: it has no rule of its own about names in views.
 
-- The body is refused whole when it is longer than 4096 bytes, is not UTF-8, is not well-formed JSON, has a byte below 0x20 inside a string, is nested deeper than the rule below allows, or is not an object with `v` an integer present once. With `v` 1 it is also refused whole when `generatedAt`, `revision`, `nextPollSeconds` or `views` is missing, present twice, or not of the form of the table above, when `views` has more than three elements, or when two elements of `views` are objects with the same `id` text. These are judged on the elements as sent, before any view is left out.
-- With `v` an integer other than 1, a body that is otherwise well-formed (and nested no deeper than a version 1 body may be) is a newer contract.
-- An element of `views` is left out, and the others are kept in their order, when it is not an object, or a part of the second table is missing, present twice or out of its bounds, its `shape` is not of 10.2 or is a `sphere`, or its `id` does not start with `hub-`. `more` and `figures` cannot be `null`; left out and empty are the same. A `constellation` node without a `tone`, or with one outside the three, leaves its view out.
-- A field the device does not know is skipped, whatever it holds and wherever it sits: at the top level, in a view, in its `shape`, a node, a body, a step or a figure. This is where a hub view differs from a card, whose fields are exact (9.1, 10.2). A view carries no `source`; a `source` field is one the device does not know. The fields of a version change only with a new `v`.
-- Eight levels of nesting are always accepted and ten are always refused, wherever the field sits (a version 1 body is six deep at a `constellation` node).
-- A field's name is read as written; a name written with an escape is not one the device knows. In the texts of a view only the escapes `\"` and `\\` occur; a view with any other escape in a text is left out.
-- Numbers are written in digits only: no sign, no fraction, no exponent, no leading zero, and they fit in 32 bits. A number written otherwise at the top level refuses the body whole; in a view it leaves the view out.
-- The rules for texts and numbers are for the fields of the two tables and of 10.2. A field the device does not know may hold any well-formed JSON (a fraction, any escape); only the rules of the first point (UTF-8, no byte below 0x20 in a string, the nesting) reach it.
+**How a device reads it.** What a device finds decides whether it takes the whole body, a view, or neither:
+
+| What is found | Where | What the device does |
+|---|---|---|
+| More than 4096 bytes; not UTF-8; not well-formed JSON; a byte below 0x20 inside a string; nesting deeper than the rule below allows; not an object | The body | Refuses the body whole |
+| `v` missing or present twice | The top level | Refuses the body whole |
+| `v` whose value is anything other than the number 1 written as an integer (`2`, `"2"`, `1.0`) | The top level | Reads a newer contract, as long as the body is otherwise well-formed and nested no deeper than a version 1 body may be |
+| `generatedAt`, `revision`, `nextPollSeconds` or `views` missing, present twice, or not of the form of the first table; more than three elements in `views`; two elements of `views` that are objects whose `id` values are the same text once decoded | The top level of a version 1 body | Refuses the body whole |
+| An element that is not an object; a part of the second table missing, present twice or out of its bounds; a `shape` not of 10.2, or a `sphere`; an `id` without the prefix, or with nothing after it; a `constellation` node without a `tone` or with one outside the three; a text with an escape other than `\"` and `\\`; a number not of the rule below | An element of `views` | Leaves that view out and keeps the others, in their order |
+| A field the device does not know, whatever it holds | Anywhere: the top level, a view, its `shape`, a node, a body, a step, a figure | Skips the field |
+
+- The checks on the top level, the count of views and the duplicate ids are made on the elements as sent, before any view is left out.
+- `more` and `figures` cannot be `null`; left out and empty are the same.
+- Unlike a card's, the fields of a hub view are not exact (9.1, 10.2): a field the device does not know is skipped, and a view carries no `source` that the device reads (a `source` field is one it does not know). The fields of a version change only with a new `v`.
+- Seven levels of nesting are always accepted and nine are always refused, wherever the field sits, as for the status body (7.3). A version 1 body is six deep at a `constellation` node.
+- A field's name is read as written; a name written with an escape is not one the device knows.
+- Numbers of the fields of the two tables and of 10.2, `v` apart, follow the status body's rule (7.3): plain decimal integers that fit in 32 bits, written in digits only, with no sign, no fraction and no exponent (`60.0` and `6e1` are not 60). A number written otherwise at the top level refuses the body whole; in a view it leaves the view out.
+- The rules for texts and numbers are for the fields of the two tables and of 10.2. A field the device does not know may hold any well-formed JSON (a fraction, any escape); only the rules of the first row (UTF-8, no byte below 0x20 in a string, the nesting) reach it.
 
 **Answers.**
 
 | Answer | Meaning | The device |
 |---|---|---|
-| `200` and a version 1 body | The views | Replaces all hub views it holds with these, leaving out those the rules above leave out; asks again after `nextPollSeconds` |
-| `200` and a body refused whole | Not views | As "not now" below: holds nothing new, and nothing of the body is used |
+| `200` and a version 1 body | The views | Replaces all hub views it holds with these, leaving out those the table above leaves out; asks again after `nextPollSeconds` |
+| `200` and a body refused whole | Not views | As "not now" below: takes nothing of the body |
 | `200` and a newer contract | A `v` it does not know | Drops the hub views it holds and keeps showing the status. It does not show "update needed": that screen belongs to the status answer (7.2) only. Asks again after 5 minutes |
 | `401` | Refused; the service does not say why | Drops the hub views it holds, and asks again as after "not now". It is not counted towards the two 401s that make a device refused: only the status answer (7.2) judges that |
-| `404`, `429`, `503`, anything else (a redirect included), no answer within 5 seconds, a lost connection, a certificate that does not verify | Not now | Keeps the views it holds until 150 seconds after the last answer it read (at once, if that is already past), then drops them. Backs off: 60 seconds, doubling to 10 minutes. `Retry-After` is not read |
+| `404`, `429`, `503`, anything else (a redirect included), no answer within 5 seconds, a lost connection, a certificate that does not verify | Not now | Keeps the views it holds (the 150 seconds below still run). Backs off: 60 seconds, doubling to 10 minutes. `Retry-After` is not read |
 
 - An answer that was read (a `200` with a version 1 body that is not refused whole, or a newer contract) forgives the back-off of the views.
 - Every back-off and the 5 minutes are lengthened by up to a quarter, at random; the pace that `nextPollSeconds` gives is not.
-- The 150 seconds are counted only once a request has failed. Between answers that are read nothing expires: the views stand until the next answer, however long the pace.
+- Held hub views are dropped 150 seconds after the last version 1 answer that was taken, whether or not a request has been made or has failed since.
 - The back-off of the views is their own. No answer to the views request changes the pace of the status, its back-off or its 401 count, and no answer to the status forgives the back-off of the views.
 
-**One request at a time.** Reading views never holds the status up (8.3):
+**When views are read.** Views are read only while the device shows the status screen (8.2), with the status or a view on it: not on any other screen, the setup network, the reset question and "stopped" included.
+The status it shows must be of a confirmed company (7.4) and still fresh (7.5); its level does not matter.
+These are the conditions for reading views.
 
-- The views request has a limit of its own of 5 seconds.
-- It is started only when the next status read is at least 6 seconds away and nothing else is waiting; a status read always goes first. A views request that is due waits for the first moment both are true. A device whose status pace leaves no such moment reads no views.
-- It is made only while the device holds a status of a confirmed company (7.4) that is still fresh (7.5), whatever its level. The first may be made as soon as that is true.
+**One thing at a time.** The views request is one of the things the worker of 8.3 does one at a time, and the last in line:
 
-**When they are dropped.** The hub views are dropped at once when the status is no longer fresh (its 60 seconds, 7.5), when the device is refused (7.2), when it meets a newer status version, when the company's confirmation is erased (a reset, "pair again", a new device id), and when the device's language changes.
+- It is started only when the next status read is at least 6 seconds away and nothing else is waiting: no other request and no stored write of that worker is due. A status read always goes first; a views request that is due waits for the first moment both are true. A device whose status pace leaves no such moment reads no views.
+- Once started it is not cut short for a status read: a status read that falls due meanwhile waits for it.
+- Its limit of 5 seconds is for the whole exchange: connecting, the secure channel and the answer together. A status read is therefore held up by at most 5 seconds, and the 6 seconds make even that rare.
+
+**When the conditions end.** The hub views are dropped at once when the status is no longer fresh (its 60 seconds, 7.5), when the device is refused (7.2), when it meets a newer status version, when the company's confirmation is erased (a reset, "pair again", a new device id), and when the device's language changes.
 They are kept in memory only: nothing of them is kept across a restart.
-An answer to a request made before they were dropped is not taken.
-Dropping them does not forgive the back-off.
+
+- A views request that is out when one of these happens, or when the conditions for reading views end in any other way, is discarded whole, whatever its answer, and whether or not the device held any views: nothing is taken from it, it is not an answer that was read, it forgives nothing and adds no step to the back-off.
+- Dropping the views does not forgive the back-off. When the conditions hold again, the first request is made at once if no back-off is running, and otherwise when the back-off ends.
 
 **How they are shown.** A hub view is a live view of section 10 while the device holds it; where it stands among the views is section 10.5.
 It is drawn in the colour of its tone (10.3).
 Its tone is the view's own: it makes no sound and no flash, and does not change the company's level, the dot of 10.3 or the face of 10.4.
 
-Vectors: [`vectors/hub-views.json`](vectors/hub-views.json) holds bodies that are taken, with the hub views a device then holds, bodies that are refused whole, and single views that are left out.
+Vectors: [`vectors/hub-views.json`](vectors/hub-views.json) holds bodies that are taken, with the pace and the hub views a device then holds, bodies that are refused whole, and single views that are left out.
 
 ## 8. Screen flow
 
