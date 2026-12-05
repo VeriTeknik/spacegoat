@@ -613,6 +613,65 @@ void sg_cards_expire(sg_cards *t, uint64_t now_s);
  */
 const sg_card *sg_cards_showing(sg_cards *t, uint64_t now_s, uint64_t mono_ms, int may_show, int input);
 
+/* ---- rotation: which view is on the status screen (spec/device.md, "Rotation") ---- */
+
+#define SG_ROTATION_IDS_MAX 12
+#define SG_ROTATION_LINE_MAX 512 /* bytes; a longer line is refused */
+#define SG_ROTATION_SECONDS_MIN 5
+#define SG_ROTATION_SECONDS_MAX 60
+#define SG_ROTATION_SECONDS_DEFAULT 9
+
+/*
+ * The views that can be drawn now: an array of `count` local view ids, in any order, the caller's. An entry that is
+ * NULL, that is not a card's id (sg_card_id_ok, so never "status"), or that is there twice is passed over. The status
+ * view is always live and is not listed. Read during the call only.
+ */
+typedef struct {
+  const char *const *ids;
+  size_t count;
+} sg_rotation_live;
+
+typedef struct {
+  /* The rotation as set: `count` ids in order, the status among them; 0 when no rotation is set. */
+  char ids[SG_ROTATION_IDS_MAX][SG_VIEW_ID_MAX + 1];
+  uint8_t count;
+  uint8_t seconds; /* how long each view stands, the status's included */
+  /* internal */
+  uint8_t mode, interlude;
+  char at[SG_VIEW_ID_MAX + 1]; /* the view on the screen, or the local view the status stands after */
+  uint64_t since_ms;
+  unsigned index, total;
+} sg_rotation;
+
+/* No rotation set: the status, then every live local view in the byte order of the ids, 9 seconds each. */
+void sg_rotation_init(sg_rotation *r);
+/*
+ * Reads a rotation line: ids separated by spaces or tabs, each 1 to SG_VIEW_ID_MAX characters of a-z, 0-9 and '-'.
+ * An id may carry ":seconds", 5 to 60 in one or two digits. The rotation has one time for every view (the spec's
+ * rule): a line that names two different times is refused, and one time named on any id is the time of all.
+ * `status` is always in the rotation, first when the line does not name it; an id named twice counts at its first
+ * place; at most SG_ROTATION_IDS_MAX ids with the status, and at most SG_ROTATION_LINE_MAX bytes.
+ * 0, or -1 with `out` as sg_rotation_init leaves it: a malformed line is refused whole and is no line.
+ * Either way the turn starts again from the status.
+ */
+int sg_rotation_parse(const char *line, sg_rotation *out);
+/*
+ * The id of the view to draw now: SG_VIEW_STATUS_ID or one of `live`'s, as a string held in `r`. Asked on every
+ * frame. Views turn only while the level is calm or decision_pending, `fresh` is 1 (the status was read within its
+ * time) and a local view of the rotation is live; otherwise the status is returned in this very call and nothing
+ * turns. Under decision_pending the status is every second view. A local view that stops being live on the screen
+ * gives way to the status at once, for its whole time. `input`: 1 the next view, -1 the previous one, wrapping; the
+ * view chosen stands for its whole time; anything else, and any input while nothing turns or in the call in which
+ * the turn starts, is no input. `mono_ms` is a clock that only runs forward. `live` may be NULL: nothing is live.
+ */
+const char *sg_rotation_showing(sg_rotation *r, sg_level level, int fresh, uint64_t mono_ms, int input, const sg_rotation_live *live);
+/*
+ * How far the view of the last sg_rotation_showing call is through its time, in thousandths (0 to 1000), and its
+ * place in the turn: `*index` of `*count`. Under decision_pending the count holds every showing of the status. When
+ * nothing turns, 0 with `*index` and `*count` 0: there is no bar to draw.
+ */
+unsigned sg_rotation_progress(const sg_rotation *r, uint64_t mono_ms, unsigned *index, unsigned *count);
+
 /* ---- cards over a network (spec/device.md, "Cards over a network") ---- */
 
 /* HMAC-SHA256 of a short message. 0, or -1 with `out` all zero when the message is longer than it takes: a message

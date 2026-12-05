@@ -15,6 +15,7 @@ int main(void) {
   test_view();
   test_cards();
   test_cardnet();
+  test_rotation();
   printf("%d checks, %d failed\n", t_checked, t_failed);
   return t_failed ? 1 : 0;
 }

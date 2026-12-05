@@ -25,4 +25,5 @@ void test_flow(void);
 void test_view(void);
 void test_cards(void);
 void test_cardnet(void);
+void test_rotation(void);
 #endif
