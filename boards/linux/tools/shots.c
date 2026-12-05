@@ -1305,14 +1305,14 @@ static int hub_view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const
       failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 4, name, w, h, lang, drawn);
       lv_refr_now(disp);
       if (lang == 0) save(dir, name, rgb, w, h);
-      for (k = 0; k < 3 && lang == 0; k++) {
+      for (k = 0; k < 3; k++) {
         if (!sg_view_shape_box(k, box)) {
           printf("NO BOX FOR BODY %u %dx%d %s\n", k, w, h, name);
           failures++;
           continue;
         }
         hues_in(rgb, w, h, box[0], box[1], box[2], box[3], n);
-        snprintf(name, sizeof name, "hub bodies %s, body at %u", tn, fills[k]);
+        snprintf(name, sizeof name, "hub bodies %s %s, body at %u", lang == SG_LANG_EN ? "en" : "tr", tn, fills[k]);
         failures += hues_are(n, fill_hue(tone, fills[k]), tone_hue(tone), name, w, h);
       }
       /* A ring at each fill. */
@@ -1324,7 +1324,7 @@ static int hub_view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const
         sg_view_forget();
         failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 4, name, w, h, lang, drawn);
         lv_refr_now(disp);
-        if (lang == 0 && cloud_room(disp, w, &room)) {
+        if (cloud_room(disp, w, &room)) {
           if (f == 2) save(dir, name, rgb, w, h);
           hues_in(rgb, w, h, room.x1, room.y1, room.x2, room.y2, n);
           failures += hues_are(n, fill_hue(tone, fills[f]), tone_hue(tone), name, w, h);
@@ -1343,7 +1343,7 @@ static int hub_view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const
       failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 4, name, w, h, lang, drawn);
       lv_refr_now(disp);
       if (lang == 0) save(dir, name, rgb, w, h);
-      for (k = 0; k < 4 && lang == 0; k++) {
+      for (k = 0; k < 4; k++) {
         int nh = tone_hue(node_tones[k]);
         if (!sg_view_shape_box(k, box)) {
           printf("NO BOX FOR NODE %u %dx%d %s\n", k, w, h, name);
@@ -1351,11 +1351,42 @@ static int hub_view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const
           continue;
         }
         hues_in(rgb, w, h, box[0], box[1], box[2], box[3], n);
-        snprintf(name, sizeof name, "hub constellation %s, node %u", tn, k);
+        snprintf(name, sizeof name, "hub constellation %s %s, node %u", lang == SG_LANG_EN ? "en" : "tr", tn, k);
         /* The centre and the arcs of the other nodes may cross a node: the view's tone is allowed beside its own. */
         failures += hues_are(n, nh, tone_hue(tone), name, w, h);
       }
     }
+  }
+  /* The dot is the company's level, whatever the hub view's tone: every tone under every level, a critical view under
+   * a calm level and a calm view under a critical one among them. */
+  {
+    static const sg_level levels[] = {SG_LEVEL_CALM, SG_LEVEL_DECISION_PENDING, SG_LEVEL_CRITICAL};
+    static const int level_hues[] = {HUE_GREEN, HUE_AMBER, HUE_RED};
+    unsigned l;
+    lv_obj_t *dot;
+    lv_area_t a;
+    for (t = 0; t < 3; t++)
+      for (l = 0; l < 3; l++) {
+        v = hub_view("hub-quota", tones[t], SG_SHAPE_RING, SG_LANG_EN);
+        v.shape.fill = 95;
+        sg_view_forget();
+        snprintf(name, sizeof name, "hub view of tone %u under level %u", t, l);
+        failures += check_view(disp, &v, levels[l], "Example Ltd", 3, name, w, h, SG_LANG_EN, drawn);
+        lv_refr_now(disp);
+        if (collect(lv_display_get_screen_active(disp), "dot", &dot, 1, 0) != 1) {
+          printf("NO STATUS DOT ON A HUB VIEW %dx%d\n", w, h);
+          failures++;
+          continue;
+        }
+        lv_obj_get_coords(dot, &a);
+        {
+          int got = hue_of(rgb + 3 * (((a.y1 + a.y2) / 2) * w + (a.x1 + a.x2) / 2));
+          if (got != level_hues[l]) {
+            printf("THE DOT ON A HUB VIEW IS NOT THE COMPANY'S LEVEL %dx%d %s: %s\n", w, h, name, hue_names[got]);
+            failures++;
+          }
+        }
+      }
   }
   /* A card at 95 stays blue, in every part of its shape. */
   v = plain_view("quota", SG_VIEW_LOCAL, SG_SHAPE_RING, SG_LANG_EN);

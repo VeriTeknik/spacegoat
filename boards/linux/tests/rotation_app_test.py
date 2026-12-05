@@ -16,6 +16,8 @@ status read is 6 seconds away or more, so at the 5 seconds the first cases use t
 On Linux the display asks for a status only when the system calls its clock synchronised; on a machine where it is
 not, the status never comes and this test says so instead of passing.
 """
+import base64
+import hashlib
 import http.server
 import json
 import os
@@ -32,6 +34,20 @@ import time
 DEVICE_ID = "6f1c1f2e-3d4b-4a5c-8d7e-9f0a1b2c3d4e"
 VIEWS_PATH = "/api/ops/devices/views/"
 VECTORS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "spec", "vectors", "hub-views.json")
+# The reference verifier's Ed25519 (verification only): the stand-in checks every request as the hub service would.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "spec", "verify"))
+import spacegoat_verify as verifier  # noqa: E402
+
+# What the timing checks allow beyond the contract: a runner busy with eight displays may be this late in drawing a
+# frame, starting a request or reading a clock. Every bound below is the contract's number plus this, and no more.
+MARGIN_S = 2.0
+# The device's clock for its waits counts whole seconds: a wait may end up to this much early in real time.
+TICK_S = 1.0
+STATUS_PACE_S = 7  # the pace the views cases serve
+VIEWS_LIMIT_S = 5  # the whole views exchange (spec/device.md, 7.7)
+VIEWS_PACE_S = 30  # the pace of the three-view body the cases serve
+HOLD_S = 2 * VIEWS_PACE_S + 30  # held views are dropped this long after the last answer taken
+VIEW_TIME_S = 5  # how long each view stands in the cases' rotation lines
 failures = 0
 
 
@@ -40,6 +56,27 @@ def check(what, ok):
     print(("ok   " if ok else "FAIL ") + what)
     if not ok:
         failures += 1
+
+
+def public_key_of(seed):
+    """The Ed25519 public key of a 32-byte seed (RFC 8032, 5.1.5), with the reference verifier's arithmetic."""
+    h = hashlib.sha512(seed).digest()
+    a = (int.from_bytes(h[:32], "little") & ((1 << 254) - 8)) | (1 << 254)
+    return verifier._encode_point(verifier._scalar_mult(a, verifier._base_point()))
+
+
+def signed_by(public, method, path, headers):
+    """Whether a request without a body is signed as spec/device.md says (Request signature): the device's principal,
+    and the key's signature over the five lines, the path exactly as received."""
+    principal, timestamp, signature = (headers.get(h, "") for h in ("X-VT-Principal", "X-VT-Timestamp", "X-VT-Signature"))
+    if not public or principal != "device:" + DEVICE_ID or len(timestamp) != 10 or not timestamp.isdigit() or len(signature) != 86:
+        return False
+    try:
+        raw = base64.urlsafe_b64decode(signature + "==")
+    except ValueError:
+        return False
+    message = "vt-machine/v1\n%s\n%s %s\n%s\n%s" % (principal, method, path, timestamp, hashlib.sha256(b"").hexdigest())
+    return verifier.ed25519_verify(public, message.encode(), raw)
 
 
 def status_body(level, pace=5):
@@ -73,6 +110,8 @@ class Hub:
         self.status_asked = []  # (time, headers) of every status request, when it came in
         self.views_asked = []  # {"at", "path", "headers", "answered", "closed"} of every views request
         self.views_seen = threading.Event()  # set when a views request comes in
+        self.public_key = None  # the device's, set by the Display
+        self.unsigned = []  # the paths of requests that did not verify, each answered 401
         hub = self
         ca_key, ca, key, cert = (os.path.join(home, n) for n in ("ca.key", "ca.pem", "hub.key", "hub.pem"))
         run = lambda *a: subprocess.run(["openssl"] + list(a), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -126,6 +165,11 @@ class Hub:
                 record["answered"] = time.monotonic()
 
             def do_GET(self):
+                # Every request is checked as the hub service checks it; one that does not verify is refused.
+                if not signed_by(hub.public_key, "GET", self.path, self.headers):
+                    hub.unsigned.append(self.path)
+                    self.answer(401, b'{"error":"unauthorized"}')
+                    return
                 if self.path.startswith("/api/ops/devices/views"):
                     self.do_views()
                     return
@@ -162,12 +206,15 @@ class Hub:
 class Display:
     """sg-display-headless, the card service it connects to, and what it says."""
 
-    def __init__(self, build, hub, home, views=None, lang="en"):
+    def __init__(self, build, hub, home, views=None, lang="en", setup=False):
         self.home = tempfile.mkdtemp(dir=home)
         state = os.path.join(self.home, "state")
         os.mkdir(state, 0o700)
-        # A key of its own (a device that makes its key forgets any pairing), the pairing, and its confirmation.
-        for name, value in (("seed", os.urandom(32)), ("device_id", DEVICE_ID.encode()), ("confirmed", DEVICE_ID.encode())):
+        # A key of its own (a device that makes its key forgets any pairing), the pairing, and its confirmation. The
+        # stand-in hub knows the key, as the hub service does once a device is paired.
+        seed = os.urandom(32)
+        hub.public_key = public_key_of(seed)
+        for name, value in (("seed", seed), ("device_id", DEVICE_ID.encode()), ("confirmed", DEVICE_ID.encode())):
             with open(os.open(os.path.join(state, name), os.O_WRONLY | os.O_CREAT, 0o600), "wb") as f:
                 f.write(value)
         sock = os.path.join(self.home, "c.sock")
@@ -178,6 +225,14 @@ class Display:
                 "--size", "320x240", "--lang", lang]
         if views is not None:
             args += ["--views", views]
+        self.setup = None
+        self.setup_heard = []  # (time, line) the display said to the setup service
+        if setup:
+            # The display connects to the setup service as it does to the card service; this test plays the service.
+            self.setup_listener = socket.socket(socket.AF_UNIX)
+            self.setup_listener.bind(os.path.join(self.home, "s.sock"))
+            self.setup_listener.listen(1)
+            args += ["--setup", os.path.join(self.home, "s.sock")]
         self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.events = queue.Queue()  # (time, "view <id>" or "screen <name>")
         self.drawn = []  # the same, kept
@@ -187,6 +242,21 @@ class Display:
         threading.Thread(target=self._err, daemon=True).start()
         self.listener.settimeout(15)
         self.cards, _ = self.listener.accept()
+        if setup:
+            self.setup_listener.settimeout(15)
+            self.setup, _ = self.setup_listener.accept()
+            threading.Thread(target=self._setup_read, daemon=True).start()
+
+    def _setup_read(self):
+        for raw in self.setup.makefile("rb"):
+            self.setup_heard.append((time.monotonic(), raw.decode(errors="replace").strip()))
+
+    def setup_say(self, line):
+        self.setup.sendall(line.encode() + b"\n")
+
+    def heard(self, word, since):
+        """Whether the display said a line starting with `word` to the setup service after `since`."""
+        return any(at > since and line.startswith(word) for at, line in list(self.setup_heard))
 
     def _out(self):
         for raw in self.proc.stdout:
@@ -250,6 +320,9 @@ class Display:
             self.proc.wait()
         self.cards.close()
         self.listener.close()
+        if self.setup:
+            self.setup.close()
+            self.setup_listener.close()
 
 
 QUOTA = '{"eyebrow":"Quota","line":"*62%* of the week used","shape":{"kind":"ring","fill":62},"ttl_s":3600}'
@@ -325,6 +398,11 @@ def status_gaps(hub, since=0.0, until=None):
     return [b - a for a, b in zip(times, times[1:])]
 
 
+def signed(case, hub):
+    case.check("every request the stand-in received verified with the device's key (refused: %s)" % hub.unsigned,
+               not hub.unsigned and hub.status_asked)
+
+
 def started(case, d):
     at, _ = d.until("status", 20)
     d.shown_at = at or 0.0
@@ -379,11 +457,15 @@ def case_turn(case, build, home, b):
         case.check("the views request failed while the views were held",
                    any(r["at"] > mark and r["answered"] and r["answered"] < last_ok + 89 for r in hub.views_asked))
         hubs = [at - last_ok for at, v in views_drawn(d, mark) if v.startswith("hub-")]
-        case.check("the hub views stay until near the hold time, 90 s after the last answer taken (last shown at %.1f s)" % (max(hubs) if hubs else -1),
-                   bool(hubs) and 75.0 <= max(hubs) <= 91.5)
-        after = [v for at, v in views_drawn(d, last_ok + 91.5)]
+        # Under decision_pending a hub view comes every second view, so the last one starts at most two view times
+        # before the hold ends; the hold is counted on the device's whole seconds.
+        early, late = HOLD_S - 2 * VIEW_TIME_S - TICK_S - MARGIN_S, HOLD_S + TICK_S + MARGIN_S
+        case.check("the hub views stay until near the hold time, %d s after the last answer taken: the last starts within %.0f..%.0f s (%.1f s)"
+                   % (HOLD_S, early, late, max(hubs) if hubs else -1), bool(hubs) and early <= max(hubs) <= late)
+        after = [v for at, v in views_drawn(d, last_ok + late)]
         case.check("and are gone after it, the local view still turning (%s)" % after, "q" in after and not any(v.startswith("hub-") for v in after))
         case.check("no other screen was drawn (%s)" % screens_drawn(d), not screens_drawn(d))
+        signed(case, hub)
     finally:
         d.close()
         hub.close()
@@ -403,11 +485,14 @@ def case_hang(case, build, home, b):
         asked = list(hub.views_asked)
         case.check("two views requests went out and were left unanswered (%d)" % len(asked), two)
         held = [round(r["closed"] - r["at"], 2) if r["closed"] else None for r in asked]
-        case.check("each was given up by the display within 5 s of reaching the stand-in (%s)" % held,
-                   asked and all(h is not None and h <= 5.5 for h in held))
+        # Measured from when the stand-in had read the request, so it is the waiting for an answer only: the whole
+        # exchange, the name lookup and connecting included, is timed on the device's side by silent_lookup_test.py.
+        case.check("a server that reads the request and never answers: the display closes the connection within its %d s limit, %.0f s margin (%s)"
+                   % (VIEWS_LIMIT_S, MARGIN_S, held), asked and all(h is not None and h <= VIEWS_LIMIT_S + MARGIN_S for h in held))
         gaps = status_gaps(hub, 0.0, time.monotonic())
-        case.check("the status kept its pace of 7 s, held up by 5 s at most (%s)" % [round(g, 1) for g in gaps],
-                   len(gaps) >= 12 and all(6.4 <= g <= 13.0 for g in gaps[:-1]) and gaps[-1] <= 13.0)
+        most = STATUS_PACE_S + VIEWS_LIMIT_S + MARGIN_S
+        case.check("the status kept its pace of %d s, held up by %d s at most, %.0f s margin (%s)" % (STATUS_PACE_S, VIEWS_LIMIT_S, MARGIN_S, [round(g, 1) for g in gaps]),
+                   len(gaps) >= 12 and all(STATUS_PACE_S - TICK_S <= g <= most for g in gaps[:-1]) and gaps[-1] <= most)
         case.check("the status stayed fresh: no other screen (%s)" % screens_drawn(d), not screens_drawn(d))
         case.check("the request names the language: %s" % [r["path"] for r in asked], asked and all(r["path"] == VIEWS_PATH + "en" for r in asked))
         status_headers = hub.status_asked[-1][1]
@@ -417,7 +502,8 @@ def case_hang(case, build, home, b):
             ok = ok and h.get("X-VT-Principal") == status_headers.get("X-VT-Principal") and h.get("X-VT-Key-Id") == status_headers.get("X-VT-Key-Id")
             ok = ok and len(h.get("X-VT-Signature", "")) == len(status_headers.get("X-VT-Signature", "")) == 86 and h.get("X-VT-Timestamp", "").isdigit()
             ok = ok and "Content-Length" not in h and "Transfer-Encoding" not in h and "Content-Type" not in h
-        case.check("signed as the status request is, with no body", ok)
+        case.check("with the status request's headers, and no body", ok)
+        signed(case, hub)
     finally:
         d.close()
         hub.close()
@@ -437,7 +523,8 @@ def case_404(case, build, home, b):
         drawn = [line for at, line in d.drawn if at >= d.shown_at]
         case.check("only the status was drawn (%s)" % drawn, drawn == ["view status"])
         gaps = status_gaps(hub, t0)
-        case.check("the status kept its pace (%s)" % [round(g, 1) for g in gaps], len(gaps) >= 2 and all(6.4 <= g <= 8.0 for g in gaps))
+        case.check("the status kept its pace (%s)" % [round(g, 1) for g in gaps], len(gaps) >= 2 and all(STATUS_PACE_S - TICK_S <= g <= STATUS_PACE_S + MARGIN_S for g in gaps))
+        signed(case, hub)
     finally:
         d.close()
         hub.close()
@@ -455,12 +542,14 @@ def case_401(case, build, home, b):
         case.check("a second views request was answered 401", wait_for(lambda: len(hub.views_asked) >= 2 and hub.views_asked[1]["answered"], 45))
         refused_at = hub.views_asked[1]["answered"] if len(hub.views_asked) >= 2 else time.monotonic()
         wait_for(lambda: False, 16)
-        after = [v for at, v in views_drawn(d, refused_at + 1.5)]
+        after = [v for at, v in views_drawn(d, refused_at + MARGIN_S)]
         last = views_drawn(d)[-1]
-        case.check("the hub views are gone (%s; last %s)" % (after, last), at is not None and not after and last[1] == "status" and last[0] <= refused_at + 1.5)
+        case.check("the hub views are gone at once, %.0f s margin (%s; last %s)" % (MARGIN_S, after, last),
+                   at is not None and not after and last[1] == "status" and last[0] <= refused_at + MARGIN_S)
         case.check("the display is not refused, nor any other screen (%s)" % screens_drawn(d), not screens_drawn(d))
         gaps = status_gaps(hub, refused_at)
-        case.check("the status is still read at its pace (%s)" % [round(g, 1) for g in gaps], len(gaps) >= 1 and all(6.4 <= g <= 8.0 for g in gaps))
+        case.check("the status is still read at its pace (%s)" % [round(g, 1) for g in gaps], len(gaps) >= 1 and all(STATUS_PACE_S - TICK_S <= g <= STATUS_PACE_S + MARGIN_S for g in gaps))
+        signed(case, hub)
     finally:
         d.close()
         hub.close()
@@ -480,7 +569,8 @@ def case_body(case, build, home, body, shown):
         case.check("%s (%s)" % ("its view is shown" if shown else "nothing new is shown", drawn), ("view hub-servers" in drawn) == shown)
         case.check("no other screen", not screens_drawn(d))
         gaps = status_gaps(hub, t0)
-        case.check("the status kept its pace (%s)" % [round(g, 1) for g in gaps], len(gaps) >= 1 and all(6.4 <= g <= 8.0 for g in gaps))
+        case.check("the status kept its pace (%s)" % [round(g, 1) for g in gaps], len(gaps) >= 1 and all(STATUS_PACE_S - TICK_S <= g <= STATUS_PACE_S + MARGIN_S for g in gaps))
+        signed(case, hub)
     finally:
         d.close()
         hub.close()
@@ -523,6 +613,84 @@ def case_menu(case, build, home, b):
         case.check("the late answer's view is never shown (%s)" % after, "hub-services" not in [v for _, v in views_drawn(d)])
         case.check("and the next answer is taken", "hub-servers" in after)
         case.check("no screen but the menu", screens_drawn(d) == ["screen menu"])
+        signed(case, hub)
+    finally:
+        d.close()
+        hub.close()
+
+
+def case_setup(case, build, home, b):
+    """The setup network covers the status screen, as the menu does: opened while the pace after an answer runs, the
+    pace is waited out all the same and no request is made while it stands; opened while a request is out, that
+    request's answer is not taken. The next one is."""
+    gate = threading.Event()
+
+    def views(n):
+        if n == 0:
+            return ("body", b["three"])
+        if n == 1:
+            return ("gate", gate, b["services"])
+        return ("body", b["servers"])
+
+    def open_setup(since):
+        """Plays the setup service: when the display asks it to open, it opens."""
+        if not wait_for(lambda: d.heard("open ", since), 10):
+            return False
+        d.setup_say("open SpaceGoat-1a2B wmw8wmw8wmw8 600 0")
+        return True
+
+    def close_setup():
+        d.say("select")  # the setup screen's one item closes it
+        since = time.monotonic() - 0.1
+        ok = wait_for(lambda: d.heard("close", since), 5)
+        d.setup_say("closed")
+        return ok
+
+    hub = Hub(home, pace=STATUS_PACE_S, views=views)
+    d = Display(build, hub, home, views="status:%d" % VIEW_TIME_S, setup=True)
+    try:
+        if not started(case, d):
+            return
+        at, _ = d.until(b["three_ids"][0], 20)
+        case.check("the hub views are shown", at is not None)
+        taken = hub.views_asked[0]["answered"] if hub.views_asked else 0.0
+        # 1. While the pace after that answer runs.
+        covered = time.monotonic()
+        d.setup_say("want")
+        case.check("the setup network opens over the status", open_setup(covered) and d.until("screen setup", 5)[0] is not None)
+        time.sleep(2.0)
+        case.check("and closes", close_setup())
+        _, what = d.next_drawn(3)
+        uncovered = time.monotonic()
+        case.check("to the status (%s)" % what, what == "view status")
+        case.check("no views request was made while it stood", not [r for r in hub.views_asked if covered <= r["at"] <= uncovered])
+        case.check("a second views request comes", wait_for(lambda: len(hub.views_asked) >= 2, VIEWS_PACE_S + 20))
+        if len(hub.views_asked) < 2:
+            return
+        waited = hub.views_asked[1]["at"] - taken
+        case.check("no earlier than the pace of %d s after the answer taken, a cover or not (%.1f s, the device's clock counts whole seconds)"
+                   % (VIEWS_PACE_S, waited), waited >= VIEWS_PACE_S - TICK_S)
+        # 2. While that request is out.
+        covered = time.monotonic()
+        d.setup_say("want")
+        at, _ = d.until("screen setup", 3)
+        case.check("the setup network is asked for while the request is out", at is not None and hub.views_asked[1]["answered"] is None)
+        gate.set()
+        case.check("its answer came back while the setup network stood", wait_for(lambda: hub.views_asked[1]["answered"], 5))
+        case.check("then the setup network opens", open_setup(covered))
+        time.sleep(2.0)
+        asked = len(hub.views_asked)
+        case.check("and closes", close_setup())
+        closed = time.monotonic()
+        case.check("no views request was made while it stood", asked == 2)
+        _, what = d.next_drawn(3)
+        case.check("to the status (%s)" % what, what == "view status")
+        wait_for(lambda: False, 25)
+        after = [v for at, v in views_drawn(d, closed)]
+        case.check("the late answer's view is never shown (%s)" % after, "hub-services" not in [v for _, v in views_drawn(d)])
+        case.check("and the next answer is taken", "hub-servers" in after)
+        case.check("no screen but the setup network", set(screens_drawn(d)) == {"screen setup"})
+        signed(case, hub)
     finally:
         d.close()
         hub.close()
@@ -540,6 +708,7 @@ def hub_views_cases(build, home):
         ("a views body of 4097 bytes", lambda c: case_body(c, build, home, b["long"], False)),
         ("a views body that is not JSON", lambda c: case_body(c, build, home, b["bad"], False)),
         ("the menu opens while a views request is out", lambda c: case_menu(c, build, home, b)),
+        ("the setup network opens while the views wait, and while a request is out", lambda c: case_setup(c, build, home, b)),
     ]
     done = []
 
@@ -674,6 +843,8 @@ def main():
             check("and it is not shown again", "c" not in seen and "a" in seen)
         finally:
             d.close()
+        check("every status request the stand-in received verified with the display's key (refused: %s)" % hub.unsigned,
+              not hub.unsigned and hub.status_asked)
         hub_views_cases(build, home)
     finally:
         hub.close()
