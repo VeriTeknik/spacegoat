@@ -1,0 +1,409 @@
+{
+  "_comment": "Card bodies and what a device makes of them (spec/device.md, sections 9.1 and 10.6). 'body' is the body exactly as sent, as a JSON string. An accepted body has 'view': the local view it becomes; 'line' is the line as shown, without the emphasis marks, and 'emphasis' is null or [start, end) in code points of that shown line; 'more' is empty and 'figures' empty when the card leaves them out.",
+  "vectors": [
+    {
+      "name": "second format, the least it can be",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"main passed\",\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":600}",
+      "expect": "accept",
+      "view": {
+        "source": "local",
+        "eyebrow": "Build",
+        "line": "main passed",
+        "emphasis": null,
+        "more": "",
+        "figures": [],
+        "shape": {
+          "kind": "horizon"
+        },
+        "ttl_s": 600
+      }
+    },
+    {
+      "name": "second format, ring with emphasis, more and figures",
+      "body": "{\"eyebrow\":\"Quota\",\"line\":\"*62%* of the week used\",\"more\":\"Resets on Monday.\",\"figures\":[{\"value\":\"62%\",\"label\":\"used\"}],\"shape\":{\"kind\":\"ring\",\"fill\":62},\"ttl_s\":3600}",
+      "expect": "accept",
+      "view": {
+        "source": "local",
+        "eyebrow": "Quota",
+        "line": "62% of the week used",
+        "emphasis": [
+          0,
+          3
+        ],
+        "more": "Resets on Monday.",
+        "figures": [
+          {
+            "value": "62%",
+            "label": "used"
+          }
+        ],
+        "shape": {
+          "kind": "ring",
+          "fill": 62
+        },
+        "ttl_s": 3600
+      }
+    },
+    {
+      "name": "second format, bodies, emphasis at the end",
+      "body": "{\"eyebrow\":\"Disks\",\"line\":\"web-1 is *filling*\",\"figures\":[{\"value\":\"81%\",\"label\":\"web-1\"},{\"value\":\"40%\",\"label\":\"web-2\"}],\"shape\":{\"kind\":\"bodies\",\"bodies\":[{\"name\":\"web-1\",\"fill\":81,\"size\":2},{\"name\":\"web-2\",\"fill\":40,\"size\":1}]},\"ttl_s\":300}",
+      "expect": "accept",
+      "view": {
+        "source": "local",
+        "eyebrow": "Disks",
+        "line": "web-1 is filling",
+        "emphasis": [
+          9,
+          16
+        ],
+        "more": "",
+        "figures": [
+          {
+            "value": "81%",
+            "label": "web-1"
+          },
+          {
+            "value": "40%",
+            "label": "web-2"
+          }
+        ],
+        "shape": {
+          "kind": "bodies",
+          "bodies": [
+            {
+              "name": "web-1",
+              "fill": 81,
+              "size": 2
+            },
+            {
+              "name": "web-2",
+              "fill": 40,
+              "size": 1
+            }
+          ]
+        },
+        "ttl_s": 300
+      }
+    },
+    {
+      "name": "second format, stream, more empty, figures empty",
+      "body": "{\"eyebrow\":\"Traffic\",\"line\":\"Well under the limit\",\"more\":\"\",\"figures\":[],\"shape\":{\"kind\":\"stream\",\"fill\":0,\"peak\":100},\"ttl_s\":60}",
+      "expect": "accept",
+      "view": {
+        "source": "local",
+        "eyebrow": "Traffic",
+        "line": "Well under the limit",
+        "emphasis": null,
+        "more": "",
+        "figures": [],
+        "shape": {
+          "kind": "stream",
+          "fill": 0,
+          "peak": 100
+        },
+        "ttl_s": 60
+      }
+    },
+    {
+      "name": "second format, constellation of 7 nodes",
+      "body": "{\"eyebrow\":\"Services\",\"line\":\"All families answer\",\"shape\":{\"kind\":\"constellation\",\"nodes\":[{\"name\":\"n0\",\"count\":0},{\"name\":\"n1\",\"count\":1},{\"name\":\"n2\",\"count\":2},{\"name\":\"n3\",\"count\":3},{\"name\":\"n4\",\"count\":10},{\"name\":\"n5\",\"count\":100},{\"name\":\"n6\",\"count\":999}]},\"ttl_s\":86400}",
+      "expect": "accept",
+      "view": {
+        "source": "local",
+        "eyebrow": "Services",
+        "line": "All families answer",
+        "emphasis": null,
+        "more": "",
+        "figures": [],
+        "shape": {
+          "kind": "constellation",
+          "nodes": [
+            {
+              "name": "n0",
+              "count": 0
+            },
+            {
+              "name": "n1",
+              "count": 1
+            },
+            {
+              "name": "n2",
+              "count": 2
+            },
+            {
+              "name": "n3",
+              "count": 3
+            },
+            {
+              "name": "n4",
+              "count": 10
+            },
+            {
+              "name": "n5",
+              "count": 100
+            },
+            {
+              "name": "n6",
+              "count": 999
+            }
+          ]
+        },
+        "ttl_s": 86400
+      }
+    },
+    {
+      "name": "second format, row of 9 steps, Turkish text",
+      "body": "{\"eyebrow\":\"Yedek zinciri\",\"line\":\"Son adım *başarısız*\",\"shape\":{\"kind\":\"row\",\"steps\":[{\"ok\":true},{\"ok\":true},{\"ok\":true},{\"ok\":true},{\"ok\":true},{\"ok\":true},{\"ok\":true},{\"ok\":true},{\"ok\":false}]},\"ttl_s\":900}",
+      "expect": "accept",
+      "view": {
+        "source": "local",
+        "eyebrow": "Yedek zinciri",
+        "line": "Son adım başarısız",
+        "emphasis": [
+          9,
+          18
+        ],
+        "more": "",
+        "figures": [],
+        "shape": {
+          "kind": "row",
+          "steps": [
+            {
+              "ok": true
+            },
+            {
+              "ok": true
+            },
+            {
+              "ok": true
+            },
+            {
+              "ok": true
+            },
+            {
+              "ok": true
+            },
+            {
+              "ok": true
+            },
+            {
+              "ok": true
+            },
+            {
+              "ok": true
+            },
+            {
+              "ok": false
+            }
+          ]
+        },
+        "ttl_s": 900
+      }
+    },
+    {
+      "name": "second format, every limit filled, exactly 1024 bytes",
+      "body": "{\"eyebrow\":\"çğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞ\",\"line\":\"*çğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜ*\",\"more\":\"aaaçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİ\",\"figures\":[{\"value\":\"çğışöüÇĞ\",\"label\":\"çğışöüÇĞİŞÖÜ\"},{\"value\":\"çğışöüÇĞ\",\"label\":\"çğışöüÇĞİŞÖÜ\"},{\"value\":\"çğışöüÇĞ\",\"label\":\"çğışöüÇĞİŞÖÜ\"}],\"shape\":{\"kind\":\"bodies\",\"bodies\":[{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3}]},\"ttl_s\":86400}",
+      "expect": "accept",
+      "view": {
+        "source": "local",
+        "eyebrow": "çğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞ",
+        "line": "çğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜ",
+        "emphasis": [
+          0,
+          48
+        ],
+        "more": "aaaçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİ",
+        "figures": [
+          {
+            "value": "çğışöüÇĞ",
+            "label": "çğışöüÇĞİŞÖÜ"
+          },
+          {
+            "value": "çğışöüÇĞ",
+            "label": "çğışöüÇĞİŞÖÜ"
+          },
+          {
+            "value": "çğışöüÇĞ",
+            "label": "çğışöüÇĞİŞÖÜ"
+          }
+        ],
+        "shape": {
+          "kind": "bodies",
+          "bodies": [
+            {
+              "name": "çğışöüÇĞİŞÖÜçğış",
+              "fill": 100,
+              "size": 3
+            },
+            {
+              "name": "çğışöüÇĞİŞÖÜçğış",
+              "fill": 100,
+              "size": 3
+            },
+            {
+              "name": "çğışöüÇĞİŞÖÜçğış",
+              "fill": 100,
+              "size": 3
+            },
+            {
+              "name": "çğışöüÇĞİŞÖÜçğış",
+              "fill": 100,
+              "size": 3
+            },
+            {
+              "name": "çğışöüÇĞİŞÖÜçğış",
+              "fill": 100,
+              "size": 3
+            },
+            {
+              "name": "çğışöüÇĞİŞÖÜçğış",
+              "fill": 100,
+              "size": 3
+            }
+          ]
+        },
+        "ttl_s": 86400
+      }
+    },
+    {
+      "name": "first format with bar: ring",
+      "body": "{\"title\":\"Quota\",\"value\":\"62%\",\"note\":\"resets 14:00\",\"bar\":62,\"ttl_s\":900}",
+      "expect": "accept",
+      "view": {
+        "source": "local",
+        "eyebrow": "Quota",
+        "line": "62%",
+        "emphasis": null,
+        "more": "resets 14:00",
+        "figures": [],
+        "shape": {
+          "kind": "ring",
+          "fill": 62
+        },
+        "ttl_s": 900
+      }
+    },
+    {
+      "name": "first format without bar, asterisk kept as text: horizon",
+      "body": "{\"title\":\"Build\",\"value\":\"2*3 passed\",\"bar\":null,\"ttl_s\":600}",
+      "expect": "accept",
+      "view": {
+        "source": "local",
+        "eyebrow": "Build",
+        "line": "2*3 passed",
+        "emphasis": null,
+        "more": "",
+        "figures": [],
+        "shape": {
+          "kind": "horizon"
+        },
+        "ttl_s": 600
+      }
+    },
+    {
+      "name": "line over 48 code points",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "eyebrow over 32 code points",
+      "body": "{\"eyebrow\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"line\":\"ok\",\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "unknown shape kind",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"ok\",\"shape\":{\"kind\":\"spiral\"},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "sphere is the status view's",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"ok\",\"shape\":{\"kind\":\"sphere\"},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "fields of both formats",
+      "body": "{\"title\":\"Build\",\"line\":\"ok\",\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "card carrying tone",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"ok\",\"shape\":{\"kind\":\"horizon\"},\"tone\":\"calm\",\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "card carrying source",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"ok\",\"shape\":{\"kind\":\"horizon\"},\"source\":\"service\",\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "constellation node carrying tone",
+      "body": "{\"eyebrow\":\"Services\",\"line\":\"ok\",\"shape\":{\"kind\":\"constellation\",\"nodes\":[{\"name\":\"a\",\"count\":1,\"tone\":\"critical\"},{\"name\":\"b\",\"count\":2}]},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "first format carrying tone",
+      "body": "{\"title\":\"Build\",\"value\":\"ok\",\"tone\":\"critical\",\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "one asterisk in line",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"*ok\",\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "two pairs of asterisks in line",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"*a* and *b*\",\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "empty emphasis",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"ok **\",\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "fill over 100",
+      "body": "{\"eyebrow\":\"Quota\",\"line\":\"ok\",\"shape\":{\"kind\":\"ring\",\"fill\":101},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "ring carrying a field of stream",
+      "body": "{\"eyebrow\":\"Quota\",\"line\":\"ok\",\"shape\":{\"kind\":\"ring\",\"fill\":10,\"peak\":20},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "four figures",
+      "body": "{\"eyebrow\":\"Quota\",\"line\":\"ok\",\"figures\":[{\"value\":\"1\",\"label\":\"a\"},{\"value\":\"1\",\"label\":\"a\"},{\"value\":\"1\",\"label\":\"a\"},{\"value\":\"1\",\"label\":\"a\"}],\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "ten steps",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"ok\",\"shape\":{\"kind\":\"row\",\"steps\":[{\"ok\":true},{\"ok\":true},{\"ok\":true},{\"ok\":true},{\"ok\":true},{\"ok\":true},{\"ok\":true},{\"ok\":true},{\"ok\":true},{\"ok\":true}]},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "one node",
+      "body": "{\"eyebrow\":\"Services\",\"line\":\"ok\",\"shape\":{\"kind\":\"constellation\",\"nodes\":[{\"name\":\"a\",\"count\":1}]},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "shape missing",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"ok\",\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "more null",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"ok\",\"more\":null,\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "1025 bytes, every field within its limit",
+      "body": "{\"eyebrow\":\"çğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞ\",\"line\":\"*çğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜ*\",\"more\":\"aaçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞ\",\"figures\":[{\"value\":\"çğışöüÇĞ\",\"label\":\"çğışöüÇĞİŞÖÜ\"},{\"value\":\"çğışöüÇĞ\",\"label\":\"çğışöüÇĞİŞÖÜ\"},{\"value\":\"çğışöüÇĞ\",\"label\":\"çğışöüÇĞİŞÖÜ\"}],\"shape\":{\"kind\":\"bodies\",\"bodies\":[{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3}]},\"ttl_s\":86400}",
+      "expect": "refuse"
+    },
+    {
+      "name": "Turkish card at every limit (1027 bytes)",
+      "body": "{\"eyebrow\":\"çğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞ\",\"line\":\"*çğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜ*\",\"more\":\"çğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜ\",\"figures\":[{\"value\":\"çğışöüÇĞ\",\"label\":\"çğışöüÇĞİŞÖÜ\"},{\"value\":\"çğışöüÇĞ\",\"label\":\"çğışöüÇĞİŞÖÜ\"},{\"value\":\"çğışöüÇĞ\",\"label\":\"çğışöüÇĞİŞÖÜ\"}],\"shape\":{\"kind\":\"bodies\",\"bodies\":[{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3}]},\"ttl_s\":86400}",
+      "expect": "refuse"
+    }
+  ]
+}
