@@ -143,6 +143,12 @@ jobs:
           ./build/config_test
           ./build/setup_form_test
           ./build/status_view_test
+      - name: The card command builds the bodies the device takes, and refuses what it refuses
+        working-directory: boards/linux
+        run: sh tests/card_cli_test.sh build
+      - name: The number sender reads the first number and sends nothing without one (sh is dash here)
+        working-directory: boards/linux
+        run: sh tests/send_number_test.sh
       - name: Views take turns on the display, against a stand-in hub and card service
         # Needs a clock the system calls synchronised: the display asks for no status otherwise, and the test says so.
         working-directory: boards/linux

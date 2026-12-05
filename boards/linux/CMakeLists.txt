@@ -112,6 +112,10 @@ endif()
 add_executable(sg-card src/card_cli.c)
 target_link_libraries(sg-card sg_core)
 target_compile_options(sg-card PRIVATE -Wall -Wextra -Werror -Wshadow)
+# For the tests only, not installed: says whether the device would take a card body (tests/card_cli_test.sh).
+add_executable(card_check tests/card_check.c)
+target_link_libraries(card_check sg_core)
+target_compile_options(card_check PRIVATE -Wall -Wextra -Werror -Wshadow)
 # The card service: Linux only (it asks the kernel who connected).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(sg-setup src/setup_daemon.c)
