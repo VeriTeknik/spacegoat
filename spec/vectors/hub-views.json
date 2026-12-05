@@ -1,0 +1,287 @@
+{
+  "about": "Bodies of the views answer (spec/device.md, section 7.7) and what a device makes of them. 'body' is the body exactly as sent, as a JSON string. 'valid': bodies a device takes; 'views' are the hub views it then holds, in order (a view left out is not listed). 'refused': bodies refused whole; 'bad' holds nothing new and is a 'not now', 'newer' drops the hub views. 'view_refused': single views, each to be left out when it stands in a body that is otherwise valid.",
+  "valid": [
+    {
+      "name": "no views",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"views\":[]}",
+      "views": []
+    },
+    {
+      "name": "one view: ring, emphasis, more and figures",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"views\":[{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"*6 of 7* servers reachable\",\"more\":\"web-1 has not answered since 09:12.\",\"figures\":[{\"value\":\"6\",\"label\":\"reachable\"},{\"value\":\"7\",\"label\":\"watched\"}],\"shape\":{\"kind\":\"ring\",\"fill\":86},\"tone\":\"attention\"}]}",
+      "views": [
+        {
+          "id": "hub-servers",
+          "tone": "attention",
+          "shape_kind": "ring"
+        }
+      ]
+    },
+    {
+      "name": "three views, one of each tone: bodies of 1, stream, horizon",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"views\":[{\"id\":\"hub-disks\",\"eyebrow\":\"Disks\",\"line\":\"db-1 is *78%* full\",\"shape\":{\"kind\":\"bodies\",\"bodies\":[{\"name\":\"db-1\",\"fill\":78,\"size\":2}]},\"tone\":\"attention\"},{\"id\":\"hub-traffic\",\"eyebrow\":\"Traffic\",\"line\":\"Traffic is near its limit\",\"more\":\"web-1 peaked at 97% of its port.\",\"figures\":[{\"value\":\"92%\",\"label\":\"now\"},{\"value\":\"97%\",\"label\":\"peak\"}],\"shape\":{\"kind\":\"stream\",\"fill\":92,\"peak\":97},\"tone\":\"critical\"},{\"id\":\"hub-domains\",\"eyebrow\":\"Domains\",\"line\":\"example.com renews in *30 days*\",\"shape\":{\"kind\":\"horizon\"},\"tone\":\"calm\"}]}",
+      "views": [
+        {
+          "id": "hub-disks",
+          "tone": "attention",
+          "shape_kind": "bodies"
+        },
+        {
+          "id": "hub-traffic",
+          "tone": "critical",
+          "shape_kind": "stream"
+        },
+        {
+          "id": "hub-domains",
+          "tone": "calm",
+          "shape_kind": "horizon"
+        }
+      ]
+    },
+    {
+      "name": "bodies with 6 bodies",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"views\":[{\"id\":\"hub-disks\",\"eyebrow\":\"Disks\",\"line\":\"Two disks are *filling*\",\"shape\":{\"kind\":\"bodies\",\"bodies\":[{\"name\":\"web-1\",\"fill\":40,\"size\":1},{\"name\":\"web-2\",\"fill\":55,\"size\":1},{\"name\":\"db-1\",\"fill\":78,\"size\":3},{\"name\":\"db-2\",\"fill\":91,\"size\":3},{\"name\":\"mail-1\",\"fill\":12,\"size\":2},{\"name\":\"backup-1\",\"fill\":100,\"size\":2}]},\"tone\":\"attention\"}]}",
+      "views": [
+        {
+          "id": "hub-disks",
+          "tone": "attention",
+          "shape_kind": "bodies"
+        }
+      ]
+    },
+    {
+      "name": "constellation with 2 nodes, each with a tone",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"views\":[{\"id\":\"hub-services\",\"eyebrow\":\"Services\",\"line\":\"One domain needs a *decision*\",\"shape\":{\"kind\":\"constellation\",\"nodes\":[{\"name\":\"Servers\",\"count\":7,\"tone\":\"calm\"},{\"name\":\"Domains\",\"count\":3,\"tone\":\"attention\"}]},\"tone\":\"attention\"}]}",
+      "views": [
+        {
+          "id": "hub-services",
+          "tone": "attention",
+          "shape_kind": "constellation"
+        }
+      ]
+    },
+    {
+      "name": "constellation with 7 nodes, each with a tone",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"views\":[{\"id\":\"hub-services\",\"eyebrow\":\"Services\",\"line\":\"web-1 is *unreachable*\",\"shape\":{\"kind\":\"constellation\",\"nodes\":[{\"name\":\"Servers\",\"count\":7,\"tone\":\"critical\"},{\"name\":\"Domains\",\"count\":3,\"tone\":\"calm\"},{\"name\":\"Mail\",\"count\":2,\"tone\":\"calm\"},{\"name\":\"Backups\",\"count\":4,\"tone\":\"attention\"},{\"name\":\"Contracts\",\"count\":1,\"tone\":\"calm\"},{\"name\":\"DNS\",\"count\":999,\"tone\":\"calm\"},{\"name\":\"Monitors\",\"count\":0,\"tone\":\"calm\"}]},\"tone\":\"critical\"}]}",
+      "views": [
+        {
+          "id": "hub-services",
+          "tone": "critical",
+          "shape_kind": "constellation"
+        }
+      ]
+    },
+    {
+      "name": "row",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"views\":[{\"id\":\"hub-backups\",\"eyebrow\":\"Backups\",\"line\":\"Last night's backups passed\",\"shape\":{\"kind\":\"row\",\"steps\":[{\"ok\":true},{\"ok\":true},{\"ok\":false},{\"ok\":true}]},\"tone\":\"calm\"}]}",
+      "views": [
+        {
+          "id": "hub-backups",
+          "tone": "calm",
+          "shape_kind": "row"
+        }
+      ]
+    },
+    {
+      "name": "a line without emphasis, more and figures left out",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"views\":[{\"id\":\"hub-domains\",\"eyebrow\":\"Domains\",\"line\":\"All domains are renewed\",\"shape\":{\"kind\":\"horizon\"},\"tone\":\"calm\"}]}",
+      "views": [
+        {
+          "id": "hub-domains",
+          "tone": "calm",
+          "shape_kind": "horizon"
+        }
+      ]
+    },
+    {
+      "name": "unknown fields at the top level and inside a view are skipped",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"note\":\"a field this version does not know\",\"views\":[{\"id\":\"hub-domains\",\"eyebrow\":\"Domains\",\"line\":\"All domains are renewed\",\"shape\":{\"kind\":\"horizon\"},\"tone\":\"calm\",\"hint\":{\"later\":[1,2,3]}}]}",
+      "views": [
+        {
+          "id": "hub-domains",
+          "tone": "calm",
+          "shape_kind": "horizon"
+        }
+      ]
+    },
+    {
+      "name": "Turkish text at its code point bounds: eyebrow 32, line 48 and two marks, more 96, figure value 8 and label 12, body name 16, node name 12",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"views\":[{\"id\":\"hub-sunucular\",\"eyebrow\":\"çğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞ\",\"line\":\"*çğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜ*\",\"more\":\"çğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜ\",\"figures\":[{\"value\":\"çğışöüÇĞ\",\"label\":\"çğışöüÇĞİŞÖÜ\"},{\"value\":\"çğışöüÇĞ\",\"label\":\"çğışöüÇĞİŞÖÜ\"},{\"value\":\"çğışöüÇĞ\",\"label\":\"çğışöüÇĞİŞÖÜ\"}],\"shape\":{\"kind\":\"bodies\",\"bodies\":[{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3},{\"name\":\"çğışöüÇĞİŞÖÜçğış\",\"fill\":100,\"size\":3}]},\"tone\":\"attention\"},{\"id\":\"hub-hizmetler\",\"eyebrow\":\"Hizmetler\",\"line\":\"Bütün sunucular *erişilebilir*\",\"shape\":{\"kind\":\"constellation\",\"nodes\":[{\"name\":\"çğışöüÇĞİŞÖÜ\",\"count\":999,\"tone\":\"calm\"},{\"name\":\"çğışöüÇĞİŞÖÜ\",\"count\":999,\"tone\":\"calm\"},{\"name\":\"çğışöüÇĞİŞÖÜ\",\"count\":999,\"tone\":\"calm\"},{\"name\":\"çğışöüÇĞİŞÖÜ\",\"count\":999,\"tone\":\"calm\"},{\"name\":\"çğışöüÇĞİŞÖÜ\",\"count\":999,\"tone\":\"calm\"},{\"name\":\"çğışöüÇĞİŞÖÜ\",\"count\":999,\"tone\":\"calm\"},{\"name\":\"çğışöüÇĞİŞÖÜ\",\"count\":999,\"tone\":\"calm\"}]},\"tone\":\"calm\"}]}",
+      "views": [
+        {
+          "id": "hub-sunucular",
+          "tone": "attention",
+          "shape_kind": "bodies"
+        },
+        {
+          "id": "hub-hizmetler",
+          "tone": "calm",
+          "shape_kind": "constellation"
+        }
+      ]
+    },
+    {
+      "name": "nextPollSeconds 5: valid, the device keeps 30",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":5,\"views\":[{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"*6 of 7* servers reachable\",\"more\":\"web-1 has not answered since 09:12.\",\"figures\":[{\"value\":\"6\",\"label\":\"reachable\"},{\"value\":\"7\",\"label\":\"watched\"}],\"shape\":{\"kind\":\"ring\",\"fill\":86},\"tone\":\"attention\"}]}",
+      "views": [
+        {
+          "id": "hub-servers",
+          "tone": "attention",
+          "shape_kind": "ring"
+        }
+      ]
+    },
+    {
+      "name": "nextPollSeconds 900: valid, the device keeps 300",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":900,\"views\":[{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"*6 of 7* servers reachable\",\"more\":\"web-1 has not answered since 09:12.\",\"figures\":[{\"value\":\"6\",\"label\":\"reachable\"},{\"value\":\"7\",\"label\":\"watched\"}],\"shape\":{\"kind\":\"ring\",\"fill\":86},\"tone\":\"attention\"}]}",
+      "views": [
+        {
+          "id": "hub-servers",
+          "tone": "attention",
+          "shape_kind": "ring"
+        }
+      ]
+    },
+    {
+      "name": "three views, the second with an eyebrow of 33 code points: the first and the third are held",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"views\":[{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"*6 of 7* servers reachable\",\"more\":\"web-1 has not answered since 09:12.\",\"figures\":[{\"value\":\"6\",\"label\":\"reachable\"},{\"value\":\"7\",\"label\":\"watched\"}],\"shape\":{\"kind\":\"ring\",\"fill\":86},\"tone\":\"attention\"},{\"id\":\"hub-disks\",\"eyebrow\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"line\":\"db-1 is half full\",\"shape\":{\"kind\":\"ring\",\"fill\":50},\"tone\":\"attention\"},{\"id\":\"hub-domains\",\"eyebrow\":\"Domains\",\"line\":\"example.com renews in *30 days*\",\"shape\":{\"kind\":\"horizon\"},\"tone\":\"calm\"}]}",
+      "views": [
+        {
+          "id": "hub-servers",
+          "tone": "attention",
+          "shape_kind": "ring"
+        },
+        {
+          "id": "hub-domains",
+          "tone": "calm",
+          "shape_kind": "horizon"
+        }
+      ]
+    },
+    {
+      "name": "three views, a sphere and an id without hub-: only the third is held",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"views\":[{\"id\":\"hub-status\",\"eyebrow\":\"Status\",\"line\":\"All calm\",\"shape\":{\"kind\":\"sphere\"},\"tone\":\"calm\"},{\"id\":\"servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"ring\",\"fill\":10},\"tone\":\"calm\"},{\"id\":\"hub-backups\",\"eyebrow\":\"Backups\",\"line\":\"Last night's backups passed\",\"shape\":{\"kind\":\"row\",\"steps\":[{\"ok\":true},{\"ok\":true},{\"ok\":false},{\"ok\":true}]},\"tone\":\"calm\"}]}",
+      "views": [
+        {
+          "id": "hub-backups",
+          "tone": "calm",
+          "shape_kind": "row"
+        }
+      ]
+    },
+    {
+      "name": "a body of exactly 4096 bytes, padded with a skipped field",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"views\":[{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"*6 of 7* servers reachable\",\"more\":\"web-1 has not answered since 09:12.\",\"figures\":[{\"value\":\"6\",\"label\":\"reachable\"},{\"value\":\"7\",\"label\":\"watched\"}],\"shape\":{\"kind\":\"ring\",\"fill\":86},\"tone\":\"attention\"}]}",
+      "views": [
+        {
+          "id": "hub-servers",
+          "tone": "attention",
+          "shape_kind": "ring"
+        }
+      ]
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"views\":[{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"*6 of 7* servers reachable\",\"more\":\"web-1 has not answered since 09:12.\",\"figures\":[{\"value\":\"6\",\"label\":\"reachable\"},{\"value\":\"7\",\"label\":\"watched\"}],\"shape\":{\"kind\":\"ring\",\"fill\":86},\"tone\":\"attention\"}]",
+      "result": "bad"
+    },
+    {
+      "name": "v 2: a newer contract",
+      "body": "{\"v\":2,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"views\":[{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"*6 of 7* servers reachable\",\"more\":\"web-1 has not answered since 09:12.\",\"figures\":[{\"value\":\"6\",\"label\":\"reachable\"},{\"value\":\"7\",\"label\":\"watched\"}],\"shape\":{\"kind\":\"ring\",\"fill\":86},\"tone\":\"attention\"}]}",
+      "result": "newer"
+    },
+    {
+      "name": "views missing",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60}",
+      "result": "bad"
+    },
+    {
+      "name": "four views",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"views\":[{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"*6 of 7* servers reachable\",\"more\":\"web-1 has not answered since 09:12.\",\"figures\":[{\"value\":\"6\",\"label\":\"reachable\"},{\"value\":\"7\",\"label\":\"watched\"}],\"shape\":{\"kind\":\"ring\",\"fill\":86},\"tone\":\"attention\"},{\"id\":\"hub-disks\",\"eyebrow\":\"Disks\",\"line\":\"db-1 is *78%* full\",\"shape\":{\"kind\":\"bodies\",\"bodies\":[{\"name\":\"db-1\",\"fill\":78,\"size\":2}]},\"tone\":\"attention\"},{\"id\":\"hub-traffic\",\"eyebrow\":\"Traffic\",\"line\":\"Traffic is near its limit\",\"more\":\"web-1 peaked at 97% of its port.\",\"figures\":[{\"value\":\"92%\",\"label\":\"now\"},{\"value\":\"97%\",\"label\":\"peak\"}],\"shape\":{\"kind\":\"stream\",\"fill\":92,\"peak\":97},\"tone\":\"critical\"},{\"id\":\"hub-backups\",\"eyebrow\":\"Backups\",\"line\":\"Last night's backups passed\",\"shape\":{\"kind\":\"row\",\"steps\":[{\"ok\":true},{\"ok\":true},{\"ok\":false},{\"ok\":true}]},\"tone\":\"calm\"}]}",
+      "result": "bad"
+    },
+    {
+      "name": "two views with the same id",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"views\":[{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"*6 of 7* servers reachable\",\"more\":\"web-1 has not answered since 09:12.\",\"figures\":[{\"value\":\"6\",\"label\":\"reachable\"},{\"value\":\"7\",\"label\":\"watched\"}],\"shape\":{\"kind\":\"ring\",\"fill\":86},\"tone\":\"attention\"},{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"horizon\"},\"tone\":\"calm\"}]}",
+      "result": "bad"
+    },
+    {
+      "name": "a body of 4097 bytes, padded with a skipped field",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":60,\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"views\":[{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"*6 of 7* servers reachable\",\"more\":\"web-1 has not answered since 09:12.\",\"figures\":[{\"value\":\"6\",\"label\":\"reachable\"},{\"value\":\"7\",\"label\":\"watched\"}],\"shape\":{\"kind\":\"ring\",\"fill\":86},\"tone\":\"attention\"}]}",
+      "result": "bad"
+    },
+    {
+      "name": "revision of 15 hex digits",
+      "body": "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b8\",\"nextPollSeconds\":60,\"views\":[{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"*6 of 7* servers reachable\",\"more\":\"web-1 has not answered since 09:12.\",\"figures\":[{\"value\":\"6\",\"label\":\"reachable\"},{\"value\":\"7\",\"label\":\"watched\"}],\"shape\":{\"kind\":\"ring\",\"fill\":86},\"tone\":\"attention\"}]}",
+      "result": "bad"
+    }
+  ],
+  "view_refused": [
+    {
+      "name": "line with one asterisk",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"*All servers reachable\",\"shape\":{\"kind\":\"ring\",\"fill\":50},\"tone\":\"calm\"}"
+    },
+    {
+      "name": "line with three asterisks",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"*All* servers *reachable\",\"shape\":{\"kind\":\"ring\",\"fill\":50},\"tone\":\"calm\"}"
+    },
+    {
+      "name": "line with an empty pair",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable **\",\"shape\":{\"kind\":\"ring\",\"fill\":50},\"tone\":\"calm\"}"
+    },
+    {
+      "name": "line with a pair holding only a space",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers * * reachable\",\"shape\":{\"kind\":\"ring\",\"fill\":50},\"tone\":\"calm\"}"
+    },
+    {
+      "name": "eyebrow of 33 code points",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"çğışöüÇĞİŞÖÜçğışöüÇĞİŞÖÜçğışöüÇĞİ\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"ring\",\"fill\":50},\"tone\":\"calm\"}"
+    },
+    {
+      "name": "bodies with 7 bodies",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"bodies\",\"bodies\":[{\"name\":\"web-1\",\"fill\":10,\"size\":1},{\"name\":\"web-2\",\"fill\":10,\"size\":1},{\"name\":\"web-3\",\"fill\":10,\"size\":1},{\"name\":\"web-4\",\"fill\":10,\"size\":1},{\"name\":\"web-5\",\"fill\":10,\"size\":1},{\"name\":\"web-6\",\"fill\":10,\"size\":1},{\"name\":\"web-7\",\"fill\":10,\"size\":1}]},\"tone\":\"calm\"}"
+    },
+    {
+      "name": "constellation with 1 node",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"constellation\",\"nodes\":[{\"name\":\"Servers\",\"count\":7,\"tone\":\"calm\"}]},\"tone\":\"calm\"}"
+    },
+    {
+      "name": "constellation node without a tone",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"constellation\",\"nodes\":[{\"name\":\"Servers\",\"count\":7,\"tone\":\"calm\"},{\"name\":\"Domains\",\"count\":3}]},\"tone\":\"calm\"}"
+    },
+    {
+      "name": "constellation node count of 1000",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"constellation\",\"nodes\":[{\"name\":\"Servers\",\"count\":1000,\"tone\":\"calm\"},{\"name\":\"Domains\",\"count\":3,\"tone\":\"calm\"}]},\"tone\":\"calm\"}"
+    },
+    {
+      "name": "fill of 101",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"ring\",\"fill\":101},\"tone\":\"calm\"}"
+    },
+    {
+      "name": "body size of 0",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"bodies\",\"bodies\":[{\"name\":\"db-1\",\"fill\":10,\"size\":0}]},\"tone\":\"calm\"}"
+    },
+    {
+      "name": "tone none",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"ring\",\"fill\":50},\"tone\":\"none\"}"
+    },
+    {
+      "name": "tone missing",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"ring\",\"fill\":50}}"
+    },
+    {
+      "name": "unknown shape kind",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"spiral\"},\"tone\":\"calm\"}"
+    },
+    {
+      "name": "id of 25 characters",
+      "view": "{\"id\":\"hub-aaaaaaaaaaaaaaaaaaaaa\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"ring\",\"fill\":50},\"tone\":\"calm\"}"
+    },
+    {
+      "name": "constellation node name of 13 code points",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"constellation\",\"nodes\":[{\"name\":\"çğışöüÇĞİŞÖÜç\",\"count\":7,\"tone\":\"calm\"},{\"name\":\"Domains\",\"count\":3,\"tone\":\"calm\"}]},\"tone\":\"calm\"}"
+    }
+  ]
+}

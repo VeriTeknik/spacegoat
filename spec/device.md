@@ -7,7 +7,7 @@ A display device is not an evidence source.
 It reads; it reports nothing about the network it sits on.
 
 Section 7 is what a paired device reads and how it shows it.
-Section 10 is how the status and the cards become views, and how the views take turns on the screen.
+Section 10 is how the status, the views of the hub service and the cards become views, and how the views take turns on the screen.
 
 ## 1. Identity
 
@@ -66,7 +66,7 @@ The device does not change its code then: its next request starts the request ag
 A 401 is the same for a wrong clock, a malformed request and a key the service will not pair again (one reported lost or stolen).
 A device cannot tell these apart and must not guess on its screen.
 
-Vectors: [`vectors/device-signing.json`](vectors/device-signing.json) holds the signed message and the signature of this request (`machineDeviceEnroll`), of the status request of a paired device (`machineDeviceStatus`) and of a request with a query string that only exercises the principal grammar (`machineDevice`; the status endpoint refuses a query string), made with the published test key of `signing.json`.
+Vectors: [`vectors/device-signing.json`](vectors/device-signing.json) holds the signed message and the signature of this request (`machineDeviceEnroll`), of the status request of a paired device (`machineDeviceStatus`), of its views request in Turkish (`machineDeviceViews`, section 7.7) and of a request with a query string that only exercises the principal grammar (`machineDevice`; the status endpoint refuses a query string), made with the published test key of `signing.json`.
 Its fingerprint is `5647 5AA7 5463 474C`.
 
 ## 4. The clock
@@ -109,8 +109,8 @@ A device that was revoked or changes hands is cleared this way.
 
 ## 7. Status
 
-A paired device reads its company's status headline and shows it.
-It reads only: the request has no body and nothing in it names a company.
+A paired device reads its company's status headline and shows it; it may also read views of the company's services (7.7).
+It reads only: no request has a body and nothing in one names a company.
 The company is the one the device was paired with.
 
 ### 7.1 Request
@@ -134,6 +134,7 @@ The device does not follow a redirect and does not relax certificate verificatio
 
 Every back-off and every fixed wait above (5 minutes, `Retry-After`) is lengthened by up to a quarter, at random; the pace of a status that was read is not.
 An answer that was read (a `200` with a body of a known shape or a known-to-be-newer version) forgives the back-off and the 401 count.
+These are answers to the status request only: an answer to the views request (7.7) changes neither, nor the pace of the status.
 A refused device, and one that met a newer version, keeps its screen and its 5-minute pace through answers that say nothing new (a 503, a 429, a lost connection); only an answer that is read changes it.
 A 401 is the same for a revoked device, a wrong clock and a malformed request; the device does not guess.
 Pairing again never starts by itself: on the "refused" screen a person asks for it, the device keeps its key, forgets its device id and asks to be paired under a new code (section 3).
@@ -207,6 +208,88 @@ A service cannot enforce this step; it is a duty of the device software, and the
 - While the level stays critical, a short reminder every 10 minutes; after a time the hub could not be read, the 10 minutes start over. A touch on the screen silences the reminders until the level stops being critical. Nothing is sent to the service.
 - No sound for a pending decision, for unknown, for a hub that cannot be read, for a refusal, or before the company is confirmed.
 
+### 7.7 Views from the hub service
+
+A device that shows a confirmed company's status may also read views from the hub service: at most three views of the company's services, made by the service and shown among the device's other views (section 10).
+They are called hub views.
+A device need not read them: one that does not is a conforming device and shows the status as before.
+The small body (section 10.4) does not read them in this version.
+
+**Request.** `GET /api/ops/devices/views/<lang>`, where `<lang>` is the device's language, `tr` or `en`.
+It is signed exactly like the status request (7.1): the same four headers, the same principal, the same five-line message, whose third line names this path with the language in it, and whose last line is the SHA-256 of the empty body.
+No query string and no body (no `Content-Length` other than `0`, no `Transfer-Encoding`).
+The device does not follow a redirect and does not relax certificate verification.
+
+**Body, version 1.** At most 4096 bytes, UTF-8, sent without white space:
+
+```json
+{"v":1,"generatedAt":"2026-12-01T09:15:30.123Z","revision":"3f9a0c51d2e47b86","nextPollSeconds":60,"views":[{"id":"hub-servers","eyebrow":"Servers","line":"*6 of 7* servers reachable","more":"web-1 has not answered since 09:12.","figures":[{"value":"6","label":"reachable"},{"value":"7","label":"watched"}],"shape":{"kind":"ring","fill":86},"tone":"attention"}]}
+```
+
+| Field | Value |
+|---|---|
+| `v` | `1` |
+| `generatedAt` | Exactly `YYYY-MM-DDTHH:MM:SS.fffZ` |
+| `revision` | 16 lower-case hex digits: equal revisions are equal views. Compared for equality only |
+| `nextPollSeconds` | A non-negative integer. The device keeps it between 30 and 300 |
+| `views` | An array of 0 to 3 views, in the order they are to be shown |
+
+A view carries the parts of section 10.1:
+
+| Field | Value |
+|---|---|
+| `id` | The id grammar of 10.1 (1 to 24 characters of `a-z`, `0-9` and `-`), starting with `hub-` (`hub-` alone is one). That prefix is the hub service's: no card and no rotation line can use it (9.1, 10.5) |
+| `eyebrow` | 1 to 32 code points |
+| `line` | 1 to 48 code points, the emphasis marks not counted, with the emphasis rules of 10.1 |
+| `more` | 0 to 96 code points; may be left out |
+| `figures` | An array of 0 to 3 objects, each with `value` (1 to 8 code points) and `label` (1 to 12 code points); may be left out |
+| `shape` | An object of 10.2, of any kind but `sphere`. A `constellation` node carries a `tone` |
+| `tone` | `calm`, `attention` or `critical` |
+
+A hub view's source is `service`; the body does not say so, and nothing in it changes that.
+
+How a device reads it:
+
+- The body is refused whole when it is longer than 4096 bytes, is not UTF-8, is not well-formed JSON, has a byte below 0x20 inside a string, is nested deeper than the rule below allows, or is not an object with `v` an integer. With `v` 1 it is also refused whole when `generatedAt`, `revision`, `nextPollSeconds` or `views` is missing, present twice, or not of the form of the table above, when `views` has more than three elements, or when two elements of `views` are objects with the same `id` text. These are judged on the elements as sent, before any view is left out.
+- With `v` an integer other than 1, a body that is otherwise well-formed (and nested no deeper than a version 1 body may be) is a newer contract.
+- An element of `views` is left out, and the others are kept in their order, when it is not an object, or a part of the second table is missing, present twice or out of its bounds, its `shape` is not of 10.2 or is a `sphere`, or its `id` does not start with `hub-`. `more` and `figures` cannot be `null`; left out and empty are the same. A `constellation` node without a `tone`, or with one outside the three, leaves its view out.
+- A field the device does not know is skipped, whatever it holds and wherever it sits: at the top level, in a view, in its `shape`, a node, a body, a step or a figure. This is where a hub view differs from a card, whose fields are exact (9.1, 10.2). A view carries no `source`; a `source` field is one the device does not know. The fields of a version change only with a new `v`.
+- Eight levels of nesting are always accepted and ten are always refused, wherever the field sits (a version 1 body is six deep at a `constellation` node).
+- A field's name is read as written; a name written with an escape is not one the device knows. In the texts of a view only the escapes `\"` and `\\` occur; a view with any other escape in a text is left out.
+- Numbers are written in digits only: no sign, no fraction, no exponent, no leading zero, and they fit in 32 bits. A number written otherwise at the top level refuses the body whole; in a view it leaves the view out.
+
+**Answers.**
+
+| Answer | Meaning | The device |
+|---|---|---|
+| `200` and a version 1 body | The views | Replaces all hub views it holds with these, leaving out those the rules above leave out; asks again after `nextPollSeconds` |
+| `200` and a body refused whole | Not views | As "not now" below: holds nothing new, and nothing of the body is used |
+| `200` and a newer contract | A `v` it does not know | Drops the hub views it holds and keeps showing the status. It does not show "update needed": that screen belongs to the status answer (7.2) only. Asks again after 5 minutes |
+| `401` | Refused; the service does not say why | Drops the hub views it holds, and asks again as after "not now". It is not counted towards the two 401s that make a device refused: only the status answer (7.2) judges that |
+| `404`, `429`, `503`, anything else (a redirect included), no answer within 5 seconds, a lost connection, a certificate that does not verify | Not now | Keeps the views it holds until 150 seconds after the last answer it read (at once, if that is already past), then drops them. Backs off: 60 seconds, doubling to 10 minutes. `Retry-After` is not read |
+
+- An answer that was read (a `200` with a version 1 body that is not refused whole, or a newer contract) forgives the back-off of the views.
+- Every back-off and the 5 minutes are lengthened by up to a quarter, at random; the pace that `nextPollSeconds` gives is not.
+- The 150 seconds are counted only once a request has failed. Between answers that are read nothing expires: the views stand until the next answer, however long the pace.
+- The back-off of the views is their own. No answer to the views request changes the pace of the status, its back-off or its 401 count, and no answer to the status forgives the back-off of the views.
+
+**One request at a time.** Reading views never holds the status up (8.3):
+
+- The views request has a limit of its own of 5 seconds.
+- It is started only when the next status read is at least 6 seconds away and nothing else is waiting; a status read always goes first. A views request that is due waits for the first moment both are true. A device whose status pace leaves no such moment reads no views.
+- It is made only while the device holds a status of a confirmed company (7.4) that is still fresh (7.5), whatever its level. The first may be made as soon as that is true.
+
+**When they are dropped.** The hub views are dropped at once when the status is no longer fresh (its 60 seconds, 7.5), when the device is refused (7.2), when it meets a newer status version, when the company's confirmation is erased (a reset, "pair again", a new device id), and when the device's language changes.
+They are kept in memory only: nothing of them is kept across a restart.
+An answer to a request made before they were dropped is not taken.
+Dropping them does not forgive the back-off.
+
+**How they are shown.** A hub view is a live view of section 10 while the device holds it; where it stands among the views is section 10.5.
+It is drawn in the colour of its tone (10.3).
+Its tone is the view's own: it makes no sound and no flash, and does not change the company's level, the dot of 10.3 or the face of 10.4.
+
+Vectors: [`vectors/hub-views.json`](vectors/hub-views.json) holds bodies that are taken, with the hub views a device then holds, bodies that are refused whole, and single views that are left out.
+
 ## 8. Screen flow
 
 Which screen stands for which state, and what an input means on it, is the same on every board.
@@ -239,7 +322,7 @@ If the state changed before the input arrived (the name on the screen changed, a
 | Pairing | Not paired: code, fingerprint, time left | | | |
 | Reading | Paired, no answer read yet | | | |
 | Company question | A name was read in the last 60 seconds and is not confirmed yet. Only the name is shown | "Not my company": asks to reset | "Correct" | |
-| Status | Confirmed, and an answer was read in the last 60 seconds. Shows the status view, or a local view in its turn (section 10) | Next view, while views turn | Previous view, while views turn | On the status view, silences reminders (7.6); on a local view, nothing |
+| Status | Confirmed, and an answer was read in the last 60 seconds. Shows the status view, or a hub view or a local view in its turn (section 10) | Next view, while views turn | Previous view, while views turn | On the status view, silences reminders (7.6); on any other view, nothing |
 | Cannot be read | Paired, and nothing that was read may be shown: the last request failed and nothing is held, or what is held is older than 60 seconds; says why | | | |
 | Refused | Two 401s in a row | Pair again | | |
 | Update needed | The service answered in a newer version | | | |
@@ -255,6 +338,7 @@ If the state changed before the input arrived (the name on the screen changed, a
 - A confirmation belongs to the device id it was given for. A new pairing is asked about again: before a new device id is stored, any stored confirmation is erased, and the id is not stored if that fails. A confirmation left behind by a power cut can therefore never meet the id it names again.
 - "Pair again" erases the confirmation first and the device id second, so that a power cut in between leaves a pairing that is asked about again.
 - The device asks for one thing at a time. What a person asked for while a request was out waits for it, and is dropped if its screen changed in the meantime: an "erase" whose question was cancelled is not carried out later.
+- The views request is one of these things, and the last in line: when it may start, and its limit of 5 seconds, are in section 7.7.
 
 ### 8.4 Sounds, timing and a waiting board
 
@@ -275,7 +359,7 @@ The body is in one of two formats: the first, below, and the second, which carri
 
 | Field | Rule |
 |---|---|
-| id | 1 to 24 characters of `a-z`, `0-9` and `-`, but not `status`, which is the status view's (section 10.5). A card sent under an id that is in use takes the place of the one before |
+| id | 1 to 24 characters of `a-z`, `0-9` and `-`, but not `status`, which is the status view's (section 10.5), and not one starting with `hub-`, which is the hub service's (section 7.7): a card with either is refused. A card sent under an id that is in use takes the place of the one before |
 | `title` | 1 to 32 code points |
 | `value` | 1 to 24 code points |
 | `note` | 0 to 48 code points; may be left out |
@@ -392,16 +476,16 @@ Only addresses of a local network are answered (private and link-local ranges, a
 
 ## 10. Views
 
-What a display device shows while it shows a status is a view: the status view, made by the device from the status it read (section 7), and local views, one for each card it holds (section 9).
+What a display device shows while it shows a status is a view: the status view, made by the device from the status it read (section 7), hub views, which the hub service sends in a body of their own (section 7.7), and local views, one for each card it holds (section 9).
 A view is laid out the same way whichever it is; this section is that layout, and the rules by which views take turns.
-The hub service does not change for views: the status body stays version 1 (section 7.3), and nothing of a view is sent to it.
+The status body stays version 1 (section 7.3), and nothing of a view is sent to the hub service.
 
 ### 10.1 The parts of a view
 
 | Part | Rule | What it is |
 |---|---|---|
-| id | 1 to 24 characters of `a-z`, `0-9` and `-` | The view's name, by which a rotation names it. The status view's id is `status`; a local view's is its card's id |
-| source | `service` or `local` | Where its data comes from. It decides the colours (10.3) and the face (10.4). The status view is `service`; every local view is `local`, and nothing a card says changes that |
+| id | 1 to 24 characters of `a-z`, `0-9` and `-` | The view's name, by which a rotation names it (a hub view it cannot name, 10.5). The status view's id is `status`; a hub view's starts with `hub-` (7.7); a local view's is its card's id |
+| source | `service` or `local` | Where its data comes from. It decides the colours (10.3) and the face (10.4). The status view and every hub view are `service`; every local view is `local`, and nothing a card says changes that |
 | `eyebrow` | 1 to 32 code points | The view's short name |
 | `line` | 1 to 48 code points, the emphasis marks not counted | The sentence. At most one part of it may be emphasised (below) |
 | `more` | 0 to 96 code points | One or two sentences of explanation. Not shown on the small body |
@@ -409,8 +493,8 @@ The hub service does not change for views: the status body stays version 1 (sect
 | `shape` | one of the shapes of 10.2, with its numbers | What the drawing takes the form of |
 | tone | `calm`, `attention` or `critical` | The view's own level. Only a `service` view has one; a `local` view has none |
 
-- A device draws a view whole or not at all: a view with a part out of its range, a shape not in 10.2, or a part missing does not take its turn. For a card this means the card is refused (section 9.1).
-- The numbers above are upper bounds and are not all reached together: the body a view comes in has a byte limit of its own (1024 bytes for a card), which comes first. A letter outside ASCII takes two or more bytes, and a view that fills every bound with such letters does not fit.
+- A device draws a view whole or not at all: a view with a part out of its range, a shape not in 10.2, or a part missing does not take its turn. For a card this means the card is refused (section 9.1); a hub view is left out of the views the device holds (section 7.7).
+- The numbers above are upper bounds and are not all reached together: the body a view comes in has a byte limit of its own (1024 bytes for a card, 4096 for the hub service's body of up to three views), which comes first. A letter outside ASCII takes two or more bytes, and a view that fills every bound with such letters does not fit.
 
 **Emphasis.** In `line`, the part between two asterisks (`*`) is emphasised: `*62%* of the week used`.
 
@@ -425,11 +509,11 @@ The shapes are a closed list; a new shape comes with a new version of the device
 A shape takes only numbers and short names: no coordinates and no drawing commands.
 
 `shape` is a JSON object.
-Its `kind` names the shape, and it carries exactly the fields its kind lists below, each once, and no others.
+Its `kind` names the shape, and it carries exactly the fields its kind lists below, each once, and no others; in a hub view, a field the device does not know is skipped instead (7.7).
 
 | `kind` | Fields | What it tells |
 |---|---|---|
-| `sphere` | none | One whole: the status. Calm when the level is, restless when it is not. Only the status view takes it; a card with it is refused |
+| `sphere` | none | One whole: the status. Calm when the level is, restless when it is not. Only the status view takes it; a card with it is refused, and a hub view with it is left out (7.7) |
 | `bodies` | `bodies`: an array of 1 to 6 objects, each with exactly `name` (1 to 16 code points), `fill` (whole number, 0 to 100) and `size` (whole number, 1 to 3) | A few things of one kind and how full each is: disks, servers |
 | `stream` | `fill` (whole number, 0 to 100), `peak` (whole number, 0 to 100) | A flow, and its share of a limit now (`fill`) and at its highest (`peak`): traffic |
 | `ring` | `fill` (whole number, 0 to 100) | One amount that runs out or fills up: a quota, a disk, a time |
@@ -437,7 +521,7 @@ Its `kind` names the shape, and it carries exactly the fields its kind lists bel
 | `horizon` | none | The shape steps back and the words come forward: an agenda, an announcement |
 | `row` | `steps`: an array of 1 to 9 objects, each with exactly `ok` (`true` or `false`) | Steps in order: a build, a chain of backups |
 
-- No view of this version reaches two of the rules of this section and of 10.3: the `tone` of a `constellation` node and the colouring of a `fill` both belong to `service` views, and the only `service` view of this version is the status view, whose shape is `sphere`. They are kept for later versions; a device of this version need not implement them.
+- The `tone` of a `constellation` node, and the colouring of a `fill` (10.3), belong to `service` views, and reach hub views: every node of a hub view carries a `tone`, and no node of a card carries one (9.1).
 - `fill` is always the used part, from 0 to 100: the disk that is full, the quota that is spent. A sender whose number is what is left turns it round before sending.
 - `size` is a relative size, 1 the smallest; what it means in pixels is the board's.
 - Arrays are written in the order they are to be drawn. An array with fewer or more objects than its kind allows is refused.
@@ -446,7 +530,7 @@ Its `kind` names the shape, and it carries exactly the fields its kind lists bel
 ### 10.3 Colour
 
 - Green means well, amber attention, red a problem. Blue means the data comes from the device's owner, not from the hub service.
-- A `service` view is drawn in the colour of its tone. A `fill` of 75 or more draws the filled part of its shape in the attention colour, and 90 or more in the problem colour; the thresholds are the device's and are the same for every shape. No view of this version reaches this rule (10.2).
+- A `service` view is drawn in the colour of its tone, and each `constellation` node of a hub view in the colour of its own `tone`. In a hub view, a `fill` of 75 or more draws the filled part of its shape in the attention colour, and 90 or more in the problem colour; the thresholds are the device's and are the same for every shape.
 - A `local` view is drawn in light and dark blue only. It never uses green, amber or red, and a `fill` does not change its colour, whatever its value: a card cannot take the face or the colours of a level.
 - A dot in the top left corner of every view shows the company's level, drawn by the device from the status it read. It is the same on every view, whatever the view's own colour, and no local view can change it.
 - Colour alone carries no meaning: a level is also said in words.
@@ -465,7 +549,7 @@ The face's expression follows from the source and the tone of the view only; nei
 | A `local` view | Blue; no lids; round. Never the expression or the colours of any row above |
 
 In this version a small board shows only the status view, as the face with its `eyebrow` and `line`.
-It takes no cards and its views do not turn.
+It takes no cards, reads no hub views, and its views do not turn.
 
 ### 10.5 Rotation
 
@@ -473,27 +557,32 @@ Views take turns on the status screen according to the company's level:
 
 | `headline.level` | What is shown |
 |---|---|
-| `calm` | The views of the rotation, in turn |
-| `decision_pending` | The views of the rotation, in turn, with the status view as every second view shown: status, a local view, status, the next local view. The status view's own place in the rotation is not used then. This is a rule, not a setting |
+| `calm` | The views of the turn, one after the other |
+| `decision_pending` | The views of the turn, one after the other, with the status view as every second view shown: status, a hub or local view, status, the next one. The status view's own place in the turn is not used then. This is a rule, not a setting |
 | `critical` | No turning: the status as section 7.5 describes, its items in turn, the flashing frame of a new alert (8.4) and the reminders of 7.6. A board may draw it with its status screen rather than as a view |
 | `unknown` | The status view only |
 
 A status older than its 60 seconds, or a hub that cannot be read, is the "cannot be read" screen of section 8.2, with no views.
 A device that is not paired, or whose company is not confirmed, shows no views.
 
-**The rotation.** The rotation is a setting of the device, made at the device (on a Linux board, a line of its configuration file); how it is written is the board's.
-It holds an ordered list of view ids, at most 12, and one time from 5 to 60 seconds for which each view stands; the time is 9 seconds when none is set.
+**The turn.** The views take their turns in this order: the status view, then the hub views the device holds, in the order the hub service sent them (section 7.7), then the local views, in the order the rotation below gives them (a rotation may also move the status view, and the hub views go with it).
+Hub views are live views: they are shown whether or not a rotation is set, and no rotation hides them.
 
-- With no rotation set, every live local view takes its turn, in the order of the ids, after the status view.
-- With a rotation set, its views take their turns in its order, and a local view it does not name is not shown. An id it names twice counts at its first place.
-- The status view cannot be left out: a rotation that does not name `status` has it first.
-- A view that is not live (a card that is not held, or whose time is over, or an id nothing has) is passed over without waiting. When the status view is the only live view, nothing turns.
-- Turning starts from the status view, whenever it starts: when the level becomes `calm` or `decision_pending`, and when a live local view appears while only the status was live.
-- When the local view on the screen stops being live (its card is cleared or its time is over), the status view is shown at once and stands for its whole time.
+**The rotation.** The rotation is a setting of the device, made at the device (on a Linux board, a line of its configuration file); how it is written is the board's.
+It holds an ordered list of view ids, at most 12, and one time from 5 to 60 seconds for which each view stands, the same for every view, hub views included; the time is 9 seconds when none is set.
+It orders local views (and may place the status view among them); it cannot name a hub view.
+
+- With no rotation set, every live local view takes its turn, in the order of the ids, after the status view and the hub views.
+- With a rotation set, its local views take their turns in its order, and a local view it does not name is not shown. An id it names twice counts at its first place.
+- The status view cannot be left out: a rotation that does not name `status` has it first. A rotation that names `status` elsewhere puts it there, and the hub views stand right after it, wherever it is.
+- A rotation that names an id starting with `hub-` is refused, as is any rotation the device cannot read; a device with a refused rotation turns as if none were set.
+- A view that is not live (a card that is not held, or whose time is over, a hub view the device no longer holds, or an id nothing has) is passed over without waiting. When the status view is the only live view, nothing turns.
+- Turning starts from the status view, whenever it starts: when the level becomes `calm` or `decision_pending`, and when a live hub or local view appears while only the status was live.
+- When the hub or local view on the screen stops being live (its card is cleared or its time is over, or the device drops its hub views or takes an answer without that view's id), the status view is shown at once and stands for its whole time. When an answer that is taken holds a view with the id of the hub view on the screen, that view stays, drawn with its new parts, and its time goes on.
 - Taking a card off and putting it back changes nobody's turn. With no rotation set, a sender that keeps inventing new ids just after the one on the screen can keep the others waiting; whoever may send cards is trusted not to.
 
 **Inputs.** While views turn, primary shows the next view of the turn and secondary the previous one, wrapping at the ends (section 8.1); the view shown stands for its whole time, and the turn goes on from it.
-On the status view a tap silences reminders, as section 7.6 says; on a local view a tap does nothing.
+On the status view a tap silences reminders, as section 7.6 says; on a hub view or a local view a tap does nothing.
 When nothing turns, primary and secondary do nothing on the status screen.
 No input is an answer to a view: no view carries a button, and a touch on a view confirms nothing.
 
