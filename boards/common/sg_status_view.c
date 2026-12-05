@@ -67,13 +67,13 @@ static void more_of(const sg_status_body *b, sg_lang lang, sg_view *v) {
   const sg_status_item *first = &b->items[0];
   char name[SG_ITEM_NAME_POINTS * 4 + 1], num[16];
   size_t len;
-  uint32_t shown = b->item_count > SG_STATUS_ITEMS_MAX ? SG_STATUS_ITEMS_MAX : b->item_count;
   item_name(first->name, sizeof first->name, name, sizeof name);
   if (name[0]) snprintf(v->more, sizeof v->more, sg_text_of(lang, SG_T_VIEW_ITEM_NAMED), sg_text_of(lang, kind_text(first->kind)), name);
   else snprintf(v->more, sizeof v->more, "%s", sg_text_of(lang, kind_text(first->kind)));
-  /* The items listed are a part of the count; the rest are said as a number. */
-  if (b->count > shown) {
-    number(b->count - shown, num, sizeof num);
+  /* The sentence names one service, the first item; every other service of the count is said as a number, also
+   * those listed after it (the drawer turns through them; this text is the still summary). */
+  if (b->count > 1) {
+    number(b->count - 1, num, sizeof num);
     len = strlen(v->more);
     snprintf(v->more + len, sizeof v->more - len, sg_text_of(lang, SG_T_VIEW_AND_MORE), num);
   }
@@ -107,14 +107,13 @@ void sg_view_from_status(const sg_status *s, sg_lang lang, sg_view *out) {
     case SG_LABEL_MONITORING_STALE: line = SG_T_VIEW_STALE; break;
     default: return; /* not a label of the status: nothing is guessed */
   }
-  /* Grey for unknown, and for data that is not current: never a colour the data does not stand behind. */
-  if (b->fresh) {
-    switch (b->level) {
-      case SG_LEVEL_CALM: out->tone = SG_TONE_CALM; break;
-      case SG_LEVEL_DECISION_PENDING: out->tone = SG_TONE_ATTENTION; break;
-      case SG_LEVEL_CRITICAL: out->tone = SG_TONE_CRITICAL; break;
-      default: out->tone = SG_TONE_NONE; break;
-    }
+  /* The tone follows the level whatever `fresh` says: data that is not current must not hide a problem. A calm
+   * headline over such data is not a status (spec 7.3) and never gets here. Only unknown is grey. */
+  switch (b->level) {
+    case SG_LEVEL_CALM: out->tone = SG_TONE_CALM; break;
+    case SG_LEVEL_DECISION_PENDING: out->tone = SG_TONE_ATTENTION; break;
+    case SG_LEVEL_CRITICAL: out->tone = SG_TONE_CRITICAL; break;
+    default: out->tone = SG_TONE_NONE; break;
   }
   number(b->count, num, sizeof num);
   out->line[0] = 0;

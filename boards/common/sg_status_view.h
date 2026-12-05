@@ -16,9 +16,9 @@ extern "C" {
 #endif
 /*
  * Makes the status view from `s`: id `status`, source service, shape sphere. Its tone follows the level (calm,
- * decision pending: attention, critical); the level unknown and a status that is not fresh have none. `line` is made
- * from the headline's label and count, `figures` from `monitored`, `more` (critical only) from the first item and how
- * many more there are. Nothing of the company is used while `s` shows no status (before the company is confirmed,
+ * decision pending: attention, critical) whatever `fresh` says; the level unknown has none. `line` is made from the
+ * headline's label and count, `figures` from `monitored`, `more` (critical only) from the first item and how many
+ * services of the count it does not name. Nothing of the company is used while `s` shows no status (before the company is confirmed,
  * after 60 seconds, when the hub cannot be read): the view then only says that the status is being read, with no
  * tone. `out` always passes sg_view_ok.
  */

@@ -141,11 +141,16 @@ out_extremes:
     sg_view_from_status(&s, SG_LANG_EN, &v);
     CHECK(v.tone == SG_TONE_NONE);
   }
+  /* Data that is not current does not hide a problem: the tone follows the level whatever `fresh` says. */
   status_of(&s, SG_LEVEL_DECISION_PENDING, SG_LABEL_DECISIONS_PENDING, 2);
   s.body.fresh = 0;
   sg_view_from_status(&s, SG_LANG_TR, &v);
-  CHECK(v.tone == SG_TONE_NONE);
+  CHECK(v.tone == SG_TONE_ATTENTION);
   status_of(&s, SG_LEVEL_CRITICAL, SG_LABEL_UNREACHABLE, 2);
+  s.body.fresh = 0;
+  sg_view_from_status(&s, SG_LANG_TR, &v);
+  CHECK(v.tone == SG_TONE_CRITICAL);
+  status_of(&s, SG_LEVEL_UNKNOWN, SG_LABEL_MONITORING_STALE, 0);
   s.body.fresh = 0;
   sg_view_from_status(&s, SG_LANG_TR, &v);
   CHECK(v.tone == SG_TONE_NONE);
@@ -211,22 +216,39 @@ out_extremes:
       for (i = 0; i < v.figure_count; i++) CHECK(points(v.figures[i].label) <= SG_VIEW_FIGURE_LABEL_POINTS);
     }
 
-  /* More: the first item and how many more; nothing when there is nothing true to add. */
+  /* More: the first item, and how many services the sentence does not name (the count less the one named). */
   status_of(&s, SG_LEVEL_CRITICAL, SG_LABEL_UNREACHABLE, 4);
   s.body.item_count = 1;
   s.body.items[0].kind = SG_KIND_VPS;
   strcpy(s.body.items[0].name, "svc-a");
   sg_view_from_status(&s, SG_LANG_TR, &v);
-  CHECK(strcmp(v.more, "Sanal sunucu: svc-a ve 3 hizmet daha") == 0);
+  CHECK(strcmp(v.more, "Sanal sunucu: svc-a, +3 hizmet daha") == 0);
   sg_view_from_status(&s, SG_LANG_EN, &v);
-  CHECK(strcmp(v.more, "Virtual server: svc-a and 3 more") == 0);
-  s.body.count = 1;
+  CHECK(strcmp(v.more, "Virtual server: svc-a, +3 more") == 0);
+  /* Five down, three listed: four are not in the sentence. */
+  status_of(&s, SG_LEVEL_CRITICAL, SG_LABEL_UNREACHABLE, 5);
+  items_of(&s, 3, 0);
+  s.body.items[0].kind = SG_KIND_VPS;
+  strcpy(s.body.items[0].name, "svc-a");
+  strcpy(s.body.items[1].name, "svc-b");
+  strcpy(s.body.items[2].name, "svc-c");
+  sg_view_from_status(&s, SG_LANG_TR, &v);
+  CHECK(strcmp(v.more, "Sanal sunucu: svc-a, +4 hizmet daha") == 0);
+  sg_view_from_status(&s, SG_LANG_EN, &v);
+  CHECK(strcmp(v.more, "Virtual server: svc-a, +4 more") == 0);
+  /* One down, one listed: nothing more to say. */
+  status_of(&s, SG_LEVEL_CRITICAL, SG_LABEL_UNREACHABLE, 1);
+  s.body.item_count = 1;
+  s.body.items[0].kind = SG_KIND_VPS;
+  strcpy(s.body.items[0].name, "svc-a");
   sg_view_from_status(&s, SG_LANG_EN, &v);
   CHECK(strcmp(v.more, "Virtual server: svc-a") == 0);
+  sg_view_from_status(&s, SG_LANG_TR, &v);
+  CHECK(strcmp(v.more, "Sanal sunucu: svc-a") == 0);
   s.body.items[0].name[0] = 0;
   s.body.count = 2;
   sg_view_from_status(&s, SG_LANG_TR, &v);
-  CHECK(strcmp(v.more, "Sanal sunucu ve 1 hizmet daha") == 0);
+  CHECK(strcmp(v.more, "Sanal sunucu, +1 hizmet daha") == 0);
   s.body.item_count = 0;
   sg_view_from_status(&s, SG_LANG_TR, &v);
   CHECK(v.more[0] == 0);
