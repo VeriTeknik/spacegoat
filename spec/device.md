@@ -280,11 +280,12 @@ The device shows a view as it is sent: it has no rule of its own about names in 
 | `200` and a body refused whole | Not views | As "not now" below: takes nothing of the body |
 | `200` and a newer contract | A `v` it does not know | Drops the hub views it holds and keeps showing the status. It does not show "update needed": that screen belongs to the status answer (7.2) only. Asks again after 5 minutes |
 | `401` | Refused; the service does not say why | Drops the hub views it holds, and asks again as after "not now". It is not counted towards the two 401s that make a device refused: only the status answer (7.2) judges that |
-| `404`, `429`, `503`, anything else (a redirect included), no answer within 5 seconds, a lost connection, a certificate that does not verify | Not now | Keeps the views it holds (the 150 seconds below still run). Backs off: 60 seconds, doubling to 10 minutes. `Retry-After` is not read |
+| `404`, `429`, `503`, anything else (a redirect included), no answer within 5 seconds, a lost connection, a certificate that does not verify | Not now | Keeps the views it holds (their hold time below still runs). Backs off: 60 seconds, doubling to 10 minutes. `Retry-After` is not read |
 
 - An answer that was read (a `200` with a version 1 body that is not refused whole, or a newer contract) forgives the back-off of the views.
 - Every back-off and the 5 minutes are lengthened by up to a quarter, at random; the pace that `nextPollSeconds` gives is not.
-- Held hub views are dropped 150 seconds after the last version 1 answer that was taken, whether or not a request has been made or has failed since.
+- Held hub views are dropped when twice the pace the device keeps (`nextPollSeconds` after clamping) plus 30 seconds have passed since the last version 1 answer that was taken, whether or not a request has been made or has failed since: 150 seconds at a pace of 60, 630 at the largest pace of 300. A slower pace therefore never blanks the views between two good answers.
+- Dropping them this way does not end the conditions for reading views: an answer that arrives after it is taken as any other.
 - The back-off of the views is their own. No answer to the views request changes the pace of the status, its back-off or its 401 count, and no answer to the status forgives the back-off of the views.
 
 **When views are read.** Views are read only while the device shows the status screen (8.2), with the status or a view on it: not on any other screen, the setup network, the reset question and "stopped" included.
