@@ -7,7 +7,7 @@
 #include "sg/core.h"
 #include "sg_strings.h"
 
-typedef enum { SG_TONE_READY, SG_TONE_PAIRED, SG_TONE_ERROR, SG_TONE_CRITICAL, SG_TONE_RECOVERED, SG_TONE_REMINDER } sg_tone;
+typedef enum { SG_SOUND_READY, SG_SOUND_PAIRED, SG_SOUND_ERROR, SG_SOUND_CRITICAL, SG_SOUND_RECOVERED, SG_SOUND_REMINDER } sg_sound;
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,7 +19,7 @@ void sg_ui_message(sg_text title, sg_text body);
 /* The pairing screen: the code in two groups of four, the whole fingerprint, the time left (-1: unknown), and a
  * status line (SG_T_COUNT: none). Nothing here is ever printed to the console. */
 void sg_ui_pairing(const char *code, const char *fingerprint, int32_t remaining_s, sg_text status);
-void sg_ui_tone(sg_tone tone);
+void sg_ui_tone(sg_sound tone);
 /* SG_TOUCH_TAP: a tap that is on no button. */
 typedef enum { SG_TOUCH_NONE, SG_TOUCH_HOLD, SG_TOUCH_PRIMARY, SG_TOUCH_SECONDARY, SG_TOUCH_TAP } sg_touch;
 /* The setup network screen: its name and password as text and as a QR code a phone can scan, and the reset button

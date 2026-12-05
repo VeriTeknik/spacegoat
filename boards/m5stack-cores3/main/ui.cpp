@@ -347,16 +347,16 @@ extern "C" void sg_ui_pairing(const char *code, const char *fingerprint, int32_t
   }
 }
 
-extern "C" void sg_ui_tone(sg_tone tone) {
+extern "C" void sg_ui_tone(sg_sound tone) {
   switch (tone) {
-    case SG_TONE_READY: M5.Speaker.tone(880, 120); break;
-    case SG_TONE_PAIRED: M5.Speaker.tone(1175, 110); vTaskDelay(pdMS_TO_TICKS(130)); M5.Speaker.tone(1568, 180); break;
-    case SG_TONE_ERROR: M5.Speaker.tone(220, 250); break;
-    case SG_TONE_CRITICAL:
+    case SG_SOUND_READY: M5.Speaker.tone(880, 120); break;
+    case SG_SOUND_PAIRED: M5.Speaker.tone(1175, 110); vTaskDelay(pdMS_TO_TICKS(130)); M5.Speaker.tone(1568, 180); break;
+    case SG_SOUND_ERROR: M5.Speaker.tone(220, 250); break;
+    case SG_SOUND_CRITICAL:
       for (int i = 0; i < 3; i++) { M5.Speaker.tone(988, 160); vTaskDelay(pdMS_TO_TICKS(240)); }
       break;
-    case SG_TONE_RECOVERED: M5.Speaker.tone(784, 120); vTaskDelay(pdMS_TO_TICKS(140)); M5.Speaker.tone(1047, 200); break;
-    case SG_TONE_REMINDER: M5.Speaker.tone(988, 120); break;
+    case SG_SOUND_RECOVERED: M5.Speaker.tone(784, 120); vTaskDelay(pdMS_TO_TICKS(140)); M5.Speaker.tone(1047, 200); break;
+    case SG_SOUND_REMINDER: M5.Speaker.tone(988, 120); break;
   }
 }
 

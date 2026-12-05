@@ -7,6 +7,7 @@ A display device is not an evidence source.
 It reads; it reports nothing about the network it sits on.
 
 Section 7 is what a paired device reads and how it shows it.
+Section 10 is how the status and the cards become views, and how the views take turns on the screen.
 
 ## 1. Identity
 
@@ -222,6 +223,11 @@ A board has at most four inputs, however it reads them (a touch panel, a keyboar
 | tap | A touch or press on no button |
 | hold | Five seconds, on any screen but "stopped". On a board without a setup network it asks "reset this device?"; a board with one opens the setup screen instead (section 5), or a menu of its own in which the setup network and the reset question are items |
 
+There is no fifth input for views.
+While views turn (section 10.5), primary on the status screen is "next view" and secondary is "previous view"; on a touch board a horizontal swipe is delivered as one of these two (right to left as primary, left to right as secondary).
+A board with no input does not change views by hand.
+None of this sends anything to the hub service.
+
 An input belongs to the screen the board last drew.
 If the state changed before the input arrived (the name on the screen changed, a refusal came in), the input does nothing.
 
@@ -233,7 +239,7 @@ If the state changed before the input arrived (the name on the screen changed, a
 | Pairing | Not paired: code, fingerprint, time left | | | |
 | Reading | Paired, no answer read yet | | | |
 | Company question | A name was read in the last 60 seconds and is not confirmed yet. Only the name is shown | "Not my company": asks to reset | "Correct" | |
-| Status | Confirmed, and an answer was read in the last 60 seconds | | | Silences reminders (7.6) |
+| Status | Confirmed, and an answer was read in the last 60 seconds. Shows the status view, or a local view in its turn (section 10) | Next view, while views turn | Previous view, while views turn | On the status view, silences reminders (7.6); on a local view, nothing |
 | Cannot be read | Paired, and nothing that was read may be shown: the last request failed and nothing is held, or what is held is older than 60 seconds; says why | | | |
 | Refused | Two 401s in a row | Pair again | | |
 | Update needed | The service answered in a newer version | | | |
@@ -264,28 +270,34 @@ They are called cards. Cards never reach the hub service, and nothing of the hub
 
 ### 9.1 A card
 
+A card has an id and a body.
+The body is in one of two formats: the first, below, and the second, which carries the parts of a view (section 10.6).
+
 | Field | Rule |
 |---|---|
-| id | 1 to 24 characters of `a-z`, `0-9` and `-`. A card sent under an id that is in use takes the place of the one before |
+| id | 1 to 24 characters of `a-z`, `0-9` and `-`, but not `status`, which is the status view's (section 10.5). A card sent under an id that is in use takes the place of the one before |
 | `title` | 1 to 32 code points |
 | `value` | 1 to 24 code points |
 | `note` | 0 to 48 code points; may be left out |
 | `bar` | a whole number from 0 to 100, or `null`, or left out |
 | `ttl_s` | a whole number from 60 to 86400: the card is forgotten that many seconds after it was received |
 
+- The format is told by the fields: a body with any of `title`, `value`, `note` and `bar` is in the first format; one with any of `eyebrow`, `line`, `more`, `figures` and `shape` is in the second. A body with fields of both formats is refused, and so is a body with fields of neither (`ttl_s` alone, for instance): this rule refuses it before any field is looked at. This is the one place these two refusals are stated.
+- A card carries no `tone` and no `source`, in either format and at any depth (a `constellation` node included): a body with either is refused. This is the one place this refusal is stated. Every card is a local view (section 10.1).
 - A whole number is written in digits only: no sign, no fraction, no exponent, no leading zero. `note` left out and `note` empty are the same, and so are `bar` left out and `bar` `null`; `note` cannot be `null`. A field's name is written plainly, without escapes.
-- The body is a JSON object of these fields and no others, at most 1024 bytes, valid UTF-8, with no character below U+0020 inside a text; in a text only `\"` and `\\` are escapes. A body with a field it should not have, a field twice, or a value out of its range is refused whole.
+- The body is a JSON object of the fields of its format and no others, at most 1024 bytes, valid UTF-8, with no character below U+0020 inside a text; in a text only `\"` and `\\` are escapes. A body with a field it should not have, a field twice, or a value out of its range is refused whole. These rules hold for both formats.
+- How a card of the first format is drawn as a view is in section 10.6.
 - A device holds at most 8 cards that are alive. A ninth is refused; a card that is already held can still be replaced.
 - A card's time runs from when it was received, by whoever received it first; a card sent again under its id is a new card with a new time. When a card is handed on later (to a display that connects late, or again), it is handed on with the time it has left, not with its whole time anew.
 - Cards are kept in memory only. A device that starts again has none.
 
 ### 9.2 When a card is on the screen
 
-- A card is drawn only in place of the status screen, and only while that status is of a confirmed company, was read within its 60 seconds, and its level is `calm`. This is asked again for every frame: the moment one of the three is no longer true, the card is gone. A device that is not paired, or whose company is not confirmed, shows no card.
-- The status stands for 20 seconds, then one card for 8, then the status for 20 again, then the next card. The 20 seconds start over whenever a card could not be shown, and whenever the person does anything.
-- Cards take their turns in the order of their ids. Taking a card off and putting it back changes nobody's turn. A sender that keeps inventing new ids just after the one on the screen can keep the others waiting; whoever may send cards is trusted not to.
-- Anything the person does while a card is on the screen brings the status back, and is nothing else: it is not an answer to a screen the person was not looking at.
-- A card is drawn so that it is not taken for the status: in a frame of its own, under a fixed label that says it is a local card, without the status's face and colours, and without sound. This lowers the chance of a mix-up and does not remove it: the text of a card is its sender's, and whoever may send cards to a device is trusted by its owner.
+A card is shown as a local view (section 10).
+
+- A local view is drawn only in place of the status view, and only while that status is of a confirmed company, was read within its 60 seconds, and its level is `calm` or `decision_pending`. This is asked again for every frame: the moment one of the three is no longer true, the local view is gone and the status view is shown. A device that is not paired, or whose company is not confirmed, shows no card.
+- When views take turns, for how long each stands, in which order, and what an input does meanwhile, is section 10.5.
+- A local view is drawn so that it is not taken for the status: in a frame of its own, under a fixed label that says it is a local card, in the colours of section 10.3 and never in those of a level, never with the status's face, and without sound. This lowers the chance of a mix-up and does not remove it: the text of a card is its sender's, and whoever may send cards to a device is trusted by its owner.
 
 ### 9.3 Where cards come from
 
@@ -377,3 +389,157 @@ Only addresses of a local network are answered (private and link-local ranges, a
 - The line on the screen that says the door is open is drawn from what the card service reports. A card service that was itself taken over can report a closed door; it still cannot read the device key or the status.
 - The card service may open connections of its own to addresses of the local network (the rule that lets cards in lets those out); it has no reason to and no code that does.
 
+
+## 10. Views
+
+What a display device shows while it shows a status is a view: the status view, made by the device from the status it read (section 7), and local views, one for each card it holds (section 9).
+A view is laid out the same way whichever it is; this section is that layout, and the rules by which views take turns.
+The hub service does not change for views: the status body stays version 1 (section 7.3), and nothing of a view is sent to it.
+
+### 10.1 The parts of a view
+
+| Part | Rule | What it is |
+|---|---|---|
+| id | 1 to 24 characters of `a-z`, `0-9` and `-` | The view's name, by which a rotation names it. The status view's id is `status`; a local view's is its card's id |
+| source | `service` or `local` | Where its data comes from. It decides the colours (10.3) and the face (10.4). The status view is `service`; every local view is `local`, and nothing a card says changes that |
+| `eyebrow` | 1 to 32 code points | The view's short name |
+| `line` | 1 to 48 code points, the emphasis marks not counted | The sentence. At most one part of it may be emphasised (below) |
+| `more` | 0 to 96 code points | One or two sentences of explanation. Not shown on the small body |
+| `figures` | 0 to 3 pairs, each a `value` of 1 to 8 code points and a `label` of 1 to 12 code points | A few numbers with their names. Not shown on the small body |
+| `shape` | one of the shapes of 10.2, with its numbers | What the drawing takes the form of |
+| tone | `calm`, `attention` or `critical` | The view's own level. Only a `service` view has one; a `local` view has none |
+
+- A device draws a view whole or not at all: a view with a part out of its range, a shape not in 10.2, or a part missing does not take its turn. For a card this means the card is refused (section 9.1).
+- The numbers above are upper bounds and are not all reached together: the body a view comes in has a byte limit of its own (1024 bytes for a card), which comes first. A letter outside ASCII takes two or more bytes, and a view that fills every bound with such letters does not fit.
+
+**Emphasis.** In `line`, the part between two asterisks (`*`) is emphasised: `*62%* of the week used`.
+
+- A `line` has no asterisk, or exactly two. The pair may sit anywhere in the line, its ends included (`*Done*` emphasises the whole line). What is between the two must hold at least one code point that is not a space (U+0020). A `line` with one asterisk, three, or more than two is refused, and so is a pair with nothing or only spaces between (`**`, `* *`).
+- The asterisks are marks, not text: they are not drawn, and they are not counted in the 48 code points. They are counted in the bytes of the body.
+- A `line` cannot show an asterisk as a character. The one exception is the first card format, whose `value` has no marks (10.6).
+- How an emphasised part is drawn (weight, colour within the view's colours) is the board's; it is never drawn in a colour that 10.3 forbids for the view.
+
+### 10.2 Shapes
+
+The shapes are a closed list; a new shape comes with a new version of the device software, and a shape a device does not know is refused.
+A shape takes only numbers and short names: no coordinates and no drawing commands.
+
+`shape` is a JSON object.
+Its `kind` names the shape, and it carries exactly the fields its kind lists below, each once, and no others.
+
+| `kind` | Fields | What it tells |
+|---|---|---|
+| `sphere` | none | One whole: the status. Calm when the level is, restless when it is not. Only the status view takes it; a card with it is refused |
+| `bodies` | `bodies`: an array of 1 to 6 objects, each with exactly `name` (1 to 16 code points), `fill` (whole number, 0 to 100) and `size` (whole number, 1 to 3) | A few things of one kind and how full each is: disks, servers |
+| `stream` | `fill` (whole number, 0 to 100), `peak` (whole number, 0 to 100) | A flow, and its share of a limit now (`fill`) and at its highest (`peak`): traffic |
+| `ring` | `fill` (whole number, 0 to 100) | One amount that runs out or fills up: a quota, a disk, a time |
+| `constellation` | `nodes`: an array of 2 to 7 objects, each with exactly `name` (1 to 12 code points) and `count` (whole number, 0 to 999), and in a `service` view also `tone` (`calm`, `attention` or `critical`) | A centre and the families joined to it |
+| `horizon` | none | The shape steps back and the words come forward: an agenda, an announcement |
+| `row` | `steps`: an array of 1 to 9 objects, each with exactly `ok` (`true` or `false`) | Steps in order: a build, a chain of backups |
+
+- No view of this version reaches two of the rules of this section and of 10.3: the `tone` of a `constellation` node and the colouring of a `fill` both belong to `service` views, and the only `service` view of this version is the status view, whose shape is `sphere`. They are kept for later versions; a device of this version need not implement them.
+- `fill` is always the used part, from 0 to 100: the disk that is full, the quota that is spent. A sender whose number is what is left turns it round before sending.
+- `size` is a relative size, 1 the smallest; what it means in pixels is the board's.
+- Arrays are written in the order they are to be drawn. An array with fewer or more objects than its kind allows is refused.
+- A board draws every shape of the list. How (particles, lines, the movement) is the board's, as long as the numbers are read as this table says.
+
+### 10.3 Colour
+
+- Green means well, amber attention, red a problem. Blue means the data comes from the device's owner, not from the hub service.
+- A `service` view is drawn in the colour of its tone. A `fill` of 75 or more draws the filled part of its shape in the attention colour, and 90 or more in the problem colour; the thresholds are the device's and are the same for every shape. No view of this version reaches this rule (10.2).
+- A `local` view is drawn in light and dark blue only. It never uses green, amber or red, and a `fill` does not change its colour, whatever its value: a card cannot take the face or the colours of a level.
+- A dot in the top left corner of every view shows the company's level, drawn by the device from the status it read. It is the same on every view, whatever the view's own colour, and no local view can change it.
+- Colour alone carries no meaning: a level is also said in words.
+
+### 10.4 The face
+
+A small board draws no shape: the top of its screen is the face, two eyes drawn as dot matrices, and under it the `eyebrow` and the `line`.
+The face's expression follows from the source and the tone of the view only; neither the hub service nor a card chooses it.
+
+| Shown | The face |
+|---|---|
+| A `service` view whose tone is `calm` | Green; upper lids half lowered; blinks now and then; looks slowly left and right |
+| A `service` view whose tone is `attention` | Amber; lids slanted inward |
+| A `service` view whose tone is `critical` | Red; lids slanted inward; a slight tremble |
+| The level is `unknown`, the status is older than its 60 seconds, or the hub cannot be read | Grey; eyes nearly closed |
+| A `local` view | Blue; no lids; round. Never the expression or the colours of any row above |
+
+In this version a small board shows only the status view, as the face with its `eyebrow` and `line`.
+It takes no cards and its views do not turn.
+
+### 10.5 Rotation
+
+Views take turns on the status screen according to the company's level:
+
+| `headline.level` | What is shown |
+|---|---|
+| `calm` | The views of the rotation, in turn |
+| `decision_pending` | The views of the rotation, in turn, with the status view as every second view shown: status, a local view, status, the next local view. The status view's own place in the rotation is not used then. This is a rule, not a setting |
+| `critical` | The status view only; its items take their turns as section 7.5 says |
+| `unknown` | The status view only |
+
+A status older than its 60 seconds, or a hub that cannot be read, is the "cannot be read" screen of section 8.2, with no views.
+A device that is not paired, or whose company is not confirmed, shows no views.
+
+**The rotation.** The rotation is a setting of the device, made at the device (on a Linux board, a line of its configuration file); how it is written is the board's.
+It holds an ordered list of view ids, at most 12, and one time from 5 to 60 seconds for which each view stands; the time is 9 seconds when none is set.
+
+- With no rotation set, every live local view takes its turn, in the order of the ids, after the status view.
+- With a rotation set, its views take their turns in its order, and a local view it does not name is not shown. An id it names twice counts at its first place.
+- The status view cannot be left out: a rotation that does not name `status` has it first.
+- A view that is not live (a card that is not held, or whose time is over, or an id nothing has) is passed over without waiting. When the status view is the only live view, nothing turns.
+- Turning starts from the status view, whenever it starts: when the level becomes `calm` or `decision_pending`, and when a live local view appears while only the status was live.
+- When the local view on the screen stops being live (its card is cleared or its time is over), the status view is shown at once and stands for its whole time.
+- Taking a card off and putting it back changes nobody's turn. With no rotation set, a sender that keeps inventing new ids just after the one on the screen can keep the others waiting; whoever may send cards is trusted not to.
+
+**Inputs.** While views turn, primary shows the next view of the turn and secondary the previous one, wrapping at the ends (section 8.1); the view shown stands for its whole time, and the turn goes on from it.
+On the status view a tap silences reminders, as section 7.6 says; on a local view a tap does nothing.
+When nothing turns, primary and secondary do nothing on the status screen.
+No input is an answer to a view: no view carries a button, and a touch on a view confirms nothing.
+
+**Sound.** Views turn without sound. Sounds and reminders are those of section 7.6, whatever view is on the screen.
+
+### 10.6 Cards as views
+
+A card of the second format carries the parts of a view:
+
+| Field | Rule |
+|---|---|
+| `eyebrow` | 1 to 32 code points |
+| `line` | 1 to 48 code points, the emphasis marks not counted (10.1) |
+| `more` | 0 to 96 code points; may be left out |
+| `figures` | an array of 0 to 3 objects, each with exactly `value` (1 to 8 code points) and `label` (1 to 12 code points); may be left out |
+| `shape` | an object of 10.2 |
+| `ttl_s` | a whole number from 60 to 86400, as in section 9.1 |
+
+```json
+{"eyebrow":"Quota","line":"*62%* of the week used","more":"Resets on Monday.","figures":[{"value":"62%","label":"used"}],"shape":{"kind":"ring","fill":62},"ttl_s":3600}
+```
+
+- `eyebrow`, `line`, `shape` and `ttl_s` are required. `more` left out and `more` empty are the same, and so are `figures` left out and `figures` empty; neither can be `null`.
+- Every rule of section 9.1 for a card body holds; the refusals stated there are not repeated here.
+- A body that does not fit in 1024 bytes is refused whole; the device shortens nothing. Making it fit is the sender's work.
+- The card's id is the view's id, and its source is `local`.
+
+A card of the first format is drawn as a view too:
+
+| First format | View |
+|---|---|
+| `title` | `eyebrow` |
+| `value` | `line`, shown as written: an asterisk in it is a character and marks nothing |
+| `note` | `more` (empty when left out) |
+| `bar` a whole number | `shape` `ring` with that `fill` |
+| `bar` left out or `null` | `shape` `horizon` |
+| | `figures` empty |
+| `ttl_s` | `ttl_s` |
+
+Vectors: [`vectors/card-views.json`](vectors/card-views.json) holds card bodies that are accepted, with the view each becomes, and bodies that are refused.
+
+### 10.7 The status view
+
+The device makes the status view from the status it read; its texts are the device's, in the device's language.
+
+- id `status`, source `service`, shape `sphere`.
+- Its tone follows the level: `calm` is `calm`, `decision_pending` is `attention`, `critical` is `critical`. The level `unknown` has no tone and is drawn grey.
+- `eyebrow` is the device's name for the status. `line` is a sentence the device makes from `headline.label` and `headline.count`; `figures` are made from `monitored` (the services watched and those reachable). The device adds nothing that a version 1 body does not carry.
+- When the level is `critical`, the status view also shows the items in turn, as section 7.5 says.
