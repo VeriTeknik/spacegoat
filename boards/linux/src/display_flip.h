@@ -1,42 +1,73 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * Which of the display's two buffers is on the glass, and how a finished frame gets there (backend_drm.c). Pure: the
- * kernel's answers come from the caller, so the choices are tested without a screen.
+ * Which of the display's two buffers is on the glass, what each of them still lacks, and how a finished frame gets
+ * there (backend_drm.c). Pure: the kernel's answers come from the caller, so the choices are tested without a screen.
  *
- *   A frame is finished in the buffer that is not on the glass, and the kernel is asked to show it at the screen's
- *   next refresh (a page flip). Drawing waits for that flip before it touches the other buffer.
+ *   LVGL draws in a third buffer, in ordinary memory, that is never on the glass. A finished frame is copied into
+ *   the screen buffer that is not on the glass (only what that buffer lacks), and the kernel is asked to show it at
+ *   the screen's next refresh (a page flip). That buffer is not written again before its flip was seen.
  *   A flip the kernel refuses, or one still not seen when the next frame is finished, ends flipping for good: from
- *   then on a frame finished in the other buffer is copied onto the buffer on the glass, and one finished on the
- *   glass itself stays there: as a single buffer was drawn before. That never waits for the screen.
+ *   then on a finished frame is copied onto the buffer on the glass, and a change can be seen while it is copied.
+ *   That never waits for the screen. A flip that arrives after all puts the other buffer on the glass; it is brought
+ *   up to date at once.
  */
 #ifndef SG_DISPLAY_FLIP_H
 #define SG_DISPLAY_FLIP_H
 
+#include <stdint.h>
+
 typedef enum {
-  SG_SHOW_FLIP,    /* ask the kernel to show the finished buffer */
+  SG_SHOW_FLIP,    /* copy the frame into sg_flip_target, then ask the kernel to show that buffer */
   SG_SHOW_FLIPPED, /* the flip was asked for: nothing more to do now */
-  SG_SHOW_COPY,    /* copy the finished frame onto the buffer on the glass */
-  SG_SHOW_ALREADY  /* the finished buffer is the one on the glass */
+  SG_SHOW_COPY     /* copy the frame onto the buffer on the glass (sg_flip_target) */
 } sg_show;
 
 typedef struct {
-  int shown;    /* the buffer on the glass, as far as is known: 0 or 1 */
-  int pending;  /* the buffer a flip was asked for and not yet seen, or -1 */
-  int copying;  /* flipping has ended: frames are copied */
-  int copy_all; /* the buffer on the glass may not hold the frame before: the next copy is the whole frame */
+  int shown;   /* the buffer on the glass, as far as is known: 0 or 1 */
+  int pending; /* the buffer a flip was asked for and not yet seen, or -1 */
+  int copying; /* flipping has ended: frames are copied onto the glass */
 } sg_flip;
 
 void sg_flip_init(sg_flip *f, int shown);
-/* A frame is finished in buffer `done`. Call it after the kernel's waiting events were handled. */
-sg_show sg_flip_frame(sg_flip *f, int done);
-/* What the kernel said to the flip that sg_flip_frame asked for. */
-sg_show sg_flip_asked(sg_flip *f, int done, int ok);
-/* The kernel says buffer `buffer` is on the glass now. */
-void sg_flip_arrived(sg_flip *f, int buffer);
-/* Whether drawing must wait for a flip before it touches a buffer. */
+/* A frame is finished. Call it after the kernel's waiting events were handled. */
+sg_show sg_flip_frame(sg_flip *f);
+/* The buffer the finished frame is copied into: the one not on the glass while flipping, else the one on it. */
+int sg_flip_target(const sg_flip *f);
+/* What the kernel said to the flip to `buffer`. */
+sg_show sg_flip_asked(sg_flip *f, int buffer, int ok);
+/* The kernel says `buffer` is on the glass now. 1 when that buffer must be brought up to date at once: a flip that
+ * arrived after copying began shows a buffer that missed the frames copied onto the other. */
+int sg_flip_arrived(sg_flip *f, int buffer);
+/* Whether the next frame must wait for a flip before it writes a buffer. */
 int sg_flip_must_wait(const sg_flip *f);
-/* The whole frame, or only what was drawn, was copied onto the buffer on the glass. */
-void sg_flip_copied(sg_flip *f);
-/* Both buffers were made black from outside the drawing. */
-void sg_flip_blanked(sg_flip *f);
+/* Whether a flip was asked for and never seen, flipping or not. The screen is not given back under one. */
+int sg_flip_outstanding(const sg_flip *f);
+
+/* What reading the kernel's events came to: `result` is what drmHandleEvent returned, `err` the errno after it. */
+typedef enum {
+  SG_EVENTS_TAKEN, /* handled */
+  SG_EVENTS_AGAIN, /* a signal came first, or nothing was there yet: read again, within the same time */
+  SG_EVENTS_BROKEN /* the screen answered with an error */
+} sg_events;
+sg_events sg_flip_events(int result, int err);
+
+/* What a screen buffer lacks of the frame in the drawing buffer: a few rectangles (the end is not included), or all
+ * of it. Each finished frame's rectangles are added to both buffers; a copy into a buffer clears what it lacks. */
+#define SG_DAMAGE_MAX 32
+typedef struct {
+  uint16_t x1, y1, x2, y2;
+} sg_rect;
+typedef struct {
+  int count, all;
+  sg_rect r[SG_DAMAGE_MAX];
+} sg_damage;
+void sg_damage_clear(sg_damage *d);
+void sg_damage_all(sg_damage *d);
+void sg_damage_add(sg_damage *d, sg_rect r);
+
+/* How long the loop sleeps after a turn that took `elapsed_us`, so that turns start about every 33 ms, whatever
+ * part of a turn went to waiting for the screen; never less than 10 ms, so a slow turn does not take the processor. */
+#define SG_FRAME_US 33000u
+#define SG_FRAME_REST_US 10000u
+uint32_t sg_frame_sleep_us(uint32_t elapsed_us);
 #endif

@@ -26,6 +26,7 @@
 
 #include "app.h"
 #include "config.h"
+#include "display_flip.h"
 #include "input_evdev.h"
 #include "press.h"
 #include "tone_alsa.h"
@@ -50,6 +51,12 @@ static uint32_t tick_ms(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint32_t)((uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u);
+}
+
+static uint64_t tick_us(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 }
 
 static void log_to_stderr(lv_log_level_t level, const char *text) {
@@ -201,8 +208,12 @@ int main(int argc, char **argv) {
   if (pthread_create(&watch, NULL, watcher, NULL) == 0) pthread_detach(watch);
   sg_app_start(&config);
   notify("READY=1");
+  /* The screen is drawn once a turn, by the loop itself (below); LVGL's own refresh timer, which would draw it a
+   * second time within the turn whenever its period had passed, never comes due. */
+  lv_timer_set_period(lv_display_get_refr_timer(disp), UINT32_MAX);
 
   while (!stopping && !sg_app_finished()) {
+    uint64_t began = tick_us();
     sg_raw_input input = sg_input_poll();
     uint32_t now;
     if (blanked) {
@@ -220,7 +231,8 @@ int main(int argc, char **argv) {
       notify("WATCHDOG=1");
       last_alive = now;
     }
-    usleep(33000);
+    /* A turn starts about every 33 ms: the time this one took, a wait for the screen included, is not added. */
+    usleep(sg_frame_sleep_us((uint32_t)(tick_us() - began)));
   }
 
   /* Nothing of the company stays on the glass after the program. */
