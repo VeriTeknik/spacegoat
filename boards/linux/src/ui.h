@@ -67,7 +67,8 @@ int sg_ui_button_at(int32_t x, int32_t y);
 #define SG_UI_COLOR_CALM 0x2EA06E
 #define SG_UI_COLOR_WARN 0xE6A01E
 #define SG_UI_COLOR_CRITICAL 0xDC3C32
-#define SG_UI_COLOR_CLOSED 0x787D87
+/* No level: a grey with no colour in it, so that it is never taken for the owner's blue (spec/device.md 10.3). */
+#define SG_UI_COLOR_CLOSED 0x8C8C8C
 #define SG_UI_COLOR_BUTTON 0x39414D
 
 /* The screen is built by one drawer at a time: the screens above or the views. */

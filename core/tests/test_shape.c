@@ -409,6 +409,57 @@ static void test_labels_name_bodies_and_nodes(void) {
   CHECK_INT(sg_shape_labels(NULL, 0.0f, out), 0);
 }
 
+/* A label says where its body or node stands and how far that one's particles reach: none past it, and some near it. */
+static void test_labels_know_their_clusters(void) {
+  sg_view v = view_of(SG_SHAPE_BODIES, SG_VIEW_LOCAL);
+  sg_shape_label labels[SG_SHAPE_LABELS_MAX];
+  float most[SG_SHAPE_LABELS_MAX];
+  unsigned c, k, i, got, outside;
+  sg_point p;
+  for (c = 1; c <= SG_VIEW_BODIES_MAX; c++) {
+    v.shape.count = (uint8_t)c;
+    for (k = 0; k < c; k++) v.shape.bodies[k].size = (uint8_t)(1 + k % 3);
+    got = sg_shape_labels(&v, 7.0f, labels);
+    memset(most, 0, sizeof most);
+    outside = 0;
+    for (i = 0; i < 1500; i++) {
+      float d;
+      sg_shape_point(&v, i, 1500, 7.0f, &p);
+      if (p.size < 1.2f) continue; /* the orbit */
+      k = i % c;
+      d = fmaxf(fabsf(p.x - labels[k].cx), fabsf(p.y - labels[k].cy));
+      if (d > labels[k].reach + 1e-4f) outside++;
+      if (d > most[k]) most[k] = d;
+    }
+    CHECK_INT(got, c);
+    CHECK_INT(outside, 0);
+    for (k = 0; k < c; k++) CHECK(most[k] > labels[k].reach * 0.8f && labels[k].y < labels[k].cy - labels[k].reach);
+  }
+  v = view_of(SG_SHAPE_CONSTELLATION, SG_VIEW_LOCAL);
+  for (c = 2; c <= SG_VIEW_NODES_MAX; c++) {
+    v.shape.count = (uint8_t)c;
+    for (k = 0; k < c; k++) {
+      strcpy(v.shape.nodes[k].name, NAMES[k]);
+      v.shape.nodes[k].count = (uint16_t)(k * 160);
+    }
+    got = sg_shape_labels(&v, 7.0f, labels);
+    memset(most, 0, sizeof most);
+    outside = 0;
+    for (i = 0; i < 1500; i++) {
+      float d;
+      if (i % 10u < 4u || i % 10u == 9u) continue; /* the arcs and the centre */
+      sg_shape_point(&v, i, 1500, 7.0f, &p);
+      k = (i / 10u) % c;
+      d = fmaxf(fabsf(p.x - labels[k].cx), fabsf(p.y - labels[k].cy));
+      if (d > labels[k].reach + 1e-4f) outside++;
+      if (d > most[k]) most[k] = d;
+    }
+    CHECK_INT(got, c);
+    CHECK_INT(outside, 0);
+    for (k = 0; k < c; k++) CHECK(most[k] > labels[k].reach * 0.8f);
+  }
+}
+
 static void test_same_input_same_output(void) {
   static const sg_shape_kind kinds[] = {SG_SHAPE_SPHERE, SG_SHAPE_BODIES, SG_SHAPE_STREAM, SG_SHAPE_RING,
                                         SG_SHAPE_CONSTELLATION, SG_SHAPE_HORIZON, SG_SHAPE_ROW};
@@ -465,6 +516,7 @@ void test_shapes(void) {
   test_sphere_restless_under_attention_and_critical();
   test_row_not_ok_steps_are_dim();
   test_labels_name_bodies_and_nodes();
+  test_labels_know_their_clusters();
   test_same_input_same_output();
   test_large_t_is_the_same_shape();
 }

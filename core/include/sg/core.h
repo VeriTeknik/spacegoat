@@ -568,6 +568,9 @@ typedef struct {
 /* A name drawn beside a shape: a body's or a node's. */
 typedef struct {
   float x, y, z; /* where the name is centred; the value goes under it */
+  /* Where the body or node itself stands, and how far its own particles reach from there across and down: a board
+   * that puts the name elsewhere keeps it off the shape with these. */
+  float cx, cy, reach;
   char name[SG_VIEW_BODY_NAME_POINTS * 4 + 1];
   uint16_t value; /* a body's fill or a node's count */
   uint8_t fill;   /* 1: `value` is a fill, a percentage; 0: a count */

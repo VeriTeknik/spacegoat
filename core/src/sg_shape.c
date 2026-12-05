@@ -153,6 +153,11 @@ static void node_place(unsigned k, unsigned c, float *x, float *y) {
   *y = sinf(a) * 0.82f;
 }
 
+/* How far a node's cluster reaches: as large as its count. */
+static float node_radius(const sg_shape_node *nd) {
+  return 0.07f + 0.11f * sqrtf((float)clamp_u(nd->count, 0, SG_VIEW_NODE_COUNT_MAX) / (float)SG_VIEW_NODE_COUNT_MAX);
+}
+
 static sg_tone node_tone(const sg_view *v, const sg_shape_node *nd) {
   if (v->source == SG_VIEW_SERVICE && nd->tone >= SG_TONE_CALM && nd->tone <= SG_TONE_CRITICAL) return nd->tone;
   return tone_at(v, 0);
@@ -178,7 +183,7 @@ static void constellation(const sg_view *v, unsigned i, float tt, sg_point *out)
   }
   fib(i % 120u, 120u, &x, &y, &z);
   turn_y(&x, &z, tt * 5.0f * W);
-  r = 0.07f + 0.11f * sqrtf((float)count / (float)SG_VIEW_NODE_COUNT_MAX);
+  r = node_radius(nd);
   set(out, nx + x * r, ny + y * r, z * r, 1.5f, tone, count > 0);
 }
 
@@ -243,6 +248,9 @@ unsigned sg_shape_labels(const sg_view *v, float t, sg_shape_label out[SG_SHAPE_
       out[k].x = x;
       out[k].y = y - body_radius(b) - 0.14f;
       out[k].z = z;
+      out[k].cx = x;
+      out[k].cy = y;
+      out[k].reach = body_radius(b);
       copy_name(out[k].name, sizeof out[k].name, b->name, sizeof b->name);
       out[k].value = (uint16_t)clamp_u(b->fill, 0, 100);
       out[k].fill = 1;
@@ -258,6 +266,9 @@ unsigned sg_shape_labels(const sg_view *v, float t, sg_shape_label out[SG_SHAPE_
       /* Above a node in the upper part, below one in the lower: away from the centre. */
       out[k].x = x;
       out[k].y = y + (y < -0.3f ? -0.26f : 0.26f);
+      out[k].cx = x;
+      out[k].cy = y;
+      out[k].reach = node_radius(nd);
       copy_name(out[k].name, sizeof out[k].name, nd->name, sizeof nd->name);
       out[k].value = (uint16_t)clamp_u(nd->count, 0, SG_VIEW_NODE_COUNT_MAX);
     }

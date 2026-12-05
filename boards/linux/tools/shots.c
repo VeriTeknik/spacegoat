@@ -4,6 +4,7 @@
  * does not fit. With a directory as its argument it also writes each screen there as a PPM image, to be looked at.
  *   shots [out-dir]
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -760,6 +761,321 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
   return failures;
 }
 
+/* ---- what was seen on the real screens ---- */
+
+static lv_obj_t *the_one(lv_display_t *disp, const char *name, lv_area_t *a) {
+  lv_obj_t *obj = NULL;
+  lv_obj_update_layout(lv_display_get_screen_active(disp));
+  if (collect(lv_display_get_screen_active(disp), name, &obj, 1, 0) < 1) return NULL;
+  lv_obj_get_coords(obj, a);
+  return obj;
+}
+
+/* Pixels of `a` whose brightest channel is at least `floor`: how many, how many neutral (no channel more than 8% of the
+ * brightest from it), how many clearly blue (blue a quarter above red). */
+typedef struct {
+  unsigned all, neutral, blue;
+} hues;
+
+static void count_hues(const uint8_t *rgb, int w, int h, const lv_area_t *a, int floor, hues *c) {
+  int x, y;
+  for (y = a->y1 < 0 ? 0 : a->y1; y <= a->y2 && y < h; y++) {
+    for (x = a->x1 < 0 ? 0 : a->x1; x <= a->x2 && x < w; x++) {
+      const uint8_t *p = rgb + 3 * (y * w + x);
+      int hi = p[0] > p[1] ? p[0] : p[1], lo = p[0] < p[1] ? p[0] : p[1];
+      hi = p[2] > hi ? p[2] : hi;
+      lo = p[2] < lo ? p[2] : lo;
+      if (hi < floor) continue;
+      c->all++;
+      if ((hi - lo) * 100 <= 8 * hi) c->neutral++;
+      if (p[2] * 100 >= p[0] * 125) c->blue++;
+    }
+  }
+}
+
+/* The cloud's room: right of the texts, as high as they stand. */
+static int cloud_room(lv_display_t *disp, int w, lv_area_t *a) {
+  lv_area_t texts;
+  if (!the_one(disp, "texts", &texts)) return 0;
+  *a = (lv_area_t){texts.x2 + 2, texts.y1, w - 1, texts.y2};
+  return 1;
+}
+
+/* The lightness (CIE L*, 0 black to 100 white) of a pixel. */
+static double lightness_of(const uint8_t *p) {
+  double lin[3], y;
+  int i;
+  for (i = 0; i < 3; i++) {
+    double c = p[i] / 255.0;
+    lin[i] = c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+  }
+  y = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  return y > 216.0 / 24389.0 ? 116.0 * cbrt(y) - 16.0 : y * 24389.0 / 27.0;
+}
+
+/* The mean lightness of the glyph pixels of the line's emphasised part and of the rest of it. */
+static int emphasis_lightness(lv_display_t *disp, const uint8_t *rgb, int w, const sg_view *v, double *marked, double *rest) {
+  lv_area_t a;
+  lv_obj_t *line = the_one(disp, "line", &a);
+  lv_span_t *mark;
+  double sum[2] = {0, 0};
+  unsigned n[2] = {0, 0};
+  int x, y;
+  if (!line || !v->mark_len) return 0;
+  mark = lv_spangroup_get_child(line, v->mark_start ? 1 : 0);
+  for (y = a.y1; y <= a.y2; y++) {
+    for (x = a.x1; x <= a.x2; x++) {
+      const uint8_t *p = rgb + 3 * (y * w + x);
+      lv_point_t at = {x, y};
+      lv_span_t *span;
+      if (p[0] < 16 && p[1] < 16 && p[2] < 16) continue;
+      span = lv_spangroup_get_span_by_point(line, &at);
+      if (!span) continue;
+      sum[span == mark] += lightness_of(p);
+      n[span == mark]++;
+    }
+  }
+  if (!n[0] || !n[1]) return 0;
+  *rest = sum[0] / n[0];
+  *marked = sum[1] / n[1];
+  return 1;
+}
+
+static int intersect(const lv_area_t *a, const lv_area_t *b) { return a->x1 <= b->x2 && b->x1 <= a->x2 && a->y1 <= b->y2 && b->y1 <= a->y2; }
+
+static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *drawn) {
+  int failures = 0, lang;
+  const int big = (w == 800 && h == 480) || (w == 1024 && h == 768);
+  for (lang = 0; lang < SG_LANG_COUNT; lang++) {
+    sg_status s;
+    sg_view v;
+    lv_area_t a;
+    const char *ln = lang == SG_LANG_EN ? "en" : "tr";
+    sg_view_set_lang((sg_lang)lang);
+    /* Unknown is grey, with no blue in it; a local view is blue, and the count tells the two apart. */
+    {
+      hues dot = {0, 0, 0}, eyebrow = {0, 0, 0}, cloud = {0, 0, 0};
+      status_of(&s, SG_LEVEL_UNKNOWN, SG_LABEL_MONITORING_PAUSED, 7, 0);
+      sg_view_from_status(&s, (sg_lang)lang, &v);
+      sg_view_forget();
+      sg_view_draw(&v, SG_LEVEL_UNKNOWN, "Example Ltd", VIEW_T, 0, 0, 1);
+      (*drawn)++;
+      lv_refr_now(disp);
+      if (the_one(disp, "dot", &a)) count_hues(rgb, w, h, &a, 24, &dot);
+      if (the_one(disp, "eyebrow", &a)) count_hues(rgb, w, h, &a, 24, &eyebrow);
+      if (cloud_room(disp, w, &a)) count_hues(rgb, w, h, &a, 60, &cloud);
+      if (!dot.all || !eyebrow.all || !cloud.all || dot.neutral != dot.all || eyebrow.neutral != eyebrow.all || cloud.neutral != cloud.all) {
+        printf("UNKNOWN IS NOT GREY %dx%d %s: dot %u/%u, eyebrow %u/%u, cloud %u/%u neutral\n", w, h, ln, dot.neutral, dot.all, eyebrow.neutral,
+               eyebrow.all, cloud.neutral, cloud.all);
+        failures++;
+      }
+      memset(&eyebrow, 0, sizeof eyebrow);
+      memset(&cloud, 0, sizeof cloud);
+      v = plain_view("quota", SG_VIEW_LOCAL, SG_SHAPE_RING, lang);
+      v.shape.fill = 62;
+      sg_view_forget();
+      sg_view_draw(&v, SG_LEVEL_UNKNOWN, "Example Ltd", VIEW_T, 0, 0, 1);
+      (*drawn)++;
+      lv_refr_now(disp);
+      if (the_one(disp, "eyebrow", &a)) count_hues(rgb, w, h, &a, 24, &eyebrow);
+      if (cloud_room(disp, w, &a)) count_hues(rgb, w, h, &a, 60, &cloud);
+      if (!eyebrow.all || !cloud.all || eyebrow.neutral || cloud.neutral || eyebrow.blue != eyebrow.all || cloud.blue != cloud.all) {
+        printf("THE GREY CHECK IS BLIND %dx%d %s: a local view's eyebrow %u/%u and cloud %u/%u neutral, %u and %u blue\n", w, h, ln,
+               eyebrow.neutral, eyebrow.all, cloud.neutral, cloud.all, eyebrow.blue, cloud.blue);
+        failures++;
+      }
+    }
+    /* The emphasised word is never harder to read than the words around it: in every tone, and in a local view. */
+    {
+      static const struct {
+        sg_level level;
+        sg_label label;
+      } tones[] = {{SG_LEVEL_CALM, SG_LABEL_ALL_CALM},
+                   {SG_LEVEL_DECISION_PENDING, SG_LABEL_DECISIONS_PENDING},
+                   {SG_LEVEL_CRITICAL, SG_LABEL_UNREACHABLE},
+                   {SG_LEVEL_UNKNOWN, SG_LABEL_MONITORING_PAUSED},
+                   {SG_LEVEL_UNKNOWN, SG_LABEL_MONITORING_STALE},
+                   {SG_LEVEL_UNKNOWN, SG_LABEL_NO_MONITORING}};
+      size_t k;
+      for (k = 0; k <= sizeof tones / sizeof tones[0]; k++) {
+        double marked, rest;
+        if (k < sizeof tones / sizeof tones[0]) {
+          status_of(&s, tones[k].level, tones[k].label, 7, 0);
+          sg_view_from_status(&s, (sg_lang)lang, &v);
+        } else {
+          v = plain_view("quota", SG_VIEW_LOCAL, SG_SHAPE_RING, lang);
+        }
+        sg_view_forget();
+        sg_view_draw(&v, k < sizeof tones / sizeof tones[0] ? tones[k].level : SG_LEVEL_CALM, "Example Ltd", VIEW_T, 0, 0, 1);
+        (*drawn)++;
+        lv_refr_now(disp);
+        /* LVGL places a part that starts a wrapped line at the end of the line before; where that happens no pixel of
+         * it is found, and only the displays this is made for must be measurable whatever the wrapping. */
+        if (!emphasis_lightness(disp, rgb, w, &v, &marked, &rest)) {
+          if (big) {
+            printf("THE EMPHASIS CANNOT BE MEASURED %dx%d %s %s\n", w, h, ln, v.line);
+            failures++;
+          }
+        } else if (marked < rest - 30.0) {
+          printf("THE EMPHASISED WORD IS THE HARDEST TO READ %dx%d %s %s: lightness %.1f against %.1f\n", w, h, ln, v.line, marked, rest);
+          failures++;
+        }
+      }
+    }
+    /* Every sentence of the status takes two lines at most on the displays it is made for. */
+    if (big) {
+      static const uint32_t counts[] = {0, 7, 100000, 4294967295u};
+      unsigned level, label, stale, c, most = 0;
+      for (level = 0; level < 4; level++)
+        for (label = 0; label < 6; label++)
+          for (stale = 0; stale < 2; stale++)
+            for (c = 0; c < 4; c++) {
+              lv_obj_t *line;
+              int32_t lines;
+              status_of(&s, (sg_level)level, (sg_label)label, counts[c], 0);
+              if (stale) s.view = SG_SVIEW_UNREACHABLE;
+              sg_view_from_status(&s, (sg_lang)lang, &v);
+              sg_view_forget();
+              failures += check_view(disp, &v, (sg_level)level, "Example Ltd", 4, "status-lines", w, h, lang, drawn);
+              line = the_one(disp, "line", &a);
+              if (!line) continue;
+              lines = lv_spangroup_get_expand_height(line, lv_obj_get_content_width(line)) /
+                      lv_font_get_line_height(lv_obj_get_style_text_font(line, 0));
+              if ((unsigned)lines > most) most = (unsigned)lines;
+              if (lines > 2) {
+                printf("A STATUS SENTENCE TAKES %d LINES %dx%d %s: %s\n", (int)lines, w, h, ln, v.line);
+                failures++;
+              }
+            }
+      if (!most) {
+        printf("NO STATUS SENTENCE WAS MEASURED %dx%d\n", w, h);
+        failures++;
+      }
+    }
+    /* Names stand beside their bodies and nodes, never on them and never on each other. */
+    {
+      static const unsigned counts[2][3] = {{1, 3, 6}, {2, 4, 7}};
+      static const float times[] = {0.0f, VIEW_T, 9.0f, 17.5f, 23.0f, 31.0f, 38.6f, 44.0f, 52.5f};
+      unsigned kind, c, k, j, t;
+      for (kind = 0; kind < 2; kind++)
+        for (c = 0; c < 3; c++)
+          for (t = 0; t < sizeof times / sizeof times[0]; t++) {
+            lv_obj_t *names[SG_SHAPE_LABELS_MAX], *values[SG_SHAPE_LABELS_MAX];
+            lv_area_t blocks[SG_SHAPE_LABELS_MAX];
+            unsigned n;
+            v = longest_view(kind ? SG_SHAPE_CONSTELLATION : SG_SHAPE_BODIES, t % 2 ? 5 : 0);
+            v.shape.count = (uint8_t)counts[kind][c];
+            sg_view_forget();
+            sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", times[t], 300, 0, 3);
+            (*drawn)++;
+            lv_obj_update_layout(lv_display_get_screen_active(disp));
+            n = collect(lv_display_get_screen_active(disp), "shape-name", names, SG_SHAPE_LABELS_MAX, 0);
+            if (n != counts[kind][c] || collect(lv_display_get_screen_active(disp), "shape-value", values, SG_SHAPE_LABELS_MAX, 0) != n) {
+              printf("NOT EVERY NAME IS DRAWN %dx%d\n", w, h);
+              failures++;
+              continue;
+            }
+            for (k = 0; k < n; k++) {
+              lv_area_t value;
+              lv_obj_get_coords(names[k], &blocks[k]);
+              lv_obj_get_coords(values[k], &value);
+              if (value.x1 < blocks[k].x1) blocks[k].x1 = value.x1;
+              if (value.x2 > blocks[k].x2) blocks[k].x2 = value.x2;
+              if (value.y1 < blocks[k].y1) blocks[k].y1 = value.y1;
+              if (value.y2 > blocks[k].y2) blocks[k].y2 = value.y2;
+            }
+            for (k = 0; k < n; k++) {
+              int32_t own[4];
+              for (j = k + 1; j < n; j++) {
+                if (intersect(&blocks[k], &blocks[j])) {
+                  printf("TWO NAMES MEET %dx%d %s of %u at %.1f s: %u and %u\n", w, h, kind ? "nodes" : "bodies", n, (double)times[t], k, j);
+                  failures++;
+                }
+              }
+              if (big && sg_view_shape_box(k, own)) {
+                lv_area_t shape = {own[0], own[1], own[2], own[3]};
+                if (intersect(&blocks[k], &shape)) {
+                  printf("A NAME STANDS ON ITS SHAPE %dx%d %s of %u at %.1f s: %u\n", w, h, kind ? "nodes" : "bodies", n, (double)times[t], k);
+                  failures++;
+                }
+              } else if (big) {
+                printf("NO PLACE FOR SHAPE %u %dx%d\n", k, w, h);
+                failures++;
+              }
+            }
+          }
+    }
+    /* The figures leave room above the progress bar: half a label's height at least. */
+    {
+      unsigned which;
+      for (which = 0; which < 2; which++) {
+        lv_obj_t *labels[SG_VIEW_FIGURES_MAX];
+        lv_area_t bar, label;
+        unsigned n, k;
+        int32_t lowest = -1, label_h = 0;
+        if (which == 0) {
+          status_of(&s, SG_LEVEL_CALM, SG_LABEL_ALL_CALM, 7, 0);
+          sg_view_from_status(&s, (sg_lang)lang, &v);
+        } else {
+          v = longest_view(SG_SHAPE_BODIES, 5);
+        }
+        sg_view_forget();
+        sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 300, 0, 4);
+        (*drawn)++;
+        if (!the_one(disp, "progress", &bar)) {
+          printf("NO PROGRESS BAR %dx%d\n", w, h);
+          failures++;
+          continue;
+        }
+        n = collect(lv_display_get_screen_active(disp), "figure-label", labels, SG_VIEW_FIGURES_MAX, 0);
+        for (k = 0; k < n && k < SG_VIEW_FIGURES_MAX; k++) {
+          lv_obj_get_coords(labels[k], &label);
+          if (label.y2 > lowest) lowest = label.y2;
+          label_h = lv_area_get_height(&label);
+        }
+        if (!n || bar.y1 - lowest - 1 < (label_h + 1) / 2) {
+          printf("THE FIGURES SIT ON THE BAR %dx%d %s: %d pixels between, a label is %d high\n", w, h, ln, (int)(bar.y1 - lowest - 1), (int)label_h);
+          failures++;
+        }
+      }
+    }
+  }
+  /* The cloud glows: a lit particle in front is a bright centre in a dimmer edge, not a flat square. */
+  if (big) {
+    sg_status s;
+    sg_view v;
+    lv_area_t a;
+    unsigned glowing = 0;
+    int x, y;
+    status_of(&s, SG_LEVEL_CALM, SG_LABEL_ALL_CALM, 7, 0);
+    sg_view_from_status(&s, SG_LANG_EN, &v);
+    sg_view_forget();
+    sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 0, 0, 1);
+    (*drawn)++;
+    lv_refr_now(disp);
+    if (cloud_room(disp, w, &a)) {
+      for (y = a.y1 + 1; y < a.y2; y++) {
+        for (x = a.x1 + 1; x < a.x2; x++) {
+          const uint8_t *p = rgb + 3 * (y * w + x);
+          int dx, dy, ok = p[1] > 60;
+          for (dy = -1; dy <= 1 && ok; dy++)
+            for (dx = -1; dx <= 1 && ok; dx++) {
+              const uint8_t *q = rgb + 3 * ((y + dy) * w + x + dx);
+              if (dx || dy) ok = q[1] < p[1] && q[1] * 4 >= p[1];
+            }
+          glowing += (unsigned)ok;
+        }
+      }
+    }
+    if (glowing < 100) {
+      printf("THE CLOUD DOES NOT GLOW %dx%d: %u particles with a bright centre\n", w, h, glowing);
+      failures++;
+    }
+  }
+  sg_view_set_lang(SG_LANG_TR);
+  return failures;
+}
+
 int main(int argc, char **argv) {
   static const int sizes[][2] = {{320, 240}, {800, 480}, {1024, 768}, {1920, 1080}};
   static shot shots[96];
@@ -869,6 +1185,7 @@ int main(int argc, char **argv) {
       }
     }
     failures += view_checks(disp, rgb, w, h, argc > 1 ? argv[1] : NULL, &drawn);
+    failures += polish_checks(disp, rgb, w, h, &drawn);
     {
       /* The screens take the display back from the views, and nothing of a view stays behind. */
       sg_ui_frame frame;

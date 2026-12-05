@@ -22,12 +22,27 @@
 /* The owner's blue (spec/device.md, "Colour"): the lit part light, the rest dark. */
 #define COLOR_LOCAL_LIGHT 0x64AAFF
 #define COLOR_LOCAL_DARK 0x2C5AA0
+/* The lighter colours a tone's emphasised word is drawn in: the tone's own hue, light enough to be read beside white
+ * letters. The grey of no tone has no lighter one; a light grey beside white would say nothing. */
+#define TEXT_CALM 0x55DD95
+#define TEXT_ATTENTION 0xF5B83C
+#define TEXT_CRITICAL 0xFF9088
+#define TEXT_LOCAL 0x8CC4FF
+/* How much less light (CIE L*, 0 to 100) the emphasised word may be than the words around it and still be drawn in
+ * its colour. */
+#define EMPHASIS_MARGIN 30.0f
 /* The share of the way a particle goes in one frame of the loop's 30 a second. */
 #define EASE 0.07f
 #define FPS 30.0f
 /* How bright the dim part of a service shape is, and a shape drawn behind the texts. */
 #define DIM 0.38f
 #define BEHIND 0.45f
+/* How far a particle drawn at a point reaches past it, in pixels: half its largest side and its glow. */
+#define PARTICLE_REACH 3
+/* Pixels between a name and its shape, and between two names. */
+#define LABEL_GAP sg_ui_px(2)
+/* The share of the screen's width the texts take, in percent. */
+#define COLUMN_SHARE 54
 
 /* Everything of the texts that is on the screen. Two equal models are two equal screens. */
 typedef struct {
@@ -73,7 +88,10 @@ static struct {
   lv_obj_t *fills[SG_VIEW_SEGMENTS_MAX];
   int32_t segment_w;
   box cloud, band; /* the room on the right; the whole width between the top line and the figures */
-  int32_t name_h;
+  box shapes[SG_SHAPE_LABELS_MAX]; /* where each body or node stands, for the tests */
+  unsigned shape_count;
+  int32_t name_h, label_h, label_w[SG_SHAPE_LABELS_MAX]; /* a name's height, a name and number's, and their width */
+  int labels_apart; /* 1: the names stand in two rows, over the upper half of the shape and under the lower */
   /* The particles. */
   particle p[SG_VIEW_PARTICLES];
   int settled; /* 0: the next frame puts every particle at its point */
@@ -121,6 +139,32 @@ static uint32_t tone_color(sg_view_source source, sg_tone tone, int lit) {
     case SG_TONE_CRITICAL: return SG_UI_COLOR_CRITICAL;
     default: return SG_UI_COLOR_CLOSED;
   }
+}
+
+/* How light a colour looks (CIE L*): 0 black, 100 white. */
+static float lightness(uint32_t c) {
+  float lin[3], y;
+  int i;
+  for (i = 0; i < 3; i++) {
+    float v = (float)((c >> (16 - 8 * i)) & 0xFF) / 255.0f;
+    lin[i] = v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f);
+  }
+  y = 0.2126f * lin[0] + 0.7152f * lin[1] + 0.0722f * lin[2];
+  return y > 216.0f / 24389.0f ? 116.0f * cbrtf(y) - 16.0f : y * 24389.0f / 27.0f;
+}
+
+/* How the emphasised part of the line is drawn. The word that carries the state is never harder to read than the words
+ * around it: it takes its tone's colour only when that colour is at most EMPHASIS_MARGIN less light than the text's,
+ * and otherwise the text's own colour, underlined. The grey of no tone is that case. */
+static uint32_t emphasis_color(sg_view_source source, sg_tone tone, int *underline) {
+  uint32_t c;
+  if (source == SG_VIEW_LOCAL) c = TEXT_LOCAL;
+  else if (tone == SG_TONE_CALM) c = TEXT_CALM;
+  else if (tone == SG_TONE_ATTENTION) c = TEXT_ATTENTION;
+  else if (tone == SG_TONE_CRITICAL) c = TEXT_CRITICAL;
+  else c = SG_UI_COLOR_CLOSED;
+  *underline = lightness(c) < lightness(SG_UI_COLOR_TEXT) - EMPHASIS_MARGIN;
+  return *underline ? SG_UI_COLOR_TEXT : c;
 }
 
 /* The view's own tone: a local view's is the owner's blue; a service view has a level's, or none. */
@@ -210,7 +254,7 @@ static size_t byte_of(const char *s, unsigned cp) {
   return i;
 }
 
-/* The line: one text that wraps as one, its emphasised part in the view's colour. `lines` as in text(). */
+/* The line: one text that wraps as one, its emphasised part as emphasis_color() says. `lines` as in text(). */
 static lv_obj_t *the_line(lv_obj_t *parent, const text_model *m, const lv_font_t *font, int32_t width, int lines) {
   lv_obj_t *group = lv_spangroup_create(parent);
   size_t a = byte_of(m->line, m->mark_start), b = m->mark_len ? byte_of(m->line, (unsigned)m->mark_start + m->mark_len) : a;
@@ -233,7 +277,11 @@ static lv_obj_t *the_line(lv_obj_t *parent, const text_model *m, const lv_font_t
     part[cuts[i + 1] - cuts[i]] = 0;
     span = lv_spangroup_add_span(group);
     lv_span_set_text(span, part);
-    if (i == 1) lv_style_set_text_color(lv_span_get_style(span), lv_color_hex(tone_color(m->source, m->tone, 1)));
+    if (i == 1) {
+      int underline;
+      lv_style_set_text_color(lv_span_get_style(span), lv_color_hex(emphasis_color(m->source, m->tone, &underline)));
+      if (underline) lv_style_set_text_decor(lv_span_get_style(span), LV_TEXT_DECOR_UNDERLINE);
+    }
   }
   lv_spangroup_refresh(group);
   return group;
@@ -246,23 +294,53 @@ static int lines_of(const char *value, const lv_font_t *font, int32_t width) {
   return (int)((size.y + lh - 1) / lh);
 }
 
+static void frame_of(sg_shape_kind kind, float *cx, float *cy, float *scale, box *room);
+
+/* The width of a text on one line. */
+static int32_t width_of(const char *value, const lv_font_t *font) {
+  lv_point_t size;
+  lv_text_get_size(&size, value, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+  return size.x;
+}
+
+/* The lines the line takes in `font` within `width`. */
+static int32_t lines_in(lv_obj_t *parent, const text_model *m, const lv_font_t *font, int32_t width) {
+  lv_obj_t *probe = the_line(parent, m, font, width, 0);
+  int32_t lh = lv_font_get_line_height(font), n = (lv_spangroup_get_expand_height(probe, width) + lh - 1) / lh;
+  lv_obj_delete(probe);
+  return n;
+}
+
+/* The line's letters: the title's, or one size smaller when the title's would take a third line and the smaller ones
+ * do not. A line that needs three either way keeps the title's, and the densities below make it give way. */
+static const lv_font_t *line_font(lv_obj_t *parent, const text_model *m, int density, int32_t width) {
+  const lv_font_t *title = sg_ui_font(density, SG_UI_FONT_TITLE);
+  const lv_font_t *smaller = density ? sg_ui_font(1, SG_UI_FONT_TEXT) : sg_ui_font(1, SG_UI_FONT_TITLE);
+  if (lines_in(parent, m, title, width) <= 2) return title;
+  return lines_in(parent, m, smaller, width) <= 2 ? smaller : title;
+}
+
 /* Where the texts, the cloud and the bar stand, and which fonts they take. `density` 0: the usual sizes; 1: smaller
  * letters; 2: smaller letters and every text cut to what fits. */
 static void build(const text_model *m, int density) {
   lv_obj_t *root = sg_ui_root(), *column, *row, *obj;
   const int d = density ? 1 : 0;
   const lv_font_t *small = sg_ui_font(d, SG_UI_FONT_SMALL), *body = sg_ui_font(d, SG_UI_FONT_TEXT);
-  const lv_font_t *title = sg_ui_font(d, SG_UI_FONT_TITLE), *tiny = sg_ui_font(d, SG_UI_FONT_TINY);
+  const lv_font_t *tiny = sg_ui_font(d, SG_UI_FONT_TINY);
   const int32_t w = m->w, h = m->h, edge = sg_ui_px(6), gap = sg_ui_px(4);
   const int32_t lh_small = lv_font_get_line_height(small), lh_body = lv_font_get_line_height(body);
   const int32_t dot = lh_small * 11 / 20 > 4 ? lh_small * 11 / 20 : 4;
   const int32_t bar_h = sg_ui_px(2) > 2 ? sg_ui_px(2) : 2, bar_y = h - edge / 2 - bar_h;
   const int32_t fig_h = m->figure_count ? lh_body + lh_small : 0;
+  /* The figures stand clear of the bar: half a label's height at least between them. */
+  const int32_t fig_gap = (lh_small + 1) / 2 > gap ? (lh_small + 1) / 2 : gap;
   /* The board's own lines take the top of the screen, a line each; everything else stands below them. */
   const int32_t head = ((m->notices[0][0] ? 1 : 0) + (m->notices[1][0] ? 1 : 0)) * (lh_small + gap);
-  const int32_t top = edge + head + lh_small + gap, bottom = m->figure_count ? bar_y - gap - fig_h - gap : bar_y - gap;
-  /* A wide display gives the texts a little less of its width than a 4:3 one; both leave the cloud more than half. */
-  const int32_t column_w = w * (w * 10 >= h * 14 ? 44 : 47) / 100 - edge;
+  const int32_t top = edge + head + lh_small + gap, bottom = m->figure_count ? bar_y - fig_gap - fig_h - gap : bar_y - gap;
+  /* The texts take a little over half the width: every sentence of the status fits on two lines of the line's letters
+   * (or one size smaller) on the displays this board is made for, and the cloud keeps the rest. */
+  const int32_t column_w = w * COLUMN_SHARE / 100 - edge;
+  const lv_font_t *line_letters;
   unsigned i;
   lv_obj_clean(root);
   plain(root);
@@ -315,14 +393,13 @@ static void build(const text_model *m, int density) {
   lv_obj_set_flex_flow(column, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(column, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
   lv_obj_set_style_pad_row(column, sg_ui_px(density ? 3 : 4), 0);
+  line_letters = line_font(column, m, d, column_w);
   {
     int eyebrow_lines = 0, line_lines = 0, more_lines = 0;
     if (density >= 2) {
       /* Each text as many lines as it needs, the line three at most and "more" two, then fewer until all fit. */
-      lv_obj_t *probe = the_line(column, m, title, column_w, 0);
-      int32_t room = bottom - top, row_gap = sg_ui_px(3), need, lh_title = lv_font_get_line_height(title);
-      int32_t natural = (lv_spangroup_get_expand_height(probe, column_w) + lh_title - 1) / lh_title;
-      lv_obj_delete(probe);
+      int32_t room = bottom - top, row_gap = sg_ui_px(3), need, lh_title = lv_font_get_line_height(line_letters);
+      int32_t natural = lines_in(column, m, line_letters, column_w);
       eyebrow_lines = 1;
       line_lines = natural < 1 ? 1 : natural > 3 ? 3 : (int)natural;
       more_lines = m->more[0] ? lines_of(m->more, small, column_w) : 0;
@@ -336,7 +413,7 @@ static void build(const text_model *m, int density) {
       }
     }
     text(column, density >= 2 ? "eyebrow-cut" : "eyebrow", m->eyebrow, small, tone_color(m->source, m->tone, 1), column_w, eyebrow_lines);
-    the_line(column, m, title, column_w, line_lines);
+    the_line(column, m, line_letters, column_w, line_lines);
     if (m->more[0]) text(column, density >= 2 ? "more-cut" : "more", m->more, small, SG_UI_COLOR_DIM, column_w, more_lines);
   }
 
@@ -346,7 +423,7 @@ static void build(const text_model *m, int density) {
     row = lv_obj_create(root);
     plain(row);
     lv_obj_set_user_data(row, (void *)(uintptr_t) "figures");
-    lv_obj_set_pos(row, edge, bar_y - gap - fig_h);
+    lv_obj_set_pos(row, edge, bar_y - fig_gap - fig_h);
     lv_obj_set_size(row, w - 2 * edge, fig_h);
     for (i = 0; i < m->figure_count; i++) {
       obj = text(row, density >= 2 ? "figure-value-cut" : "figure-value", m->figures[i].value, body, SG_UI_COLOR_TEXT, each - gap, 1);
@@ -356,15 +433,31 @@ static void build(const text_model *m, int density) {
     }
   }
 
-  /* The names beside the shape: each a name, cut to its room, and its number under it. */
-  {
-    int32_t room = (vd.cloud.x2 - vd.cloud.x1) / 3;
-    if (room > sg_ui_px(80)) room = sg_ui_px(80);
+  /* The names beside the shape: each a name, cut to its room, and its number under it. They stand in two rows, one
+   * over the upper half of the shape and one under the lower, when the room is tall enough to keep the shape large
+   * with them; otherwise in one, the shape as large as before. A row holds every name it may get side by side. */
+  if (m->labels) {
+    float plain_scale, apart_scale, ignore;
+    box room;
+    unsigned per_row;
+    int32_t across;
     vd.name_h = lv_font_get_line_height(tiny);
+    vd.label_h = vd.name_h + lv_font_get_line_height(small);
+    vd.labels_apart = 0;
+    frame_of(m->kind, &ignore, &ignore, &plain_scale, &room);
+    vd.labels_apart = 1;
+    frame_of(m->kind, &ignore, &ignore, &apart_scale, &room);
+    vd.labels_apart = apart_scale >= 0.6f * plain_scale;
+    per_row = vd.labels_apart ? (m->labels + 1) / 2 : m->labels;
+    across = (room.x2 + 1 - room.x1 - (int32_t)(per_row - 1) * LABEL_GAP) / (int32_t)per_row;
+    if (across > sg_ui_px(80)) across = sg_ui_px(80);
     for (i = 0; i < m->labels; i++) {
-      vd.names[i] = text(root, "shape-name-cut", m->names[i], tiny, SG_UI_COLOR_DIM, room, 1);
+      int32_t name_w = width_of(m->names[i], tiny), value_w = width_of(m->values[i], small);
+      vd.label_w[i] = name_w > value_w ? name_w : value_w;
+      if (vd.label_w[i] > across) vd.label_w[i] = across > value_w ? across : value_w;
+      vd.names[i] = text(root, "shape-name-cut", m->names[i], tiny, SG_UI_COLOR_DIM, vd.label_w[i], 1);
       lv_obj_set_style_text_align(vd.names[i], LV_TEXT_ALIGN_CENTER, 0);
-      vd.values[i] = text(root, "shape-value", m->values[i], small, SG_UI_COLOR_TEXT, room, 1);
+      vd.values[i] = text(root, "shape-value", m->values[i], small, SG_UI_COLOR_TEXT, vd.label_w[i], 1);
       lv_obj_set_style_text_align(vd.values[i], LV_TEXT_ALIGN_CENTER, 0);
     }
   }
@@ -393,7 +486,7 @@ static void build(const text_model *m, int density) {
 /* Where the shape stands on the screen: its centre, pixels for one unit, and the room it is drawn in. */
 static void frame_of(sg_shape_kind kind, float *cx, float *cy, float *scale, box *room) {
   /* How far each shape reaches in its unit space, names included; a shape is drawn as large as its room allows. */
-  float ex = SG_SHAPE_X_MAX, ey = SG_SHAPE_Y_MAX, sx, sy;
+  float ex = SG_SHAPE_X_MAX, ey = SG_SHAPE_Y_MAX, sx, sy, reach = 0.0f;
   switch (kind) {
     case SG_SHAPE_SPHERE: ex = ey = 1.05f; break;
     case SG_SHAPE_RING: ex = ey = 1.1f; break;
@@ -405,28 +498,116 @@ static void frame_of(sg_shape_kind kind, float *cx, float *cy, float *scale, box
   *room = behind(kind) ? vd.band : vd.cloud;
   sx = (float)(room->x2 - room->x1) / (2.0f * ex);
   sy = (float)(room->y2 - room->y1) / (2.0f * ey);
+  /* With the names in two rows, the bodies or nodes reach this far up and down (sg_shape.c: the bodies' ellipse and
+   * the largest body, the nodes' ellipse and the largest node), and a row of names stands beyond each end. */
+  if (kind == SG_SHAPE_BODIES) reach = 0.5f + 0.28f;
+  if (kind == SG_SHAPE_CONSTELLATION) reach = 0.82f + 0.18f;
+  if (reach > 0.0f && vd.labels_apart) {
+    sy = ((float)(room->y2 - room->y1) / 2.0f - (float)(vd.label_h + LABEL_GAP + PARTICLE_REACH)) / reach;
+    if (sy < 0.0f) sy = 0.0f;
+  }
   *scale = sx < sy ? sx : sy;
   *cx = (float)(room->x1 + room->x2) / 2.0f;
   *cy = (float)(room->y1 + room->y2) / 2.0f;
 }
 
+/* The names, each beside its own body or node and never on its shape or another name. A name stands away from the
+ * middle, over a body in the upper half and under one in the lower, so the two rows never meet; within a row the
+ * names keep their order across and are pushed apart sideways, and each row has room for all of its names. */
 static void place_labels(const sg_view *v, float t) {
   sg_shape_label labels[SG_SHAPE_LABELS_MAX];
-  unsigned i, n = sg_shape_labels(v, t, labels);
-  float cx, cy, scale;
+  unsigned i, side, n = sg_shape_labels(v, t, labels);
+  float cx, cy, scale, angle[SG_SHAPE_LABELS_MAX];
+  int lower[SG_SHAPE_LABELS_MAX];
+  int32_t centre[SG_SHAPE_LABELS_MAX], left[SG_SHAPE_LABELS_MAX], top[SG_SHAPE_LABELS_MAX];
   box room;
   frame_of(v->shape.kind, &cx, &cy, &scale, &room);
-  for (i = 0; i < n && vd.names[i]; i++) {
-    int32_t lw = lv_obj_get_width(vd.names[i]), block = vd.name_h + lv_obj_get_height(vd.values[i]);
-    int32_t x = (int32_t)lroundf(cx + labels[i].x * scale) - lw / 2, y = (int32_t)lroundf(cy + labels[i].y * scale) - vd.name_h / 2;
-    /* Inside the shape's room, never over the texts or off the screen. */
-    if (x > room.x2 + 1 - lw) x = room.x2 + 1 - lw;
-    if (x < room.x1) x = room.x1;
-    if (y > room.y2 + 1 - block) y = room.y2 + 1 - block;
-    if (y < room.y1) y = room.y1;
-    lv_obj_set_pos(vd.names[i], x, y);
-    lv_obj_set_pos(vd.values[i], x, y + vd.name_h);
+  vd.shape_count = n;
+  for (i = 0; i < n; i++) {
+    int32_t x = (int32_t)lroundf(cx + labels[i].cx * scale), y = (int32_t)lroundf(cy + labels[i].cy * scale);
+    int32_t r = (int32_t)ceilf(labels[i].reach * scale) + PARTICLE_REACH;
+    vd.shapes[i] = (box){x - r, y - r, x + r, y + r};
   }
+  for (i = 0; i < n && vd.names[i]; i++) {
+    /* The lower half takes the angles from 0 up to a half turn, the upper the rest: of evenly spread bodies or nodes
+     * a half turn holds at most half of them, rounded up, which is what each row has room for. */
+    angle[i] = atan2f(labels[i].cy, labels[i].cx);
+    if (angle[i] < 0.0f) angle[i] += 2.0f * 3.14159265f;
+    lower[i] = angle[i] < 3.14159265f;
+    centre[i] = (int32_t)lroundf(cx + labels[i].cx * scale);
+  }
+  n = i;
+  if (vd.labels_apart) {
+    /* A body that a rounding put on the line between the halves goes to the half with room. */
+    for (side = 0; side < 2; side++) {
+      for (;;) {
+        unsigned count = 0, last = n;
+        for (i = 0; i < n; i++) {
+          if (lower[i] != (side == 0)) continue;
+          count++;
+          if (last == n || angle[i] > angle[last]) last = i;
+        }
+        if (count <= (n + 1) / 2) break;
+        lower[last] = side != 0;
+      }
+    }
+  }
+  /* Each row in its order across, pushed apart and kept inside the room: rightwards, then back from the right edge. */
+  for (side = 0; side < (vd.labels_apart ? 2 : 1); side++) {
+    unsigned order[SG_SHAPE_LABELS_MAX], count = 0, j;
+    int32_t limit;
+    for (i = 0; i < n; i++) {
+      if (vd.labels_apart && lower[i] != (side == 0)) continue;
+      for (j = count; j > 0 && centre[order[j - 1]] > centre[i]; j--) order[j] = order[j - 1];
+      order[j] = i;
+      count++;
+    }
+    for (j = 0; j < count; j++) {
+      i = order[j];
+      left[i] = centre[i] - vd.label_w[i] / 2;
+      if (left[i] > room.x2 + 1 - vd.label_w[i]) left[i] = room.x2 + 1 - vd.label_w[i];
+      if (left[i] < room.x1) left[i] = room.x1;
+      if (j > 0 && left[i] < left[order[j - 1]] + vd.label_w[order[j - 1]] + LABEL_GAP) left[i] = left[order[j - 1]] + vd.label_w[order[j - 1]] + LABEL_GAP;
+    }
+    limit = room.x2 + 1;
+    for (j = count; j > 0; j--) {
+      i = order[j - 1];
+      if (left[i] + vd.label_w[i] > limit) left[i] = limit - vd.label_w[i];
+      limit = left[i] - LABEL_GAP;
+    }
+  }
+  /* Then each as close to its own as it can stand without covering another: under (or over) every body or node in its
+   * way. Moving away from the middle never brings two rows together. */
+  for (i = 0; i < n; i++) {
+    int32_t y = lower[i] ? vd.shapes[i].y2 + 1 + LABEL_GAP : vd.shapes[i].y1 - LABEL_GAP - vd.label_h;
+    unsigned j, pass;
+    for (pass = 0; pass < n; pass++) {
+      int moved = 0;
+      for (j = 0; j < n; j++) {
+        const box *b = &vd.shapes[j];
+        if (b->x2 < left[i] || b->x1 > left[i] + vd.label_w[i] - 1 || b->y2 < y || b->y1 > y + vd.label_h - 1) continue;
+        y = lower[i] ? b->y2 + 1 + LABEL_GAP : b->y1 - LABEL_GAP - vd.label_h;
+        moved = 1;
+      }
+      if (!moved) break;
+    }
+    if (y > room.y2 + 1 - vd.label_h) y = room.y2 + 1 - vd.label_h;
+    if (y < room.y1) y = room.y1;
+    top[i] = y;
+  }
+  for (i = 0; i < n; i++) {
+    lv_obj_set_pos(vd.names[i], left[i], top[i]);
+    lv_obj_set_pos(vd.values[i], left[i], top[i] + vd.name_h);
+  }
+}
+
+int sg_view_shape_box(unsigned k, int32_t out[4]) {
+  if (k >= vd.shape_count) return 0;
+  out[0] = vd.shapes[k].x1;
+  out[1] = vd.shapes[k].y1;
+  out[2] = vd.shapes[k].x2;
+  out[3] = vd.shapes[k].y2;
+  return 1;
 }
 
 static void show_progress(unsigned segments, unsigned progress, unsigned index) {
@@ -435,6 +616,34 @@ static void show_progress(unsigned segments, unsigned progress, unsigned index) 
   for (i = 0; i < segments && vd.fills[i]; i++) {
     int32_t done = i < index ? vd.segment_w : i > index ? 0 : (int32_t)((int64_t)vd.segment_w * progress / 1000);
     lv_obj_set_width(vd.fills[i], done);
+  }
+}
+
+/* A lit particle in the front half glows: a bright centre in an edge that fades outwards, half the particle's side
+ * on every side of it (a 3x3 dot for a side of 1 or 2, 5x5 for 3 or 4). The edge only ever lightens what is under it,
+ * so it never dims a neighbour's centre. */
+static void glow_dot(const particle *q, int32_t side, uint32_t c, const box *room) {
+  const int32_t reach = (side + 1) / 2, x0 = (int32_t)lroundf(q->x), y0 = (int32_t)lroundf(q->y), w = vd.buf_w;
+  int32_t dx, dy;
+  for (dy = -reach; dy <= reach; dy++) {
+    if (y0 + dy < room->y1 || y0 + dy > room->y2) continue;
+    for (dx = -reach; dx <= reach; dx++) {
+      const int32_t ring = abs(dx) > abs(dy) ? abs(dx) : abs(dy), part = 256 - 128 * ring / reach;
+      uint32_t *px, under, out = 0;
+      int32_t shift;
+      if (x0 + dx < room->x1 || x0 + dx > room->x2) continue;
+      px = &vd.buf[(y0 + dy) * w + x0 + dx];
+      under = *px;
+      if (!ring) {
+        *px = c;
+        continue;
+      }
+      for (shift = 0; shift <= 16; shift += 8) {
+        uint32_t mine = (((c >> shift) & 0xFF) * (uint32_t)part) >> 8, theirs = (under >> shift) & 0xFF;
+        out |= (mine > theirs ? mine : theirs) << shift;
+      }
+      *px = out;
+    }
   }
 }
 
@@ -484,6 +693,10 @@ static void draw_cloud(const sg_view *v, float t) {
     x = (int32_t)lroundf(q->x) - s / 2;
     y = (int32_t)lroundf(q->y) - s / 2;
     c = ((uint32_t)lroundf(q->r) << 16) | ((uint32_t)lroundf(q->g) << 8) | (uint32_t)lroundf(q->b);
+    if (pt.lit && pt.z < 0.0f) {
+      glow_dot(q, s, c, &room);
+      continue;
+    }
     for (yy = y; yy < y + s; yy++) {
       if (yy < room.y1 || yy > room.y2) continue;
       for (xx = x; xx < x + s; xx++) {
