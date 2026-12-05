@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
+#include <stdlib.h>
+
 #include "sg/core.h"
 #include "hub_views.h"
 #include "t.h"
@@ -140,7 +142,7 @@ static void test_refused(void) {
 static void test_view_refused(void) {
   size_t i;
   char views[4096];
-  CHECK_INT(N_VIEW_REFUSED, 26);
+  CHECK_INT(N_VIEW_REFUSED, 27);
   for (i = 0; i < N_VIEW_REFUSED; i++) {
     const sg_hub_view_refused *w = &SG_HUB_VIEW_REFUSED[i];
     int failed_before = t_failed;
@@ -623,6 +625,50 @@ static void test_full_body(void) {
   CHECK_INT(sg_hubviews_parse(body, SG_HUBVIEWS_BODY_MAX + 1, &out), SG_HUBVIEWS_BAD);
 }
 
+/* `len` bytes of `text` in a heap block of exactly that size, with no terminator after them, parsed at every length
+ * from 0 to `len`: a read past `len` lands outside the block, where the sanitizer sees it. A literal has its NUL
+ * right there, and a read that stopped at it would go unseen. Returns what the whole length gave. */
+static sg_hubviews_result parse_exact(const char *text, size_t len) {
+  static sg_hubviews held;
+  sg_hubviews_result whole = SG_HUBVIEWS_BAD;
+  size_t k;
+  for (k = 0; k <= len; k++) {
+    /* An empty body points one past a block of one byte: even its first byte is not there to read. */
+    char *block = malloc(k ? k : 1);
+    const char *start;
+    sg_hubviews_result result;
+    if (!block) {
+      CHECK(block != NULL);
+      return SG_HUBVIEWS_BAD;
+    }
+    start = k ? block : block + 1;
+    memcpy(block, text, k);
+    memset(&held, 0, sizeof held);
+    result = sg_hubviews_parse(start, k, &held);
+    if (k == len) whole = result;
+    free(block);
+  }
+  return whole;
+}
+
+static void test_exact_length(void) {
+  size_t i;
+  char views[4096];
+  for (i = 0; i < N_VALID; i++) CHECK_INT(parse_exact(SG_HUB_VIEWS_VALID[i].body, SG_HUB_VIEWS_VALID[i].body_len), SG_HUBVIEWS_OK);
+  for (i = 0; i < N_REFUSED; i++) {
+    const sg_hub_views_refused *w = &SG_HUB_VIEWS_REFUSED[i];
+    CHECK_INT(parse_exact(w->body, w->body_len), w->newer ? SG_HUBVIEWS_NEWER : SG_HUBVIEWS_BAD);
+  }
+  for (i = 0; i < N_VIEW_REFUSED; i++) {
+    const sg_hub_view_refused *w = &SG_HUB_VIEW_REFUSED[i];
+    const char *text;
+    views[0] = 0;
+    strncat(views, w->view, w->view_len);
+    text = views_body(HEAD, views);
+    CHECK_INT(parse_exact(text, strlen(text)), SG_HUBVIEWS_OK);
+  }
+}
+
 void test_hubviews(void) {
   test_valid();
   test_refused();
@@ -637,4 +683,5 @@ void test_hubviews(void) {
   test_view_rules();
   test_view_ok();
   test_full_body();
+  test_exact_length();
 }

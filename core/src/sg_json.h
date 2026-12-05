@@ -262,5 +262,4 @@ static inline int at_end(cursor *c) {
 
 #define ONCE(bit) do { if (seen & (bit)) return 0; seen |= (bit); } while (0)
 
-/* ---- the version ---- */
 #endif

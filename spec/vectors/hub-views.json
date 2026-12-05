@@ -872,6 +872,10 @@
     {
       "name": "constellation node name of 13 code points",
       "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"constellation\",\"nodes\":[{\"name\":\"çğışöüÇĞİŞÖÜç\",\"count\":7,\"tone\":\"calm\"},{\"name\":\"Domains\",\"count\":3,\"tone\":\"calm\"}]},\"tone\":\"calm\"}"
+    },
+    {
+      "name": "ring with peak: a field the device knows, but not a ring's",
+      "view": "{\"id\":\"hub-servers\",\"eyebrow\":\"Servers\",\"line\":\"All servers reachable\",\"shape\":{\"kind\":\"ring\",\"fill\":50,\"peak\":60},\"tone\":\"calm\"}"
     }
   ]
 }
