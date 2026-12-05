@@ -2,6 +2,7 @@
 #include "display_flip.h"
 
 #include <errno.h>
+#include <string.h>
 
 void sg_flip_init(sg_flip *f, int shown) {
   f->shown = shown;
@@ -64,6 +65,14 @@ void sg_damage_add(sg_damage *d, sg_rect r) {
     return;
   }
   d->r[d->count++] = r;
+}
+
+void sg_flip_blank(sg_damage lack[2], void *frame, size_t size) {
+  /* The frame kept for the screen buffers is what the blank removes: a later copy, or the catch-up of a late flip,
+   * would put it back. */
+  if (frame) memset(frame, 0, size);
+  sg_damage_all(&lack[0]);
+  sg_damage_all(&lack[1]);
 }
 
 uint32_t sg_frame_sleep_us(uint32_t elapsed_us) {

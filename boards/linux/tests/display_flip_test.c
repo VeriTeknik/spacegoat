@@ -71,6 +71,20 @@ static void arrive(int b) {
 
 static int glass_is_whole(void) { return memcmp(screen[glass], drawing, sizeof drawing) == 0; }
 
+/* What sg_backend_drm_blank does: the screen buffers black (backend_drm.c), and the drawing state by sg_flip_blank. */
+static void blank(void) {
+  memset(screen, 0, sizeof screen);
+  sg_flip_blank(lack, drawing, sizeof drawing);
+}
+
+/* No cell of the glass holds a frame drawn before frame `after`. */
+static int nothing_from_before(int after) {
+  int x;
+  for (x = 0; x < W; x++)
+    if (screen[glass][x] != 0 && screen[glass][x] < after) return 0;
+  return 1;
+}
+
 int main(void) {
   sg_damage d;
   int i;
@@ -140,16 +154,32 @@ int main(void) {
   glass = 0;
   CHECK(finish(1, 2, 1) == SG_SHOW_FLIPPED && !f.copying);
 
-  /* A blank makes both screen buffers black: each lacks all of the frame, and the next frame brings all of it. */
+  /* A blank makes both screen buffers black, and the drawing buffer too: nothing drawn before it reaches the glass
+   * again. The next frame brings what was drawn after it, over black. */
   start();
   CHECK(finish(0, W, 1) == SG_SHOW_FLIPPED);
   arrive(0);
-  memset(screen, 0, sizeof screen);
-  sg_damage_all(&lack[0]);
-  sg_damage_all(&lack[1]);
+  blank();
+  CHECK(nothing_from_before(frames));
   CHECK(finish(2, 3, 1) == SG_SHOW_FLIPPED);
   arrive(1);
   CHECK(glass_is_whole());
+  CHECK(nothing_from_before(frames)); /* only cell 2, drawn after the blank, is not black */
+  CHECK(screen[glass][2] == frames);
+
+  /* A late flip after a blank: the buffer it shows is caught up from the drawing buffer, which holds nothing from
+   * before the blank. */
+  start();
+  CHECK(finish(0, W, 1) == SG_SHOW_FLIPPED);
+  arrive(0);
+  CHECK(finish(0, W, 1) == SG_SHOW_FLIPPED);
+  CHECK(finish(0, W, 1) == SG_SHOW_COPY); /* the flip to 1 was not seen in time */
+  blank();
+  arrive(1);
+  CHECK(glass == 1 && nothing_from_before(frames + 1));
+  /* And the next frame shows only what was drawn after the blank. */
+  CHECK(finish(5, 6, 1) == SG_SHOW_COPY);
+  CHECK(nothing_from_before(frames) && screen[glass][5] == frames);
 
   /* What a screen buffer lacks: a rectangle inside one already there is not kept twice; too many is all of it. */
   sg_damage_clear(&d);

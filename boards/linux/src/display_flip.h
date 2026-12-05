@@ -14,6 +14,7 @@
 #ifndef SG_DISPLAY_FLIP_H
 #define SG_DISPLAY_FLIP_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef enum {
@@ -64,6 +65,11 @@ typedef struct {
 void sg_damage_clear(sg_damage *d);
 void sg_damage_all(sg_damage *d);
 void sg_damage_add(sg_damage *d, sg_rect r);
+
+/* A blank, as far as the drawing goes (the caller makes both screen buffers black): the drawing buffer `frame` of
+ * `size` bytes is made black as well, and both screen buffers lack all of it. Nothing drawn before a blank can then
+ * reach the glass again, by a later frame or by a late flip; what is drawn after it shows over black. */
+void sg_flip_blank(sg_damage lack[2], void *frame, size_t size);
 
 /* How long the loop sleeps after a turn that took `elapsed_us`, so that turns start about every 33 ms, whatever
  * part of a turn went to waiting for the screen; never less than 10 ms, so a slow turn does not take the processor. */

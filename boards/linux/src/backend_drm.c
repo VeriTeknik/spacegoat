@@ -63,8 +63,10 @@ typedef struct {
 
 static drm_out out = {.fd = -1, .flip = {1, -1, 0}};
 /* The screen buffers are blanked from a second thread and written, shown and given back from the first: never both
- * at once. Only a wait for a flip is outside the lock, so a blank never waits for the screen. The drawing buffer and
- * the counters belong to the first thread alone. */
+ * at once. Only a wait for a flip is outside the lock, so a blank never waits for the screen. The drawing buffer is
+ * made before the second thread starts and freed only under the lock; LVGL draws in it without the lock, so a blank
+ * that lands while the first thread draws leaves that one frame torn (black where the blank came after the drawing),
+ * never anything from before the blank. The counters belong to the first thread alone. */
 static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
 static lv_draw_buf_t draw_buf;
 static int said_flipping, said_slow;
@@ -409,7 +411,9 @@ fail:
   return NULL;
 }
 
-/* Both screen buffers black, whichever is on the glass and whichever a flip is on its way to. Under the lock. */
+/* Both screen buffers black, whichever is on the glass and whichever a flip is on its way to, and the drawing buffer
+ * too: the frame kept there is what a blank removes, and a later copy or a late flip would bring it back. What is
+ * drawn after the blank shows over black. Under the lock. */
 static void black_both(void) {
   int i;
   for (i = 0; i < 2; i++) {
@@ -417,9 +421,8 @@ static void black_both(void) {
     memset(out.buf[i].map, 0, out.size);
     /* A driver that copies the buffer to its panel is told that all of it changed. */
     if (out.fd >= 0 && out.buf[i].fb) (void)drmModeDirtyFB(out.fd, out.buf[i].fb, NULL, 0);
-    /* And the next frame brings all of itself. */
-    sg_damage_all(&out.lack[i]);
   }
+  sg_flip_blank(out.lack, out.frame, out.frame ? out.size : 0);
 }
 
 void sg_backend_drm_blank(void) {
