@@ -326,6 +326,16 @@
       "expect": "refuse"
     },
     {
+      "name": "line of 49 four-byte code points, no emphasis",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "line of 50 four-byte code points, no emphasis",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
       "name": "eyebrow over 32 code points",
       "body": "{\"eyebrow\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"line\":\"ok\",\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":600}",
       "expect": "refuse"

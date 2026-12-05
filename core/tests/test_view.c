@@ -68,7 +68,7 @@ static void check_view(const sg_card_view_vector *w, const sg_view *v, const cha
 
 static void test_vectors(void) {
   size_t i;
-  CHECK_INT(N_VECTORS, 33);
+  CHECK_INT(N_VECTORS, 35);
   for (i = 0; i < N_VECTORS; i++) {
     const sg_card_view_vector *w = &SG_CARD_VIEW_VECTORS[i];
     sg_view v;
@@ -357,6 +357,23 @@ static void test_mark_must_be_one_pair(void) {
   CHECK_INT(view_of(body, &v), -1);
 }
 
+/* A line with no marks may not pass its 48 letters on the way to being counted: 49 and 50 letters of four bytes
+ * each are refused, and are never copied past the end of the line. */
+static void test_long_line_of_wide_letters(void) {
+  char body[512];
+  unsigned count, i;
+  sg_view v;
+  for (count = 47; count <= 50; count++) {
+    size_t n = (size_t)snprintf(body, sizeof body, "{\"eyebrow\":\"T\",\"line\":\"");
+    for (i = 0; i < count; i++) n += (size_t)snprintf(body + n, sizeof body - n, "\xf0\x9f\x98\x80");
+    snprintf(body + n, sizeof body - n, "\",\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":60}");
+    memset(&v, 0x55, sizeof v);
+    CHECK_INT(view_of(body, &v), count <= 48 ? 0 : -1);
+    if (count <= 48) CHECK_INT(strlen(v.line), count * 4);
+    else CHECK(all_zero(&v, sizeof v));
+  }
+}
+
 /* What the vectors leave to other tests: the order of keys, spaces, and the bounds of every part. */
 static void test_shapes_and_bounds(void) {
   static const char *const good[] = {
@@ -443,4 +460,5 @@ void test_view(void) {
   test_service_fill_thresholds_75_90();
   test_mark_must_be_one_pair();
   test_shapes_and_bounds();
+  test_long_line_of_wide_letters();
 }

@@ -74,10 +74,12 @@ static int read_line(cursor *c, sg_view *v) {
     for (i = first + 1; i < second; i++) if (raw[i] != ' ') inner = 1;
     if (!inner) return 0;
   }
+  /* What is kept is counted before it is copied: `raw` holds two letters more than `line` can. The marks are one
+   * byte and one code point each. */
+  points = points_of(raw, len) - stars;
+  if (points < 1 || points > SG_VIEW_LINE_POINTS || len - stars >= sizeof v->line) return 0;
   for (i = 0; i < len; i++) if (stars == 0 || (i != first && i != second)) v->line[n++] = raw[i];
   v->line[n] = 0;
-  points = points_of(v->line, n);
-  if (points < 1 || points > SG_VIEW_LINE_POINTS) return 0;
   if (stars == 2) {
     v->mark_start = (uint8_t)points_of(raw, first);
     v->mark_len = (uint8_t)points_of(raw + first + 1, second - first - 1);
