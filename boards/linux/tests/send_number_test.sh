@@ -115,6 +115,30 @@ nothing "no command" 64 q --eyebrow Q --line '{n}' --
 nothing "no --" 64 q --eyebrow Q --line '{n}' echo 5
 nothing "no --eyebrow" 64 q --line '{n}' -- echo 5
 
+# Exponent forms are not read: nothing is sent. An "e" that is not one is text as before.
+for out in "5e" "5 e3" "5east" "62errors" "5 events"; do
+  want=${out%%[!0-9]*}
+  sent "an e that is not an exponent: $out" "[set][x][--eyebrow][X][--line][$want][--horizon]" x --eyebrow X --line '{n}' -- echo "$out"
+done
+for out in "1.5e3" "1E-9" "2e+6" "1e999" "took 1.5e+06 s"; do
+  nothing "an exponent form: $out" 1 x --eyebrow X --line '{n}' -- echo "$out"
+  if grep -q 'exponent' "$T/err"; then pass "  and it says so"; else fail "  and it says so (said: $(cat "$T/err"))"; fi
+done
+
+# A card program that is not there, or cannot be run: said in our words, and the command is not run.
+for card in "$T/no-such-card" "$T/not-executable" "no-such-sg-card-anywhere"; do
+  : > "$T/not-executable"
+  rm -f "$T/work/ran"
+  rm -f "$T/args"
+  (cd "$T/work" && SG_CARD="$card" "${TEST_SHELL:-sh}" "$SEND" x --eyebrow X --line '{n}' -- sh -c 'touch ran; echo 5') 2>"$T/err"
+  rc=$?
+  if [ "$rc" = 1 ] && [ ! -e "$T/work/ran" ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$card" "$T/err"; then
+    pass "no card program at $card: exit 1, the command not run, one line naming it"
+  else
+    fail "no card program at $card (exit $rc, ran: $([ -e "$T/work/ran" ] && echo yes || echo no), said: $(cat "$T/err"))"
+  fi
+done
+
 # sg-card's refusal is passed on.
 echo 1 > "$T/rc"
 rm -f "$T/args"

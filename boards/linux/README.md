@@ -184,8 +184,8 @@ sg-send-number <id> --eyebrow TEXT --line TEMPLATE [--of TOTAL] [--more TEXT] [-
 
 - With `--of TOTAL` the number becomes a share of TOTAL (rounded, and held to 0..100) and the card is a ring filled that much; without it the card is a horizon, and only its words carry the number.
 - In the line and in `--more`, `{n}` is the number as the command printed it and `{p}` the share. A template with neither is sent as written.
-- A number is digits with an optional point and more digits (`62`, `62.5`), and a minus sign right before the digits when that sign is not part of a word (`-7` is -7, `web-1` is 1). Separators of thousands are not understood: `1,234` is read as 1, so have the command print `1234`.
-- When the command fails, prints no number, or prints one with more than 15 digits before its point, nothing is sent and the script exits 1 with one line saying why. Otherwise it exits as `sg-card` does.
+- A number is digits with an optional point and more digits (`62`, `62.5`), and a minus sign right before the digits when that sign is not part of a word (`-7` is -7, `web-1` is 1). Separators of thousands are not understood: `1,234` is read as 1, so have the command print `1234`. A number in exponent form (`1.5e3`, `1E-9`, `2e+6`) is not read at all: nothing is sent and the script says why, rather than putting its first part on the screen. An `e` that does not start an exponent (`5 events`, `62errors`) is ordinary text.
+- When `sg-card` cannot be found or run (`$SG_CARD`, or `sg-card` on the PATH), the command is not run at all. When that happens, or the command fails, prints no number, or prints one with more than 15 digits before its point, nothing is sent and the script exits 1 with one line saying why. Otherwise it exits as `sg-card` does.
 - What the command prints is only searched for a number: it is never run, expanded or read as an option.
 - `--to HOST[:PORT] --sender ID --secret-file FILE`, before the id, are handed to `sg-card` for a display on another machine (see "Cards from another machine").
 
