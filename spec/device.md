@@ -282,8 +282,8 @@ The body is in one of two formats: the first, below, and the second, which carri
 | `bar` | a whole number from 0 to 100, or `null`, or left out |
 | `ttl_s` | a whole number from 60 to 86400: the card is forgotten that many seconds after it was received |
 
-- The format is told by the fields: a body with any of `title`, `value`, `note` and `bar` is in the first format; one with any of `eyebrow`, `line`, `more`, `figures` and `shape` is in the second. A body with fields of both formats, or with neither, is refused.
-- A card carries no `tone` and no `source`, in either format and at any depth: a body with either is refused. Every card is a local view (section 10.1).
+- The format is told by the fields: a body with any of `title`, `value`, `note` and `bar` is in the first format; one with any of `eyebrow`, `line`, `more`, `figures` and `shape` is in the second. A body with fields of both formats is refused, and so is a body with fields of neither (`ttl_s` alone, for instance): this rule refuses it before any field is looked at. This is the one place these two refusals are stated.
+- A card carries no `tone` and no `source`, in either format and at any depth (a `constellation` node included): a body with either is refused. This is the one place this refusal is stated. Every card is a local view (section 10.1).
 - A whole number is written in digits only: no sign, no fraction, no exponent, no leading zero. `note` left out and `note` empty are the same, and so are `bar` left out and `bar` `null`; `note` cannot be `null`. A field's name is written plainly, without escapes.
 - The body is a JSON object of the fields of its format and no others, at most 1024 bytes, valid UTF-8, with no character below U+0020 inside a text; in a text only `\"` and `\\` are escapes. A body with a field it should not have, a field twice, or a value out of its range is refused whole. These rules hold for both formats.
 - How a card of the first format is drawn as a view is in section 10.6.
@@ -414,7 +414,7 @@ The hub service does not change for views: the status body stays version 1 (sect
 
 **Emphasis.** In `line`, the part between two asterisks (`*`) is emphasised: `*62%* of the week used`.
 
-- A `line` has no asterisk, or exactly two with at least one code point between them. A `line` with one asterisk, three, or more than two is refused, and so is `**` with nothing between.
+- A `line` has no asterisk, or exactly two. The pair may sit anywhere in the line, its ends included (`*Done*` emphasises the whole line). What is between the two must hold at least one code point that is not a space (U+0020). A `line` with one asterisk, three, or more than two is refused, and so is a pair with nothing or only spaces between (`**`, `* *`).
 - The asterisks are marks, not text: they are not drawn, and they are not counted in the 48 code points. They are counted in the bytes of the body.
 - A `line` cannot show an asterisk as a character. The one exception is the first card format, whose `value` has no marks (10.6).
 - How an emphasised part is drawn (weight, colour within the view's colours) is the board's; it is never drawn in a colour that 10.3 forbids for the view.
@@ -437,6 +437,7 @@ Its `kind` names the shape, and it carries exactly the fields its kind lists bel
 | `horizon` | none | The shape steps back and the words come forward: an agenda, an announcement |
 | `row` | `steps`: an array of 1 to 9 objects, each with exactly `ok` (`true` or `false`) | Steps in order: a build, a chain of backups |
 
+- No view of this version reaches two of the rules of this section and of 10.3: the `tone` of a `constellation` node and the colouring of a `fill` both belong to `service` views, and the only `service` view of this version is the status view, whose shape is `sphere`. They are kept for later versions; a device of this version need not implement them.
 - `fill` is always the used part, from 0 to 100: the disk that is full, the quota that is spent. A sender whose number is what is left turns it round before sending.
 - `size` is a relative size, 1 the smallest; what it means in pixels is the board's.
 - Arrays are written in the order they are to be drawn. An array with fewer or more objects than its kind allows is refused.
@@ -445,7 +446,7 @@ Its `kind` names the shape, and it carries exactly the fields its kind lists bel
 ### 10.3 Colour
 
 - Green means well, amber attention, red a problem. Blue means the data comes from the device's owner, not from the hub service.
-- A `service` view is drawn in the colour of its tone. A `fill` of 75 or more draws the filled part of its shape in the attention colour, and 90 or more in the problem colour; the thresholds are the device's and are the same for every shape.
+- A `service` view is drawn in the colour of its tone. A `fill` of 75 or more draws the filled part of its shape in the attention colour, and 90 or more in the problem colour; the thresholds are the device's and are the same for every shape. No view of this version reaches this rule (10.2).
 - A `local` view is drawn in light and dark blue only. It never uses green, amber or red, and a `fill` does not change its colour, whatever its value: a card cannot take the face or the colours of a level.
 - A dot in the top left corner of every view shows the company's level, drawn by the device from the status it read. It is the same on every view, whatever the view's own colour, and no local view can change it.
 - Colour alone carries no meaning: a level is also said in words.
@@ -508,7 +509,7 @@ A card of the second format carries the parts of a view:
 | `line` | 1 to 48 code points, the emphasis marks not counted (10.1) |
 | `more` | 0 to 96 code points; may be left out |
 | `figures` | an array of 0 to 3 objects, each with exactly `value` (1 to 8 code points) and `label` (1 to 12 code points); may be left out |
-| `shape` | an object of 10.2, but not `sphere` |
+| `shape` | an object of 10.2 |
 | `ttl_s` | a whole number from 60 to 86400, as in section 9.1 |
 
 ```json
@@ -516,9 +517,9 @@ A card of the second format carries the parts of a view:
 ```
 
 - `eyebrow`, `line`, `shape` and `ttl_s` are required. `more` left out and `more` empty are the same, and so are `figures` left out and `figures` empty; neither can be `null`.
-- The rules of section 9.1 for every card hold: at most 1024 bytes, a field once, no field of the other format, no `tone` and no `source` anywhere (a `constellation` node of a card has `name` and `count` only), whole numbers in digits only.
+- Every rule of section 9.1 for a card body holds; the refusals stated there are not repeated here.
 - A body that does not fit in 1024 bytes is refused whole; the device shortens nothing. Making it fit is the sender's work.
-- The card's id is the view's id, its source is `local`, and it has no tone.
+- The card's id is the view's id, and its source is `local`.
 
 A card of the first format is drawn as a view too:
 

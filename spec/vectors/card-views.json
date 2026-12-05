@@ -266,6 +266,26 @@
       }
     },
     {
+      "name": "second format, the whole line emphasised, the pair at both ends",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"*Done*\",\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":600}",
+      "expect": "accept",
+      "view": {
+        "source": "local",
+        "eyebrow": "Build",
+        "line": "Done",
+        "emphasis": [
+          0,
+          4
+        ],
+        "more": "",
+        "figures": [],
+        "shape": {
+          "kind": "horizon"
+        },
+        "ttl_s": 600
+      }
+    },
+    {
       "name": "first format with bar: ring",
       "body": "{\"title\":\"Quota\",\"value\":\"62%\",\"note\":\"resets 14:00\",\"bar\":62,\"ttl_s\":900}",
       "expect": "accept",
@@ -358,6 +378,16 @@
     {
       "name": "empty emphasis",
       "body": "{\"eyebrow\":\"Build\",\"line\":\"ok **\",\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "emphasis holding only spaces",
+      "body": "{\"eyebrow\":\"Build\",\"line\":\"ok * * now\",\"shape\":{\"kind\":\"horizon\"},\"ttl_s\":600}",
+      "expect": "refuse"
+    },
+    {
+      "name": "ttl_s alone: fields of neither format",
+      "body": "{\"ttl_s\":600}",
       "expect": "refuse"
     },
     {
