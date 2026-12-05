@@ -182,6 +182,7 @@ class Display:
         self.events = queue.Queue()  # (time, "view <id>" or "screen <name>")
         self.drawn = []  # the same, kept
         self.err = []
+        self.err_at = []  # the same, with when each line came
         threading.Thread(target=self._out, daemon=True).start()
         threading.Thread(target=self._err, daemon=True).start()
         self.listener.settimeout(15)
@@ -197,7 +198,9 @@ class Display:
 
     def _err(self):
         for raw in self.proc.stderr:
-            self.err.append(raw.decode(errors="replace"))
+            text = raw.decode(errors="replace")
+            self.err.append(text)
+            self.err_at.append((time.monotonic(), text))
 
     def card(self, line):
         self.cards.sendall(line.encode() + b"\n")

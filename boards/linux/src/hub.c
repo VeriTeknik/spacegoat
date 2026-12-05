@@ -178,7 +178,9 @@ void sg_hub_status(const sg_hub_config *cfg, const sg_identity *id, const char *
   reply->transport = SG_TRANSPORT_NETWORK;
   body_buf[0] = 0;
   if (sg_device_principal(device_id, principal) != 0) return;
-  reply->transport = exchange(cfg, id, "GET", SG_STATUS_PATH, principal, NULL, 0, 10000L, 20000L, 0, &a, &status);
+  /* The worker's one job while it is out: a name lookup that gets no answer is left behind at the limit, not waited
+   * for (tests/silent_lookup_test.py). */
+  reply->transport = exchange(cfg, id, "GET", SG_STATUS_PATH, principal, NULL, 0, 10000L, 20000L, 1, &a, &status);
   if (reply->transport != SG_TRANSPORT_OK) return;
   reply->http_status = (int)status;
   reply->body = body_buf;

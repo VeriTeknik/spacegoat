@@ -87,6 +87,11 @@ add_executable(display_flip_test tests/display_flip_test.c src/display_flip.c)
 target_include_directories(display_flip_test PRIVATE src)
 target_compile_options(display_flip_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 
+# For the tests only, not installed: the hub requests timed on their own (tests/silent_lookup_test.py).
+add_executable(hub_probe tests/hub_probe.c)
+target_link_libraries(hub_probe sg_board)
+target_compile_options(hub_probe PRIVATE -Wall -Wextra -Werror -Wshadow)
+
 add_executable(sg-display-headless src/main_headless.c)
 target_link_libraries(sg-display-headless sg_board)
 target_compile_options(sg-display-headless PRIVATE -Wall -Wextra -Werror -Wshadow)

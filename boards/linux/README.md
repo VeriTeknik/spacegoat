@@ -114,6 +114,15 @@ Up to three views of the company's services, made by the hub service ([`spec/dev
 - They go when the status is no longer fresh, and 2 x the hub service's pace + 30 seconds after the last answer that was read, whatever has failed since. While the menu or the setup network is on the screen no request starts, and an answer that comes back meanwhile is not taken.
 - Tried by `tests/rotation_app_test.py` against a stand-in hub (three views in turn, an answer that never comes, 401, 404, a body too long or not JSON, the menu opened while a request is out) and by `build/shots`, not on hardware yet.
 
+## A name server that never answers
+
+The status request and the views request are each the one thing the display's network thread does while they are out, so a name lookup that gets no answer must not hold either past its limit: 10 seconds to connect (the lookup is part of connecting) and 20 in all for the status request, 5 in all for the views request.
+
+- With libcurl 7.87 or later and a name lookup that does not block (`AsynchDNS`), a lookup still running at the limit is left behind, and the request ends at its limit. Measured with libcurl 7.88.1 (Debian bookworm, as on Raspberry Pi OS bookworm) and a resolver told to wait 30 seconds: the status request ended after 10.0 seconds and the views request after 5.0, timed on the display's side.
+- A lookup left behind keeps a thread of the C library's resolver until the resolver gives up on its own (with its default settings and one name server, 2 tries of 5 seconds). Measured with those defaults: 30 status and 30 views requests whose lookups were never answered, made back to back with no pause (denser than the device ever asks), left at most 2 threads beside the program's own at any time, none once the resolver had given up, and the same resident memory after 20, 40 and 60 requests. More name servers, or `options timeout:` and `attempts:` in `/etc/resolv.conf`, make the resolver give up later and can leave more threads at once.
+- With an older libcurl, or one whose name lookup blocks, the status request works exactly as before: its 10 and 20 seconds bound connecting and the transfer, but a name lookup that never answers holds it until the C library's resolver gives up (about 10 seconds with its defaults, more with more name servers or longer timeouts). Such a display reads no hub views.
+- `tests/silent_lookup_test.py build` checks all of this against a name server of its own (about 9 minutes). It needs root inside a container, or `sudo` without a password for a mount namespace of its own (`unshare -m`), so that the `resolv.conf` it writes is seen by nothing else; elsewhere it says SKIPPED on one line. CI runs it in a job of its own, where skipping fails.
+
 ## Cards from another machine
 
 Closed until you open it at the device ([`spec/device.md`](../../spec/device.md), section 9.5).

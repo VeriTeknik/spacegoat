@@ -190,6 +190,27 @@ jobs:
           sudo sysctl -q net.ipv4.ip_unprivileged_port_start=0
           python3 tests/setup_daemon_test.py build-drm/sg-setup
 
+  board-linux-lookup:
+    name: Board, Linux (a name server that never answers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Each request ends at its limit when its name lookup is never answered, and left-behind lookups stay bounded
+        # The test writes a resolv.conf of its own inside a mount namespace, taken through sudo (no password on the
+        # runner). It must run here: SG_SILENT_LOOKUP_REQUIRED turns a skip into a failure. Needs a synchronised clock.
+        working-directory: boards/linux
+        env:
+          SG_SILENT_LOOKUP_REQUIRED: "1"
+        run: |
+          set -eu
+          sudo apt-get update -qq && sudo apt-get install -y -qq libcurl4-openssl-dev
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)" --target sg-display-headless hub_probe
+          python3 tests/silent_lookup_test.py build
+
   hub:
     name: Hub agent
     runs-on: ubuntu-latest
