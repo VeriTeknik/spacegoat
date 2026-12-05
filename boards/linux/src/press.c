@@ -73,6 +73,10 @@ sg_raw_input sg_press_button(sg_press *button, int value, uint64_t now_ms) {
 
 sg_raw_input sg_press_touch(sg_press *finger, int down, int32_t x, int32_t y, uint64_t now_ms) {
   if (down) {
+    if (!finger->down) {
+      finger->x0 = x;
+      finger->y0 = y;
+    }
     begin(finger, now_ms);
     finger->x = x;
     finger->y = y;
@@ -82,9 +86,28 @@ sg_raw_input sg_press_touch(sg_press *finger, int down, int32_t x, int32_t y, ui
     sg_raw_input in = {SG_RAW_TOUCH, finger->x, finger->y};
     int was_down = finger->down, spent = finger->spent;
     uint64_t held = held_for(finger, now_ms);
+    /* In screen pixels, as the caller placed them; only the two ends count, not the way between. */
+    int64_t dx = (int64_t)finger->x - finger->x0, dy = (int64_t)finger->y - finger->y0;
+    int64_t across = dx < 0 ? -dx : dx, up_down = dy < 0 ? -dy : dy;
     sg_press_drop(finger);
     if (!was_down || spent) return none();
-    return held >= SG_PRESS_HOLD_MS ? of(SG_RAW_HOLD) : in;
+    /* Five seconds is a hold wherever the finger went: a swipe never stands in for it. */
+    if (held >= SG_PRESS_HOLD_MS) return of(SG_RAW_HOLD);
+    if (across >= SG_PRESS_SWIPE_PX && across > up_down) return of(dx < 0 ? SG_RAW_SWIPE_NEXT : SG_RAW_SWIPE_PREV);
+    return in;
+  }
+}
+
+sg_input sg_press_view_input(sg_raw_kind kind) {
+  switch (kind) {
+    case SG_RAW_SWIPE_NEXT:
+    case SG_RAW_SELECT:
+    case SG_RAW_BUTTON_LONG: return SG_IN_PRIMARY;
+    /* On a screen with two buttons this key is how a keyboard reaches the secondary one; with no focus to move, it
+     * is the secondary input itself. */
+    case SG_RAW_FOCUS_NEXT:
+    case SG_RAW_SWIPE_PREV: return SG_IN_SECONDARY;
+    default: return SG_IN_NONE;
   }
 }
 
@@ -110,6 +133,7 @@ sg_input sg_press_meaning(sg_raw_kind kind, int has_primary, int has_secondary, 
       if (hit == 1 && has_primary) return SG_IN_PRIMARY;
       if (hit == 2 && has_secondary) return SG_IN_SECONDARY;
       return SG_IN_TAP;
+    /* A swipe turns views and nothing else: it is never an answer to a question. */
     default: return SG_IN_NONE;
   }
 }
