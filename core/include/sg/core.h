@@ -544,6 +544,70 @@ int sg_view_ok(const sg_view *v);
  * the view's own tone below. NONE for no view. */
 sg_tone sg_view_fill_tone(const sg_view *v, unsigned fill);
 
+/* ---- shapes: where a cloud of particles stands for a view (spec/device.md, "Shapes") ---- */
+
+/*
+ * The unit space a shape is drawn in: x across, y down (as pixels run), z towards the back. Every point and label is
+ * within these bounds; how the space maps to pixels is the board's.
+ */
+#define SG_SHAPE_X_MAX 1.8f
+#define SG_SHAPE_Y_MAX 1.1f
+#define SG_SHAPE_Z_MAX 1.1f
+/* Every movement of a shape repeats within this many seconds, so a board that runs for months draws the same shape. */
+#define SG_SHAPE_PERIOD_S 60
+#define SG_SHAPE_LABELS_MAX 7
+
+/* Where particle i of n wants to be. A board eases each particle towards its point, so a new view morphs. */
+typedef struct {
+  float x, y, z;
+  float size;   /* relative: 1 an ordinary particle, from 0.5 to 2.5 */
+  sg_tone tone; /* never ATTENTION or CRITICAL in a local view */
+  uint8_t lit;  /* 1: the bright part (a fill, a step that is ok); 0: the dim part */
+} sg_point;
+
+/* A name drawn beside a shape: a body's or a node's. */
+typedef struct {
+  float x, y, z; /* where the name is centred; the value goes under it */
+  char name[SG_VIEW_BODY_NAME_POINTS * 4 + 1];
+  uint16_t value; /* a body's fill or a node's count */
+  uint8_t fill;   /* 1: `value` is a fill, a percentage; 0: a count */
+} sg_shape_label;
+
+/*
+ * Particle `i` of `n` of `v`'s shape at `t` seconds. Pure: the same input gives the same point. A lit part takes
+ * sg_view_fill_tone at its fill, a dim part sg_view_fill_tone at 0. A body's particles stand around it and its label
+ * straight above it; the ring is lit clockwise from the top. No view or no particle: a dim point at the centre in NONE.
+ */
+void sg_shape_point(const sg_view *v, unsigned i, unsigned n, float t, sg_point *out);
+/* The names of `v`'s bodies or nodes at `t`, in their order, written into `out`; their number, 0 for any other shape.
+ * Never more than the view holds. */
+unsigned sg_shape_labels(const sg_view *v, float t, sg_shape_label out[SG_SHAPE_LABELS_MAX]);
+
+/* ---- the face: a small board's two eyes (spec/device.md, "The face") ---- */
+
+#define SG_FACE_W 16
+#define SG_FACE_H 12
+/* The face's movements repeat within this many seconds: a blink every 4.6 seconds, a slow look, a tremble. */
+#define SG_FACE_PERIOD_S 92
+
+typedef struct {
+  /* Eye 0 is the left one on the screen. Dot x (0 the leftmost) of row y (0 the top) is lit when bit x of
+   * rows[eye][y] is set. */
+  uint16_t rows[2][SG_FACE_H];
+  sg_tone tone; /* NONE: grey */
+  /* Where both eyes stand off their place, in thousandths of an eye's width (dx) and height (dy): a slow look from
+   * side to side, and a tremble. */
+  int16_t dx, dy;
+} sg_face;
+
+/*
+ * The face at `t` seconds. `reachable` 0: the status is stale, its level unknown, or the hub cannot be read. The
+ * expression follows from `source` and `tone` only: a service view CALM is half-lidded, blinks and looks about;
+ * ATTENTION has its lids slanted inward; CRITICAL the same, trembling; NONE, or not reachable, nearly closed in NONE.
+ * A local view is round and open in LOCAL, whatever `tone` and `reachable` say.
+ */
+void sg_face_dots(sg_view_source source, sg_tone tone, int reachable, float t, sg_face *out);
+
 /* ---- cards: small things of the device's owner shown beside the status (spec/device.md, "Cards") ---- */
 
 /* The longest body of a card. A longer one is not parsed. */

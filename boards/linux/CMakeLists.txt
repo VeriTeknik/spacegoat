@@ -33,6 +33,8 @@ file(GLOB CORE_SRC CONFIGURE_DEPENDS ${ROOT}/core/src/*.c)
 add_library(sg_core STATIC ${CORE_SRC} ${ROOT}/core/third_party/monocypher/monocypher.c ${ROOT}/core/third_party/monocypher/monocypher-ed25519.c)
 target_include_directories(sg_core PUBLIC ${ROOT}/core/include PRIVATE ${ROOT}/core/third_party/monocypher)
 # The core's own warnings are the core's test build's business (core/Makefile); the vendored library has none.
+# The shapes and the face use libm.
+target_link_libraries(sg_core PUBLIC m)
 
 # The font is built into the program: a device has no source tree to read it from.
 set(SG_FONT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/IBMPlexSans.ttf)
