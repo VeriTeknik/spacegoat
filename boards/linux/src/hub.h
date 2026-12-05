@@ -13,6 +13,10 @@ typedef struct {
   char ca_file[256];           /* empty: the system's roots. A development build may name a root to trust INSTEAD of them */
 } sg_hub_config;
 
+/* How many resolver threads of timed-out name lookups may be out before no request is made: every request (enroll,
+ * status, views) then ends at once as "no network" until fewer are (hub.c, lookups_piled_up). */
+#define SG_RESOLVER_LEFTOVER_MAX 4
+
 /* 0 when `origin` is https://host[:port] and nothing else. A device is never set up to speak plain HTTP. */
 int sg_hub_origin_ok(const char *origin);
 /* Once, before any thread is started. */

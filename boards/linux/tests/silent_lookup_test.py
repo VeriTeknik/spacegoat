@@ -39,6 +39,8 @@ import rotation_app_test as rot  # noqa: E402  (the stand-in hub and the display
 
 NAME = "hub.example.com"
 SERVER = "127.0.0.77"
+# Three name servers for the part that keeps lookups out for longer than it runs: the resolver tries each in turn.
+SERVERS = ("127.0.0.77", "127.0.0.78", "127.0.0.79")
 FLAG = "SG_SILENT_LOOKUP_PRIVATE"
 # What the board's requests promise: the status request's connect limit (the name lookup is part of connecting) and
 # the views request's whole-exchange limit (hub.c).
@@ -46,8 +48,13 @@ STATUS_CONNECT_S = 10.0
 VIEWS_LIMIT_S = 5.0
 # A loaded runner may be late in starting a thread or reading a clock: every bound below allows this much.
 MARGIN_S = 2.0
-# Threads that may stand beside the program's own while lookups are left behind, with the default resolver settings.
+# Threads seen beside the program's own while lookups are left behind, with the default resolver settings: a
+# measurement, asserted so that a change is noticed; the hard ceiling is LEFTOVER_MAX.
 THREAD_CEILING = 2
+# The board's hard ceiling (hub.h, SG_RESOLVER_LEFTOVER_MAX): with this many left over, no request is made.
+LEFTOVER_MAX = 4
+# How fast a request refused for that returns: it sends nothing.
+REFUSED_S = 0.05
 # How much the resident memory may differ from one third of the run to the next (allocator noise, not growth).
 RSS_SLACK_KB = 256
 failures = 0
@@ -74,13 +81,18 @@ class NameServer:
     def __init__(self):
         self.answering = True
         self.queries = []  # (time, name, type)
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind((SERVER, 53))
-        threading.Thread(target=self._serve, daemon=True).start()
+        for address in SERVERS:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.bind((address, 53))
+            threading.Thread(target=self._serve, args=(sock,), daemon=True).start()
 
-    def _serve(self):
+    def asked(self, since, until):
+        """How many queries for NAME came in between the two times."""
+        return sum(1 for at, name, _ in list(self.queries) if name == NAME and since <= at <= until)
+
+    def _serve(self, sock):
         while True:
-            data, peer = self.sock.recvfrom(4096)
+            data, peer = sock.recvfrom(4096)
             try:
                 labels, at = [], 12
                 while data[at]:
@@ -100,11 +112,11 @@ class NameServer:
                 answer = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 0, 4) + socket.inet_aton("127.0.0.1")
             flags = 0x8180 if known else 0x8183  # a response, recursion available; NXDOMAIN for any other name
             header = data[:2] + struct.pack(">HHHHH", flags, 1, 1 if answer else 0, 0, 0)
-            self.sock.sendto(header + question + answer, peer)
+            sock.sendto(header + question + answer, peer)
 
 
-def resolver(options):
-    return "nameserver %s\n%s" % (SERVER, ("options %s\n" % options) if options else "")
+def resolver(options, servers=(SERVER,)):
+    return "".join("nameserver %s\n" % a for a in servers) + (("options %s\n" % options) if options else "")
 
 
 class Files:
@@ -150,16 +162,22 @@ def certificates(home):
 
 
 class Probe:
-    """hub_probe, with its threads and resident memory sampled ten times a second."""
+    """hub_probe, one request at a time on command, with its threads and resident memory sampled ten times a second."""
 
-    def __init__(self, build, origin, ca, sequence, idle_s):
-        self.proc = subprocess.Popen([os.path.join(build, "hub_probe"), origin, ca, sequence, str(idle_s)], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    def __init__(self, build, origin, ca):
+        self.proc = subprocess.Popen([os.path.join(build, "hub_probe"), origin, ca], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True)
         self.samples = []  # (time, threads, rss kB)
-        self.lines = []  # (time, line)
-        self.base = None
+        self.done = []  # (start, end, kind, transport, http status, seconds)
+        self.err = []
+        threading.Thread(target=lambda: self.err.extend(self.proc.stderr), daemon=True).start()
+        self.ready = self.proc.stdout.readline().strip() == "ready"
+        time.sleep(0.3)
+        self.base = self.sample()
+        self.stop = threading.Event()
+        threading.Thread(target=self._sampler, daemon=True).start()
 
-    def _sample(self):
+    def sample(self):
         try:
             threads = len(os.listdir("/proc/%d/task" % self.proc.pid))
             with open("/proc/%d/status" % self.proc.pid) as f:
@@ -168,62 +186,59 @@ class Probe:
             return None
         return threads, rss
 
-    def run(self):
-        stop = threading.Event()
+    def _sampler(self):
+        while not self.stop.is_set():
+            s = self.sample()
+            if s:
+                self.samples.append((time.monotonic(),) + s)
+            time.sleep(0.1)
 
-        def sampler():
-            while not stop.is_set():
-                s = self._sample()
-                if s:
-                    self.samples.append((time.monotonic(),) + s)
-                time.sleep(0.1)
-
-        if self.proc.stdout.readline().strip() != "ready":
-            return False
-        time.sleep(0.3)
-        self.base = self._sample()
-        threading.Thread(target=sampler, daemon=True).start()
-        self.proc.stdin.write("go\n")
+    def ask(self, kind):
+        start = time.monotonic()
+        self.proc.stdin.write(kind + "\n")
         self.proc.stdin.flush()
-        for line in self.proc.stdout:
-            self.lines.append((time.monotonic(), line.strip()))
-            if line.strip() == "idle":
-                break
-        self.end = self._sample()
-        stop.set()
-        self.proc.stdin.close()
-        self.proc.wait(timeout=10)
-        return True
+        parts = self.proc.stdout.readline().split()
+        record = (start, time.monotonic(), parts[0], int(parts[1]), int(parts[2]), float(parts[3])) if len(parts) == 4 else None
+        if record:
+            self.done.append(record)
+        return record
 
-    def requests(self):
-        out = []
-        for at, line in self.lines:
-            parts = line.split()
-            if len(parts) == 4 and parts[0] in "sv":
-                out.append((at, parts[0], int(parts[1]), int(parts[2]), float(parts[3])))
-        return out
+    def most(self):
+        return max([threads for _, threads, _ in self.samples] + [self.base[0]])
+
+    def settle(self, seconds):
+        """Waits until the threads are back to the count at rest; their count then."""
+        rot.wait_for(lambda: (self.sample() or (0,))[0] == self.base[0], seconds)
+        return (self.sample() or (-1,))[0]
 
     def rss_at(self, when):
         """The resident memory sampled nearest after `when`."""
         later = [rss for at, _, rss in self.samples if at >= when]
         return later[0] if later else None
 
+    def close(self):
+        self.stop.set()
+        self.proc.stdin.close()
+        self.proc.wait(timeout=10)
+
 
 def part_bounds(build, files, origin, ca, dns):
     """1. Each request ends at its own limit, timed on the device's side, while the lookup is never answered."""
     files.write("/etc/resolv.conf", resolver("timeout:30 attempts:1"))
     dns.answering = False
-    p = Probe(build, origin, ca, "svsv", 1)
-    check("the probe ran", p.run())
-    took = p.requests()
-    status = [r[4] for r in took if r[1] == "s"]
-    views = [r[4] for r in took if r[1] == "v"]
+    p = Probe(build, origin, ca)
+    took = [p.ask(k) for k in "svsv"] if p.ready else []
+    p.close()
+    check("the probe ran", p.ready and None not in took)
+    took = [r for r in took if r]
+    status = [r[5] for r in took if r[2] == "s"]
+    views = [r[5] for r in took if r[2] == "v"]
     check("the lookups went to the test's name server (%d queries)" % len(dns.queries), any(q[1] == NAME for q in dns.queries))
     check("a status request with a silent lookup ends at its connect limit of %.0f s, %.0f s margin (%s)" % (STATUS_CONNECT_S, MARGIN_S, status),
           len(status) == 2 and all(STATUS_CONNECT_S - 1.0 <= t <= STATUS_CONNECT_S + MARGIN_S for t in status))
     check("a views request with a silent lookup ends at its limit of %.0f s, %.0f s margin (%s)" % (VIEWS_LIMIT_S, MARGIN_S, views),
           len(views) == 2 and all(VIEWS_LIMIT_S - 1.0 <= t <= VIEWS_LIMIT_S + MARGIN_S for t in views))
-    check("and each ends as no answer", all(r[2] != 0 and r[3] == 0 for r in took if r[1] == "s") and all(r[3] == 0 for r in took if r[1] == "v"))
+    check("and each ends as no answer", all(r[3] != 0 and r[4] == 0 for r in took if r[2] == "s") and all(r[4] == 0 for r in took if r[2] == "v"))
 
 
 def part_display(build, home, files, dns, ca, b):
@@ -259,24 +274,72 @@ def part_display(build, home, files, dns, ca, b):
 
 
 def part_threads(build, files, origin, ca, dns):
-    """3. Resolver threads left behind are bounded and go; memory does not grow."""
+    """3. With the resolver's defaults, the resolver threads left behind stay few and go; memory does not grow."""
     files.write("/etc/resolv.conf", resolver(""))  # the defaults: 5 s a try, 2 tries
     dns.answering = False
-    p = Probe(build, origin, ca, "sv" * 30, 13)
-    check("the probe ran 60 requests", p.run() and len(p.requests()) == 60)
-    if not p.base or not p.samples:
-        check("threads could be read", False)
+    p = Probe(build, origin, ca)
+    took = [p.ask(k) for k in "sv" * 30] if p.ready else []
+    end = p.settle(15)
+    p.close()
+    check("the probe ran 60 requests", p.ready and len(took) == 60 and None not in took)
+    if not p.base or not p.samples or len(took) != 60 or None in took:
         return
     base = p.base[0]
-    most = max(threads for _, threads, _ in p.samples)
-    check("at most %d threads beside the program's %d while lookups are left behind (most seen: %d)" % (THREAD_CEILING, base, most),
-          most <= base + THREAD_CEILING)
-    check("all gone once the resolver gives up (%d at the end)" % p.end[0], p.end[0] == base)
-    took = p.requests()
-    thirds = [took[19][0], took[39][0], took[59][0]]
-    rss = [p.rss_at(t) for t in thirds]
+    check("at most %d threads beside the program's %d while lookups are left behind (most seen: %d)" % (THREAD_CEILING, base, p.most()),
+          p.most() <= base + THREAD_CEILING)
+    check("all gone once the resolver gives up (%d at the end)" % end, end == base)
+    rss = [p.rss_at(took[i][1]) for i in (19, 39, 59)]
     check("resident memory after 20, 40 and 60 requests does not grow beyond %d kB of noise (%s kB)" % (RSS_SLACK_KB, rss),
           None not in rss and rss[2] <= rss[0] + RSS_SLACK_KB and rss[1] <= rss[0] + RSS_SLACK_KB)
+
+
+def part_guard(build, home, files, dns, ca):
+    """4. A resolver that keeps its lookups out for longer than the test runs: requests made at the device's pace
+    leave lookups behind until SG_RESOLVER_LEFTOVER_MAX are out; then no request is made, each ends at once, and the
+    threads never pass that ceiling. When the name is answered again the lookups end, and requests are made again."""
+    # Each lookup tries three servers, 30 s each, five times: over seven minutes, longer than this part.
+    files.write("/etc/resolv.conf", resolver("timeout:30 attempts:5", SERVERS))
+    dns.answering = False
+    hub = rot.Hub(home, pace=7)
+    hub.public_key = rot.public_key_of(bytes([7]) * 32)  # hub_probe's key
+    origin = "https://%s:%d" % (NAME, hub.server.server_address[1])
+    p = Probe(build, origin, ca)
+    try:
+        if not p.ready:
+            check("the probe ran", False)
+            return
+        base = p.base[0]
+        # The status back-off after each failure (10, 20, 40 s) with a views request in one of its waits.
+        made = []
+        for kind, pause in (("s", 10), ("v", 0), ("s", 20), ("s", 40), ("s", 0), ("v", 0)):
+            made.append(p.ask(kind))
+            time.sleep(pause)
+        refused = [r for r in made if r and r[5] < REFUSED_S]
+        first = next((i for i, r in enumerate(made) if r and r[5] < REFUSED_S), None)
+        check("lookups left behind until %d are out, then no request is made (the %s of %d requests)"
+              % (LEFTOVER_MAX, "%s" % (first + 1 if first is not None else "none"), len(made)), first == LEFTOVER_MAX)
+        check("a refused request ends within %.0f ms, as no answer (%s)" % (REFUSED_S * 1000, [round(r[5], 3) for r in refused]),
+              refused and all(r[4] == 0 and (r[3] != 0 or r[2] == "v") for r in refused))
+        check("and sends nothing: no lookup while it was made", refused and all(dns.asked(r[0], r[1]) == 0 for r in refused))
+        check("threads never above %d beside the program's %d (most seen: %d)" % (LEFTOVER_MAX, base, p.most()), p.most() <= base + LEFTOVER_MAX)
+        # The name is answered again: the lookups left behind get their answer at their next try and end.
+        dns.answering = True
+        resumed = None
+        deadline = time.monotonic() + 75
+        while time.monotonic() < deadline and resumed is None:
+            r = p.ask("s")
+            if r and r[4] == 200:
+                resumed = r
+            else:
+                time.sleep(5)
+        check("once the lookups end, requests are made again: a status read answered 200", resumed is not None)
+        check("the threads are back to the program's own", p.settle(15) == base)
+        said = [line.strip() for line in p.err if "name lookups" in line]
+        check("said once when it began and once when it ended (%s)" % said,
+              len(said) == 2 and "no request is made" in said[0] and "made again" in said[1])
+    finally:
+        p.close()
+        hub.close()
 
 
 def private_files():
@@ -317,6 +380,7 @@ def main():
         part_bounds(build, files, origin, ca, dns)
         part_display(build, home, files, dns, ca, b)
         part_threads(build, files, origin, ca, dns)
+        part_guard(build, home, files, dns, ca)
     finally:
         files.restore()
     print("%d failed" % failures)

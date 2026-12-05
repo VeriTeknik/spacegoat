@@ -3,6 +3,7 @@
 
 #include <ctype.h>
 #include <curl/curl.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,6 +68,42 @@ static size_t on_header(char *data, size_t size, size_t count, void *ctx) {
   return n;
 }
 
+/* The threads of this process now, from /proc; -1 where that cannot be read (not Linux). */
+static int thread_count(void) {
+  DIR *dir = opendir("/proc/self/task");
+  struct dirent *e;
+  int n = 0;
+  if (!dir) return -1;
+  while ((e = readdir(dir)) != NULL) n += e->d_name[0] != '.';
+  closedir(dir);
+  return n;
+}
+
+/*
+ * 1 when too many name lookups that ran out of time are still out to start another request. Each one left behind
+ * (`quick` below) keeps a resolver thread until the system's resolver gives up, which its settings decide, not this
+ * program: a resolver that stays stuck would let them pile up for as long as the program runs. So the threads are
+ * counted before every request, against the count before the first one; while SG_RESOLVER_LEFTOVER_MAX or more are
+ * left over, no request is made and it ends at once as "no network". The process then never has more than that many
+ * threads beside its own, the one of a request that is out included. Said once when it starts and once when it ends.
+ * Only the worker makes requests, so this needs no lock.
+ */
+static int lookups_piled_up(void) {
+  static int base = -1, refusing = 0;
+  int n = thread_count(), left;
+  if (n < 0) return 0;
+  if (base < 0) base = n;
+  left = n - base;
+  if (left >= SG_RESOLVER_LEFTOVER_MAX) {
+    if (!refusing) fprintf(stderr, "sg: %d name lookups that ran out of time are still out; no request is made until fewer are\n", left);
+    refusing = 1;
+    return 1;
+  }
+  if (refusing) fprintf(stderr, "sg: the name lookups that ran out of time are over; requests are made again\n");
+  refusing = 0;
+  return 0;
+}
+
 /* One signed request. `body` NULL: a request without one, sent without a Content-Length. `connect_ms` bounds the
  * name lookup and the connecting, `total_ms` the whole of it, as wall-clock time: libcurl's own limits, which reach
  * the name lookup only with a resolver that does not block (sg_hub_views_bounded). Even then libcurl waits at the end
@@ -83,7 +120,7 @@ static sg_transport exchange(const sg_hub_config *cfg, const sg_identity *id, co
   a->retry_after_s = 0;
   a->buf[0] = 0;
   *status = 0;
-  if (sg_hub_origin_ok(cfg->origin) != 0) return result;
+  if (sg_hub_origin_ok(cfg->origin) != 0 || lookups_piled_up()) return result;
   snprintf(timestamp, sizeof timestamp, "%010lld", (long long)time(NULL));
   if (sg_sign_request(id, principal, method, path, timestamp, (const uint8_t *)(body ? body : ""), body_len, signature) != 0) return result;
   curl = curl_easy_init();
