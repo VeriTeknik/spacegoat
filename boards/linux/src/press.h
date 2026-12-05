@@ -6,7 +6,9 @@
  *   keyboard: a key acts when it goes down; a held key does not repeat. The hold key (F12) held 5 s is a hold.
  *   button:   released before 1 s: short. Released between 1 s and 5 s: long. Held 5 s: a hold, and its release
  *             is nothing.
- *   touch:    lifted before 5 s: a touch where it was lifted. Held 5 s: a hold, and lifting is nothing.
+ *   touch:    lifted before 5 s: a touch where it was lifted, or a swipe when it went at least 60 pixels across
+ *             and more across than up or down between where it came down and where it was lifted. Held 5 s: a
+ *             hold, and lifting is nothing, however far it went.
  */
 #ifndef SG_PRESS_H
 #define SG_PRESS_H
@@ -16,6 +18,7 @@
 
 #define SG_PRESS_LONG_MS 1000u
 #define SG_PRESS_HOLD_MS 5000u
+#define SG_PRESS_SWIPE_PX 60
 
 typedef enum { SG_KEYC_OTHER, SG_KEYC_FOCUS, SG_KEYC_SELECT, SG_KEYC_TAP, SG_KEYC_HOLD } sg_key_class;
 
@@ -24,7 +27,8 @@ typedef struct {
   uint64_t since_ms;
   int down;  /* it is being held */
   int spent; /* the hold was reported; the release means nothing */
-  int32_t x, y;
+  int32_t x, y;   /* where it is now */
+  int32_t x0, y0; /* where it came down */
 } sg_press;
 
 /* `value` as evdev gives it: 1 down, 0 up, 2 repeat. */
@@ -38,6 +42,10 @@ sg_raw_input sg_press_tick(sg_press *press, uint64_t now_ms);
  * button, 2 on the secondary, 0 elsewhere. `focus_secondary` is the caller's: moved here, reset by the caller when
  * the screen changes. */
 sg_input sg_press_meaning(sg_raw_kind kind, int has_primary, int has_secondary, int hit, int *focus_secondary);
+/* What an input does while views turn on the status screen (spec/device.md, sections 8.1 and 10.5): SG_IN_PRIMARY
+ * is the next view, SG_IN_SECONDARY the previous one. A swipe from right to left, a key that chooses and a long press
+ * of a single button are the next view; a swipe from left to right the previous one; anything else turns nothing. */
+sg_input sg_press_view_input(sg_raw_kind kind);
 /* The device went away while it was held: nothing was pressed. */
 void sg_press_drop(sg_press *press);
 /* Where on a screen `size` pixels across a touch is, when the panel reported `raw` in a range that runs from `from`

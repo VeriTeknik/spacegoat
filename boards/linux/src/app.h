@@ -20,7 +20,9 @@ typedef enum {
   SG_RAW_HOLD,         /* five seconds, on any device */
   SG_RAW_TOUCH,        /* a touch or a click at x, y */
   SG_RAW_BUTTON_SHORT, /* a single button: move the focus, or a tap where there is nothing to choose */
-  SG_RAW_BUTTON_LONG   /* a single button held for a second: choose */
+  SG_RAW_BUTTON_LONG,  /* a single button held for a second: choose */
+  SG_RAW_SWIPE_NEXT,   /* a finger drawn across a touch screen from right to left */
+  SG_RAW_SWIPE_PREV    /* and from left to right */
 } sg_raw_kind;
 typedef struct { sg_raw_kind kind; int32_t x, y; } sg_raw_input;
 
@@ -31,6 +33,10 @@ typedef struct {
   int create_state_dir; /* make the state directory when it is missing; a device never sets this */
   sg_hub_config hub;
   sg_lang lang;
+  /* The rotation of views as the configuration writes it (spec/device.md, section 10.5), without the key and with
+   * nothing around it; read with sg_rotation_parse. `have_views` 0: no line, every card in the order of its id. */
+  char views[SG_ROTATION_LINE_MAX + 1];
+  int have_views;
   int dev_mode;
   void (*tone)(unsigned tones); /* SG_FLOW_TONE_* bits; may be NULL */
 } sg_app_config;
@@ -41,8 +47,9 @@ void sg_app_start(const sg_app_config *config);
 void sg_app_turn(const sg_raw_input *input);
 /* The name of the screen last drawn, for tests and logs. */
 const char *sg_app_screen_name(void);
-/* The id of the card on the screen, or "" when the status is: for tests and logs. */
-const char *sg_app_card_id(void);
+/* The id of the view on the status screen ("status" or a card's), or "" when the status screen is not up: for tests
+ * and logs. */
+const char *sg_app_view_id(void);
 /* 1 after the device was erased: the program ends, and starts again as a new device. */
 int sg_app_finished(void);
 #endif

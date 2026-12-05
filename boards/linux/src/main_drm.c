@@ -2,8 +2,9 @@
 /*
  * The display device on a real screen (Linux, DRM/KMS), as a service:
  *   sg-display [/etc/spacegoat/display.conf]
- * The configuration file: `hub = https://host[:port]`, and optionally `lang = tr|en`, `sound = <ALSA device>` and
- * `button = <input device name>`. It must be a plain file that only root can write.
+ * The configuration file: `hub = https://host[:port]`, and optionally `lang = tr|en`, `sound = <ALSA device>`,
+ * `button = <input device name>`, `touch = <input device name>`, `touch_range = <four numbers>` and
+ * `views = <id>[:seconds] ...`. It must be a plain file that only root can write.
  * The state directory is $STATE_DIRECTORY (the service manager makes it), or /var/lib/spacegoat-display.
  * The program opens no listening socket, sets no clock and configures no network.
  */
@@ -111,7 +112,24 @@ static char *trim(char *s) {
 /* 0 when the file was read and holds a hub address that fits; what is wrong is said on the screen, not here. */
 /* What a configuration file said, kept apart until the whole file was read: a file that is refused changes
  * nothing, not its hub and not its sound. */
-typedef struct { sg_hub_config hub; sg_lang lang; char sound[64], button[96], touch[96]; int32_t touch_range[4]; int have_touch_range; } settings;
+typedef struct {
+  sg_hub_config hub;
+  sg_lang lang;
+  char sound[64], button[96], touch[96];
+  int32_t touch_range[4];
+  int have_touch_range;
+  char views[SG_ROTATION_LINE_MAX + 1]; /* as written; the loop reads it, and says so once when it cannot */
+  int have_views;
+} settings;
+
+/* `line` starts with `key`, as a key: only spaces or tabs, then `=`, after it. */
+static int is_key(const char *line, const char *key) {
+  size_t n = strlen(key);
+  while (*line == ' ' || *line == '\t') line++;
+  if (strncmp(line, key, n) != 0) return 0;
+  for (line += n; *line == ' ' || *line == '\t'; line++) {}
+  return *line == '=';
+}
 
 static int read_config(const char *path, settings *config) {
   /* Not followed if it is a link, not waited for if it is a pipe, and not believed if anyone but root could have
@@ -119,7 +137,8 @@ static int read_config(const char *path, settings *config) {
   int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
   struct stat st;
   FILE *f;
-  char line[512];
+  /* Room for the longest views line the core reads, its key and the spaces around it. */
+  char line[1024];
   int have_hub = 0, skipping = 0;
   if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 022) != 0 || st.st_size > 4096) {
     fprintf(stderr, "sg: %s must be a small plain file owned by root that no one else can write\n", path);
@@ -136,6 +155,11 @@ static int read_config(const char *path, settings *config) {
     /* A line longer than the buffer is dropped whole: its tail is not a line of its own. */
     int whole = strchr(line, '\n') != NULL || feof(f);
     if (skipping || !whole) {
+      /* A views line too long to be read is still a views line that the device does not read: it is said. */
+      if (!skipping && is_key(line, "views")) {
+        config->views[0] = 0;
+        config->have_views = 1;
+      }
       skipping = !whole;
       continue;
     }
@@ -162,6 +186,11 @@ static int read_config(const char *path, settings *config) {
     } else if (strcmp(key, "touch") == 0) {
       if (strlen(value) >= sizeof config->touch) { fclose(f); return -1; }
       memcpy(config->touch, value, strlen(value) + 1);
+    } else if (strcmp(key, "views") == 0) {
+      /* Never cut: a cut line is another line. One that is too long is kept empty, which the loop refuses and says. */
+      config->have_views = 1;
+      if (strlen(value) > SG_ROTATION_LINE_MAX) config->views[0] = 0;
+      else memcpy(config->views, value, strlen(value) + 1);
     } else if (strcmp(key, "touch_range") == 0) {
       /* A range that is not four numbers is not half used: the panel's own range stands, and it is said. */
       config->have_touch_range = sg_touch_range_parse(value, config->touch_range) == 0;
@@ -198,6 +227,8 @@ int main(int argc, char **argv) {
       memcpy(touch_name, read.touch, sizeof touch_name);
       memcpy(touch_range, read.touch_range, sizeof touch_range);
       have_touch_range = read.have_touch_range;
+      memcpy(config.views, read.views, sizeof config.views);
+      config.have_views = read.have_views;
     }
   }
   if (!state || !state[0] || strchr(state, ':')) state = "/var/lib/spacegoat-display";

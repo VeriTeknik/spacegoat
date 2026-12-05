@@ -38,6 +38,7 @@ typedef struct {
   sg_tone tone;
   sg_shape_kind kind;
   char company[SG_COMPANY_NAME_POINTS * 4 + 1];
+  char notice[SG_VIEW_NOTICE_MAX + 1];
   char eyebrow[SG_VIEW_EYEBROW_POINTS * 4 + 1];
   char line[SG_VIEW_LINE_POINTS * 4 + 1];
   uint8_t mark_start, mark_len;
@@ -60,6 +61,7 @@ typedef struct {
 
 static struct {
   sg_lang lang;
+  char notice[SG_VIEW_NOTICE_MAX + 1];
   text_model shown;
   int have_shown;
   /* The canvas the cloud is drawn on: the whole screen, opaque. */
@@ -80,6 +82,15 @@ static struct {
 } vd;
 
 void sg_view_set_lang(sg_lang lang) { vd.lang = lang < SG_LANG_COUNT ? lang : SG_LANG_TR; }
+
+void sg_view_set_notice(const char *text) {
+  size_t n = text ? strlen(text) : 0;
+  if (n > SG_VIEW_NOTICE_MAX) n = SG_VIEW_NOTICE_MAX;
+  /* Not cut inside a letter. */
+  while (n > 0 && text[n] && ((unsigned char)text[n] & 0xC0) == 0x80) n--;
+  memset(vd.notice, 0, sizeof vd.notice);
+  if (n) memcpy(vd.notice, text, n);
+}
 
 void sg_view_forget(void) {
   vd.settled = 0;
@@ -126,6 +137,7 @@ static void describe(const sg_view *v, sg_level level, const char *company, unsi
   m->tone = view_tone(v);
   m->kind = v->shape.kind;
   sg_ui_drawable(m->company, sizeof m->company, company);
+  sg_ui_drawable(m->notice, sizeof m->notice, vd.notice);
   sg_ui_drawable(m->eyebrow, sizeof m->eyebrow, v->eyebrow);
   sg_ui_drawable(m->line, sizeof m->line, v->line);
   m->mark_start = v->mark_start;
@@ -277,6 +289,13 @@ static void build(const text_model *m, int density) {
   lv_obj_set_pos(obj, edge, edge + (lh_small - dot) / 2);
   obj = text(root, "company-cut", m->company, small, SG_UI_COLOR_DIM, column_w - dot - gap, 1);
   lv_obj_set_pos(obj, edge + dot + gap, edge);
+  /* The board's own line, on the company's line on the right, over the top of the cloud: two lines on a small
+   * screen, so that what it says is read whole and not guessed from its start. */
+  if (m->notice[0]) {
+    obj = text(root, "notice-cut", m->notice, small, SG_UI_COLOR_WARN, w - edge - vd.cloud.x1, 2);
+    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_pos(obj, vd.cloud.x1, edge);
+  }
 
   /* The texts, in the middle of the room on the left. */
   column = lv_obj_create(root);

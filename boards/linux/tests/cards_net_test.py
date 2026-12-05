@@ -65,6 +65,22 @@ def ask(request, source="127.0.0.1", wait=4.0):
     return int(answer[9:12]) if answer.startswith(b"HTTP/1.1 ") else 0
 
 
+def local_send(path, line):
+    """What the card service answers a sender on this machine: one line, without its end."""
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(3.0)
+    s.connect(path)
+    s.sendall(line.encode() + b"\n")
+    answer = b""
+    while not answer.endswith(b"\n"):
+        got = s.recv(64)
+        if not got:
+            break
+        answer += got
+    s.close()
+    return answer.decode().strip()
+
+
 def door_is_open():
     s = socket.socket()
     s.settimeout(1.0)
@@ -136,6 +152,18 @@ def main():
         display = Display(os.path.join(run, "display.sock"))
         check("the display is told the door is open", (display.line("state ") or "").startswith("state on"))
         check("with a display connected the port is open", until(door_is_open))
+
+        # From a sender on this machine: a card of the second format goes to the display as it was sent, and the
+        # status view's id is no card's.
+        senders = os.path.join(run, "cards.sock")
+        view = '{"eyebrow":"Quota","line":"*62%* of the week used","more":"Resets on Monday.","figures":[{"value":"62%","label":"used"}],"shape":{"kind":"ring","fill":62},"ttl_s":3600}'
+        check("a card of the second format is taken", local_send(senders, "set quota " + view) == "ok")
+        told = display.line("set quota ") or ""
+        check("and handed to the display unchanged", told.startswith("set quota ") and told.split(" ", 3)[3:] == [view])
+        check("a card under the id `status` is refused", local_send(senders, "set status " + view) == "refused")
+        check("and so is clearing it", local_send(senders, "clear status") == "refused")
+        check("a card of both formats is refused", local_send(senders, "set both " + view[:-1] + ',"title":"x"}') == "refused")
+        local_send(senders, "clear quota")
         display.say("sender new")
         told = display.line("secret ")
         time.sleep(0.01)  # a new sender's first request is later than the millisecond it was made in
@@ -151,6 +179,8 @@ def main():
             print("FAIL the service believes no request: this machine's clock is not synchronised (adjtimex says so)")
             return 1
         check("a signed card is taken", first == 204)
+        check("a card for the id `status` is not a request, however it is signed (PUT)", ask(signed(secret, sender, "PUT", "status", card)) == 401)
+        check("nor is taking it off (DELETE)", ask(signed(secret, sender, "DELETE", "status")) == 401)
         check("the same request again is not", ask(signed(secret, sender, "PUT", "one", card, at_ms=1)) == 401)
         check("a wrong secret is not", ask(signed(bytes(16), sender, "PUT", "one", card)) == 401)
 

@@ -142,6 +142,10 @@ jobs:
           ./build/press_test
           ./build/setup_form_test
           ./build/status_view_test
+      - name: Views take turns on the display, against a stand-in hub and card service
+        # Needs a clock the system calls synchronised: the display asks for no status otherwise, and the test says so.
+        working-directory: boards/linux
+        run: python3 tests/rotation_app_test.py build
       - name: The device program builds (a real screen, input devices, sound)
         working-directory: boards/linux
         run: |
