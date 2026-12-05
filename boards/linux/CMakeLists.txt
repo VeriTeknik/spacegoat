@@ -42,7 +42,8 @@ set(SG_FONT_C ${CMAKE_CURRENT_BINARY_DIR}/sg_font_ttf.c)
 add_custom_command(OUTPUT ${SG_FONT_C}
   COMMAND ${CMAKE_COMMAND} -DIN=${SG_FONT} -DOUT=${SG_FONT_C} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
   DEPENDS ${SG_FONT} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
-add_library(sg_ui STATIC src/ui.c src/backend_headless.c ${SG_FONT_C} ${ROOT}/boards/common/sg_strings.c)
+add_library(sg_ui STATIC src/ui.c src/backend_headless.c ${SG_FONT_C} ${ROOT}/boards/common/sg_strings.c
+  ${ROOT}/boards/common/sg_status_view.c)
 target_include_directories(sg_ui PUBLIC src ${ROOT}/boards/common)
 target_link_libraries(sg_ui PUBLIC sg_core lvgl)
 target_compile_options(sg_ui PRIVATE -Wall -Wextra -Werror -Wshadow)
@@ -68,6 +69,10 @@ target_compile_options(sg_setup_form PRIVATE -Wall -Wextra -Werror -Wshadow)
 add_executable(setup_form_test tests/setup_form_test.c)
 target_link_libraries(setup_form_test sg_setup_form)
 target_compile_options(setup_form_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+add_executable(status_view_test tests/status_view_test.c)
+target_link_libraries(status_view_test sg_ui)
+target_compile_options(status_view_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 
 add_executable(press_test tests/press_test.c)
 target_link_libraries(press_test sg_board)
