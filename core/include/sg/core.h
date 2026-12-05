@@ -500,16 +500,18 @@ int sg_flow_views(sg_flow *f, struct sg_hubviews *store, const char *lang);
 const char *sg_flow_views_path(const sg_flow *f);
 /*
  * The board covers the status screen with something the flow cannot see (its setup network, a menu of its own): 1
- * when that starts, 0 when it ends. While covered the conditions for reading views do not hold: no request starts,
- * the views held are dropped at once, and the answer to a request that is out is discarded whole, as when the
- * conditions end any other way. Uncovered, reading goes on by the usual rule: at once only if no wait is running.
+ * when that starts, 0 when it ends. It is the reset question's rule, from one place: while covered no request
+ * starts, the answer to a request that is out is discarded whole, and the views held are kept but not handed out
+ * (their hold time runs on and drops them by itself). Uncovered, reading goes on by the usual rule: at once only if
+ * no wait is running.
  * The status is read and judged exactly as before, covered or not; whether the flow is stepped meanwhile is the
  * board's.
  */
 void sg_flow_cover(sg_flow *f, int covered);
 /* Until when, on the monotonic clock, a hub view of those the last sg_flow_view_get handed out may stand: the earlier
- * of the status's own time (sg_flow_shown_until) and the hold end of the views; 0 when none were handed out. For a
- * board whose loop waits inside a job and draws a hub view: it takes the hub view down at that moment. */
+ * of the status's own time (sg_flow_shown_until) and the hold end of the views; 0 when none were handed out. A board
+ * that shows a hub view uses this, not sg_flow_shown_until, which is the status's own time: one whose loop waits
+ * inside a job takes the hub view down at this moment. */
 uint64_t sg_flow_hub_shown_until(const sg_flow *f);
 
 /* ---- views: what stands on the status screen (spec/device.md, "Views") ---- */

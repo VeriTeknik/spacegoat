@@ -108,16 +108,20 @@ static void views_drop(sg_flow *f) {
 }
 
 /* The views held may stand: a board gave memory and a language, and the status is of a confirmed company and fresh.
- * A reset question in front of the status screen does not change this; everything else that ends it, a board's own
- * cover over the screen included, drops them. */
+ * Something in front of the status screen (views_hidden) does not change this; everything else that ends it drops
+ * them. */
 static int views_may_hold(const sg_flow *f, uint64_t now_s) {
-  return f->views && f->views_path[0] && !f->covered && !f->halted && !f->finished && paired(f) && f->status_ready && f->status.confirmed &&
+  return f->views && f->views_path[0] && !f->halted && !f->finished && paired(f) && f->status_ready && f->status.confirmed &&
          fresh(f, now_s);
 }
 
-/* The conditions for reading views: the status screen stands. */
+/* Something stands in front of the status screen: the reset question, or a cover of the board's own. The views held
+ * stay, unread and not shown; their hold time runs on. One rule for both, so that they cannot drift apart. */
+static int views_hidden(const sg_flow *f) { return f->asking_reset || f->covered; }
+
+/* The conditions for reading views: the status screen stands, with nothing in front of it. */
 static int views_may_read(const sg_flow *f, const sg_flow_tick *t) {
-  return views_may_hold(f, t->now_s) && screen_of(f, t->now_s, t->net_up, NULL) == SG_SCREEN_STATUS;
+  return views_may_hold(f, t->now_s) && !views_hidden(f) && screen_of(f, t->now_s, t->net_up, NULL) == SG_SCREEN_STATUS;
 }
 
 /* Held views last twice the pace kept plus half a minute from the answer taken, whatever happened since. */
@@ -139,6 +143,10 @@ static void views_end(sg_flow *f) {
     f->views_next_at = 0;
   }
 }
+
+/* The status screen gets something in front of it (views_hidden): the conditions end at this call, not at the next
+ * step, so that a cancel or an uncover before that step still discards the answer that is out. */
+static void views_hide(sg_flow *f) { views_end(f); }
 
 /* Called wherever time is seen, before anything is decided at that time. */
 static void views_age(sg_flow *f, const sg_flow_tick *t) {
@@ -225,11 +233,7 @@ const char *sg_flow_views_path(const sg_flow *f) { return f->views ? f->views_pa
 
 void sg_flow_cover(sg_flow *f, int covered) {
   f->covered = covered ? 1 : 0;
-  /* The conditions end now, not at the next step: covered and uncovered again before a step is still an end. */
-  if (f->covered) {
-    views_drop(f);
-    views_end(f);
-  }
+  if (f->covered) views_hide(f);
 }
 
 void sg_flow_init(sg_flow *f, const char *code, const char *device_id, const char *confirmed_id,
@@ -249,8 +253,7 @@ const char *sg_flow_device_id(const sg_flow *f) { return f->enroll.device_id; }
 void sg_flow_ask_reset(sg_flow *f) {
   if (f->halted || f->finished) return;
   f->asking_reset = 1;
-  /* The status screen is covered from now: a cancel in the very next step does not let a views answer through. */
-  views_end(f);
+  views_hide(f);
 }
 
 unsigned sg_flow_take_tones(sg_flow *f) {
@@ -540,7 +543,7 @@ void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
       out->status = &f->status.body;
       /* Asked of the time given, not of the last step: views past their hold time are not handed out, even before
        * a step drops them. Nothing is written to the board's memory here. */
-      if (f->views_held && views_may_hold(f, t->now_s) && !views_lapsed(f, t->now_s)) {
+      if (f->views_held && views_may_hold(f, t->now_s) && !views_hidden(f) && !views_lapsed(f, t->now_s)) {
         out->hub_views = f->views->view;
         out->hub_count = f->views->n;
       }

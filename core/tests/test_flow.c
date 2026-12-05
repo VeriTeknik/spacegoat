@@ -1763,16 +1763,18 @@ static void discarded(int how, int status, const char *body) {
     case END_COVER:
       pass(&r, 1);
       sg_flow_cover(&r.f, 1);
-      /* Dropped at once, before any step. */
+      /* Kept, as behind the reset question, but not handed out while the screen is covered. */
       CHECK_INT(hubs_shown(&r), 0);
-      CHECK_INT(r.f.views_held, 0);
+      CHECK_INT(r.f.views_held, 1);
       pass(&r, 1);
       views_answer(&r, status, body);
       CHECK_INT(hubs_shown(&r), 0);
       /* Nothing starts while covered; the status is still read. */
-      CHECK_INT(run_to(&r, 1150), SG_JOB_NONE);
-      CHECK_INT(r.f.status.last_ok_at, 1150);
+      CHECK_INT(run_to(&r, 1140), SG_JOB_NONE);
+      CHECK_INT(r.f.status.last_ok_at, 1135);
       sg_flow_cover(&r.f, 0);
+      /* The late answer neither dropped nor replaced them. */
+      CHECK_INT(hubs_shown(&r), 2);
       next = step(&r);
       break;
     case END_COVER_BACK:
@@ -1782,7 +1784,7 @@ static void discarded(int how, int status, const char *body) {
       sg_flow_cover(&r.f, 0);
       pass(&r, 1);
       views_answer(&r, status, body);
-      CHECK_INT(hubs_shown(&r), 0);
+      CHECK_INT(hubs_shown(&r), 2);
       next = step(&r);
       break;
   }
@@ -1835,17 +1837,28 @@ static void test_two_discarded_requests(void) {
 static void test_views_while_covered(void) {
   rig r;
   int i;
-  /* Covered with nothing out: the views go at once, no request starts, the status is read as ever. */
+  /* Covered with nothing out for a moment: the views are kept, not handed out meanwhile, and back on uncover. */
   rig_views(&r, CALM);
   CHECK_INT(views_at(&r, 1100), 1000);
   views_answer(&r, 200, HV60);
   sg_flow_cover(&r.f, 1);
   CHECK_INT(hubs_shown(&r), 0);
+  CHECK_INT(run_to(&r, 1149), SG_JOB_NONE);
+  CHECK_INT(r.f.views_held, 1);
+  sg_flow_cover(&r.f, 0);
+  CHECK_INT(hubs_shown(&r), 2);
+  /* Covered past their hold time: no request starts, the status is read as ever, and the hold time drops them. */
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  sg_flow_cover(&r.f, 1);
   CHECK_INT(run_to(&r, 1300), SG_JOB_NONE);
   CHECK_INT(r.f.status.last_ok_at, 1300);
   CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  CHECK_INT(r.f.views_held, 0);
   /* Uncovered: the pace of the answer taken ended with the conditions, so the first request goes at once. */
   sg_flow_cover(&r.f, 0);
+  CHECK_INT(hubs_shown(&r), 0);
   CHECK_INT(step(&r), SG_JOB_VIEWS);
   views_answer(&r, 503, NULL);
   /* A back-off that runs is not cut short, however often the screen is covered and uncovered. */
