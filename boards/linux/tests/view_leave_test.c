@@ -160,7 +160,8 @@ int main(void) {
         for (i = 0; i < n; i++) pads[i] = malloc(pad_size);
         /* And one small block kept until the size is done, of a different size each time: what is carved from the
          * heap next starts somewhere else. */
-        keep[kept++] = malloc((size_t)(16 * (1 + kept * 7 % 31)));
+        keep[kept] = malloc((size_t)(16 * (1 + kept * 7 % 31)));
+        kept++;
         sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", (float)r / 7.0f, 300, 0, 2);
         lv_refr_now(disp);
         canvas = find(lv_display_get_screen_active(disp), "cloud");
