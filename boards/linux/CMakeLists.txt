@@ -42,7 +42,7 @@ set(SG_FONT_C ${CMAKE_CURRENT_BINARY_DIR}/sg_font_ttf.c)
 add_custom_command(OUTPUT ${SG_FONT_C}
   COMMAND ${CMAKE_COMMAND} -DIN=${SG_FONT} -DOUT=${SG_FONT_C} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
   DEPENDS ${SG_FONT} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
-add_library(sg_ui STATIC src/ui.c src/backend_headless.c ${SG_FONT_C} ${ROOT}/boards/common/sg_strings.c
+add_library(sg_ui STATIC src/ui.c src/view_draw.c src/backend_headless.c ${SG_FONT_C} ${ROOT}/boards/common/sg_strings.c
   ${ROOT}/boards/common/sg_status_view.c)
 target_include_directories(sg_ui PUBLIC src ${ROOT}/boards/common)
 target_link_libraries(sg_ui PUBLIC sg_core lvgl)

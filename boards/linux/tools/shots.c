@@ -8,7 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sg_status_view.h"
 #include "ui.h"
+#include "view_draw.h"
 
 #define FP "1234-5678-9ABC-DEF0"
 #define NOW 1796116530u
@@ -285,6 +287,437 @@ static void fill_menu(sg_ui_menu *menu, int which, sg_lang lang, char text[8][16
   }
 }
 
+/* ---- views ---- */
+
+/* `n` code points of the widest letters, a space after every `word` of them (0: none). */
+static void wide(char *out, size_t cap, unsigned n, unsigned word) {
+  static const char *const letters[] = {"Ş", "Ğ", "W"};
+  size_t used = 0;
+  unsigned i;
+  out[0] = 0;
+  for (i = 0; i < n; i++) {
+    const char *l = word && i % (word + 1) == word ? " " : letters[i % 3];
+    if (used + strlen(l) + 1 > cap) break;
+    memcpy(out + used, l, strlen(l) + 1);
+    used += strlen(l);
+  }
+}
+
+/* The line from its text with the two asterisks, as a card gives it. */
+static void set_line(sg_view *v, const char *text) {
+  size_t i, o = 0;
+  unsigned cp = 0, stars = 0, start = 0;
+  for (i = 0; text[i] && o + 1 < sizeof v->line; i++) {
+    if (text[i] == '*') {
+      if (stars++ == 0) start = cp;
+      else {
+        v->mark_start = (uint8_t)start;
+        v->mark_len = (uint8_t)(cp - start);
+      }
+      continue;
+    }
+    if (((unsigned char)text[i] & 0xc0) != 0x80) cp++;
+    v->line[o++] = text[i];
+  }
+  v->line[o] = 0;
+}
+
+static sg_view plain_view(const char *id, sg_view_source source, sg_shape_kind kind, int lang) {
+  sg_view v;
+  memset(&v, 0, sizeof v);
+  snprintf(v.id, sizeof v.id, "%s", id);
+  v.source = source;
+  v.tone = source == SG_VIEW_LOCAL ? SG_TONE_LOCAL : SG_TONE_CALM;
+  v.shape.kind = kind;
+  snprintf(v.eyebrow, sizeof v.eyebrow, "%s", lang == SG_LANG_EN ? "Quota" : "Kota");
+  set_line(&v, lang == SG_LANG_EN ? "*62%* of the week used" : "Haftanın *%62*'si kullanıldı");
+  snprintf(v.more, sizeof v.more, "%s", lang == SG_LANG_EN ? "Resets on Monday." : "Pazartesi yenilenir.");
+  return v;
+}
+
+static void figure(sg_view *v, const char *value, const char *label) {
+  sg_figure *f = &v->figures[v->figure_count++];
+  snprintf(f->value, sizeof f->value, "%s", value);
+  snprintf(f->label, sizeof f->label, "%s", label);
+}
+
+/* One view of every shape, with the names this program uses everywhere. */
+static size_t shape_views(sg_view *out, int lang) {
+  static const char *const names[] = {"svc-a", "svc-b", "node-1", "node-2", "node-3", "node-4", "disk"};
+  size_t n = 0;
+  unsigned k;
+  sg_view v = plain_view("status", SG_VIEW_SERVICE, SG_SHAPE_SPHERE, lang);
+  figure(&v, "7", lang == SG_LANG_EN ? "watched" : "izlenen");
+  figure(&v, "7", lang == SG_LANG_EN ? "reachable" : "ulaşılan");
+  out[n++] = v;
+  v = plain_view("disks", SG_VIEW_LOCAL, SG_SHAPE_BODIES, lang);
+  v.shape.count = 3;
+  for (k = 0; k < 3; k++) {
+    snprintf(v.shape.bodies[k].name, sizeof v.shape.bodies[k].name, "%s", k == 2 ? names[6] : names[k]);
+    v.shape.bodies[k].fill = (uint8_t)(20 + 30 * k);
+    v.shape.bodies[k].size = (uint8_t)(1 + k);
+  }
+  figure(&v, "3", lang == SG_LANG_EN ? "disks" : "disk");
+  out[n++] = v;
+  v = plain_view("traffic", SG_VIEW_LOCAL, SG_SHAPE_STREAM, lang);
+  v.shape.fill = 55;
+  v.shape.peak = 80;
+  out[n++] = v;
+  v = plain_view("quota", SG_VIEW_LOCAL, SG_SHAPE_RING, lang);
+  v.shape.fill = 62;
+  figure(&v, "62%", lang == SG_LANG_EN ? "used" : "kullanılan");
+  out[n++] = v;
+  v = plain_view("families", SG_VIEW_LOCAL, SG_SHAPE_CONSTELLATION, lang);
+  v.shape.count = 4;
+  for (k = 0; k < 4; k++) {
+    snprintf(v.shape.nodes[k].name, sizeof v.shape.nodes[k].name, "%s", names[2 + k]);
+    v.shape.nodes[k].count = (uint16_t)(k * 7);
+  }
+  out[n++] = v;
+  v = plain_view("agenda", SG_VIEW_LOCAL, SG_SHAPE_HORIZON, lang);
+  v.more[0] = 0;
+  out[n++] = v;
+  v = plain_view("build", SG_VIEW_LOCAL, SG_SHAPE_ROW, lang);
+  v.shape.count = 6;
+  for (k = 0; k < 6; k++) v.shape.steps[k] = k != 3;
+  figure(&v, "5/6", lang == SG_LANG_EN ? "passed" : "geçti");
+  figure(&v, "12 dk", lang == SG_LANG_EN ? "took" : "süre");
+  figure(&v, "#41", lang == SG_LANG_EN ? "build" : "derleme");
+  out[n++] = v;
+  return n;
+}
+
+/* Every text at its longest, in the widest letters; `kind` bodies or constellation, `word` as in wide(). */
+static sg_view longest_view(sg_shape_kind kind, unsigned word) {
+  sg_view v;
+  char text[256], line[300];
+  unsigned k;
+  memset(&v, 0, sizeof v);
+  snprintf(v.id, sizeof v.id, "longest");
+  v.source = SG_VIEW_LOCAL;
+  v.tone = SG_TONE_LOCAL;
+  wide(v.eyebrow, sizeof v.eyebrow, SG_VIEW_EYEBROW_POINTS, word);
+  wide(text, sizeof text, SG_VIEW_LINE_POINTS, word);
+  /* The emphasis in the middle: the marks are not counted in the 48. */
+  {
+    size_t i = 0, o = 0;
+    unsigned cp = 0;
+    for (; text[i]; i++) {
+      if (((unsigned char)text[i] & 0xc0) != 0x80) {
+        if (cp == 12 || cp == 30) line[o++] = '*';
+        cp++;
+      }
+      line[o++] = text[i];
+    }
+    line[o] = 0;
+  }
+  set_line(&v, line);
+  wide(v.more, sizeof v.more, SG_VIEW_MORE_POINTS, word);
+  for (k = 0; k < SG_VIEW_FIGURES_MAX; k++) {
+    wide(v.figures[k].value, sizeof v.figures[k].value, SG_VIEW_FIGURE_VALUE_POINTS, 0);
+    wide(v.figures[k].label, sizeof v.figures[k].label, SG_VIEW_FIGURE_LABEL_POINTS, word ? 5 : 0);
+  }
+  v.figure_count = SG_VIEW_FIGURES_MAX;
+  v.shape.kind = kind;
+  if (kind == SG_SHAPE_BODIES) {
+    v.shape.count = SG_VIEW_BODIES_MAX;
+    for (k = 0; k < SG_VIEW_BODIES_MAX; k++) {
+      wide(v.shape.bodies[k].name, sizeof v.shape.bodies[k].name, SG_VIEW_BODY_NAME_POINTS, word);
+      v.shape.bodies[k].fill = 100;
+      v.shape.bodies[k].size = SG_VIEW_BODY_SIZE_MAX;
+    }
+  } else {
+    v.shape.count = SG_VIEW_NODES_MAX;
+    for (k = 0; k < SG_VIEW_NODES_MAX; k++) {
+      wide(v.shape.nodes[k].name, sizeof v.shape.nodes[k].name, SG_VIEW_NODE_NAME_POINTS, word);
+      v.shape.nodes[k].count = SG_VIEW_NODE_COUNT_MAX;
+    }
+  }
+  return v;
+}
+
+/* Whether `own` is `name`, or `name` made to give way, as the screen layer reads names. */
+static int named(const char *own, const char *name) {
+  size_t len = strlen(name);
+  return own && (strcmp(own, name) == 0 || (strncmp(own, name, len) == 0 && strcmp(own + len, "-cut") == 0));
+}
+
+/* The objects of that name on the screen, in the order they are drawn. */
+static unsigned collect(lv_obj_t *obj, const char *name, lv_obj_t **out, unsigned cap, unsigned n) {
+  uint32_t i, c = lv_obj_get_child_count(obj);
+  if (named(lv_obj_get_user_data(obj), name)) {
+    if (n < cap) out[n] = obj;
+    n++;
+  }
+  for (i = 0; i < c; i++) n = collect(lv_obj_get_child(obj, (int32_t)i), name, out, cap, n);
+  return n;
+}
+
+static unsigned count_of(lv_display_t *disp, const char *name) {
+  return collect(lv_display_get_screen_active(disp), name, NULL, 0, 0);
+}
+
+/* Pixels in amber or red, outside the area `skip` (the status dot). A pixel is warm when red leads both others by
+ * far; amber has much green, red little. */
+static void warm_pixels(const uint8_t *rgb, int w, int h, const lv_area_t *skip, unsigned *amber, unsigned *red) {
+  int x, y;
+  *amber = *red = 0;
+  for (y = 0; y < h; y++) {
+    for (x = 0; x < w; x++) {
+      const uint8_t *p = rgb + 3 * (y * w + x);
+      int r = p[0], g = p[1], b = p[2];
+      if (skip && x >= skip->x1 - 1 && x <= skip->x2 + 1 && y >= skip->y1 - 1 && y <= skip->y2 + 1) continue;
+      if (r < 70 || r < b + 50 || r < g + 25) continue;
+      if (g * 2 > r) (*amber)++;
+      else (*red)++;
+    }
+  }
+}
+
+static void save(const char *dir, const char *name, const uint8_t *rgb, int w, int h) {
+  char path[512];
+  FILE *f;
+  if (!dir) return;
+  snprintf(path, sizeof path, "%s/%dx%d-%s.ppm", dir, w, h, name);
+  f = fopen(path, "wb");
+  if (!f) return;
+  fprintf(f, "P6\n%d %d\n255\n", w, h);
+  fwrite(rgb, 3, (size_t)(w * h), f);
+  fclose(f);
+}
+
+#define VIEW_T 4.25f
+
+/* Draws `v` and checks it: everything fits, and every part it has is on the screen. */
+static int check_view(lv_display_t *disp, const sg_view *v, sg_level level, const char *company, unsigned count, const char *what, int w, int h,
+                      int lang, int *drawn) {
+  int failures = 0;
+  char where[64], got[400];
+  sg_shape_label labels[SG_SHAPE_LABELS_MAX];
+  unsigned n_labels = sg_shape_labels(v, VIEW_T, labels), segs;
+  static const char *const always[] = {"cloud", "dot", "company", "eyebrow", "line"};
+  size_t i;
+  sg_view_draw(v, level, company, VIEW_T, 300, count ? count - 1 : 0, count);
+  (*drawn)++;
+  if (sg_ui_overflowing(where, sizeof where)) {
+    printf("DOES NOT FIT %dx%d %s view %s: %s\n", w, h, lang == SG_LANG_EN ? "en" : "tr", what, where);
+    failures++;
+  }
+  for (i = 0; i < sizeof always / sizeof always[0]; i++) {
+    if (!sg_ui_has(always[i])) {
+      printf("A VIEW WITHOUT ITS %s %dx%d %s\n", always[i], w, h, what);
+      failures++;
+    }
+  }
+  if ((v->more[0] != 0) != (sg_ui_has("more") != 0)) {
+    printf("A VIEW'S MORE IS NOT SHOWN %dx%d %s\n", w, h, what);
+    failures++;
+  }
+  if (count_of(disp, "figure-value") != v->figure_count || count_of(disp, "figure-label") != v->figure_count) {
+    printf("A VIEW'S FIGURES ARE NOT ALL SHOWN %dx%d %s\n", w, h, what);
+    failures++;
+  }
+  if (count_of(disp, "shape-name") != n_labels || count_of(disp, "shape-value") != n_labels) {
+    printf("A SHAPE'S NAMES ARE NOT ALL SHOWN %dx%d %s: %u of %u\n", w, h, what, count_of(disp, "shape-name"), n_labels);
+    failures++;
+  }
+  segs = count_of(disp, "segment");
+  if ((count >= 2) != (sg_ui_has("progress") != 0) || segs != (count >= 2 ? count : 0)) {
+    printf("THE PROGRESS BAR IS WRONG %dx%d %s: %u segments for %u\n", w, h, what, segs, count);
+    failures++;
+  }
+  /* The line as it is drawn: the view's own, without the marks (cut only when it had to give way). */
+  if (!sg_ui_text_of("line", got, sizeof got) || (count_of(disp, "line-cut") == 0 && strcmp(got, v->line) != 0)) {
+    printf("THE LINE IS NOT THE VIEW'S %dx%d %s: \"%s\"\n", w, h, what, got);
+    failures++;
+  }
+  return failures;
+}
+
+static void status_of(sg_status *s, sg_level level, sg_label label, uint32_t count, unsigned items) {
+  unsigned i;
+  memset(s, 0, sizeof *s);
+  s->have = 1;
+  s->confirmed = 1;
+  s->view = SG_SVIEW_STATUS;
+  snprintf(s->body.company, sizeof s->body.company, "%s", "Example Ltd");
+  s->body.level = level;
+  s->body.label = label;
+  s->body.count = count;
+  s->body.fresh = 1;
+  s->body.show_names = 1;
+  s->body.total = 4294967295u;
+  s->body.reachable = 4294967294u;
+  s->body.item_count = (uint8_t)items;
+  for (i = 0; i < items; i++) {
+    s->body.items[i].kind = (sg_kind)(i % 5);
+    wide(s->body.items[i].name, sizeof s->body.items[i].name, SG_ITEM_NAME_POINTS, i % 2 ? 0 : 6);
+    s->body.items[i].since_unix = 1;
+  }
+}
+
+static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const char *dir, int *drawn) {
+  int failures = 0, lang;
+  for (lang = 0; lang < SG_LANG_COUNT; lang++) {
+    sg_view views[16], v;
+    size_t n, i;
+    char name[96];
+    unsigned amber, red;
+    lv_obj_t *dot;
+    lv_area_t dot_area;
+    sg_view_set_lang((sg_lang)lang);
+    sg_view_forget();
+    n = shape_views(views, lang);
+    for (i = 0; i < n; i++) {
+      snprintf(name, sizeof name, "view-%s-%.24s", lang == SG_LANG_EN ? "en" : "tr", views[i].id);
+      sg_view_forget();
+      failures += check_view(disp, &views[i], SG_LEVEL_CALM, "Example Ltd", 4, name, w, h, lang, drawn);
+      lv_refr_now(disp);
+      save(dir, name, rgb, w, h);
+    }
+    /* The longest texts everywhere, in words and in one solid run, and the longest company. */
+    for (i = 0; i < 4; i++) {
+      v = longest_view(i % 2 ? SG_SHAPE_CONSTELLATION : SG_SHAPE_BODIES, i < 2 ? 5 : 0);
+      snprintf(name, sizeof name, "view-%s-longest-%u", lang == SG_LANG_EN ? "en" : "tr", (unsigned)i);
+      sg_view_forget();
+      failures += check_view(disp, &v, SG_LEVEL_DECISION_PENDING, LONG_NAME, SG_VIEW_SEGMENTS_MAX, name, w, h, lang, drawn);
+      lv_refr_now(disp);
+      save(dir, name, rgb, w, h);
+    }
+    /* The status as a view, for every level and label, with long items. */
+    {
+      sg_status s;
+      unsigned level, label, stale;
+      for (level = 0; level < 4; level++)
+        for (label = 0; label < 6; label++)
+          for (stale = 0; stale < 2; stale++) {
+            status_of(&s, (sg_level)level, (sg_label)label, level == SG_LEVEL_CRITICAL ? 4294967295u : 12345678u,
+                      level == SG_LEVEL_CRITICAL ? SG_STATUS_ITEMS_MAX : 0);
+            if (stale) s.view = SG_SVIEW_UNREACHABLE;
+            sg_view_from_status(&s, (sg_lang)lang, &v);
+            snprintf(name, sizeof name, "status-view-%u-%u-%u", level, label, stale);
+            failures += check_view(disp, &v, (sg_level)level, "Example Ltd", 1, name, w, h, lang, drawn);
+          }
+    }
+    /* A local view that fills 95 shows no amber and no red but the status dot, whatever the status says; and the
+     * dot says critical in red. */
+    {
+      static const sg_shape_kind kinds[] = {SG_SHAPE_RING, SG_SHAPE_BODIES, SG_SHAPE_STREAM};
+      size_t k;
+      for (k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+        unsigned b;
+        v = plain_view("svc-a", SG_VIEW_LOCAL, kinds[k], lang);
+        v.shape.fill = 95;
+        v.shape.peak = 100;
+        v.shape.count = kinds[k] == SG_SHAPE_BODIES ? SG_VIEW_BODIES_MAX : 0;
+        for (b = 0; b < v.shape.count; b++) {
+          snprintf(v.shape.bodies[b].name, sizeof v.shape.bodies[b].name, "svc-%c", 'a' + b);
+          v.shape.bodies[b].fill = 95;
+          v.shape.bodies[b].size = 2;
+        }
+        sg_view_forget();
+        snprintf(name, sizeof name, "local-95-%u", (unsigned)k);
+        failures += check_view(disp, &v, SG_LEVEL_CRITICAL, "Example Ltd", 3, name, w, h, lang, drawn);
+        lv_refr_now(disp);
+        if (collect(lv_display_get_screen_active(disp), "dot", &dot, 1, 0) != 1) {
+          printf("NO STATUS DOT %dx%d\n", w, h);
+          failures++;
+          continue;
+        }
+        lv_obj_get_coords(dot, &dot_area);
+        warm_pixels(rgb, w, h, &dot_area, &amber, &red);
+        if (amber || red) {
+          printf("A LOCAL VIEW DRAWS IN A LEVEL'S COLOUR %dx%d %s: %u amber, %u red pixels\n", w, h, name, amber, red);
+          failures++;
+        }
+        {
+          const uint8_t *c = rgb + 3 * (((dot_area.y1 + dot_area.y2) / 2) * w + (dot_area.x1 + dot_area.x2) / 2);
+          if (!(c[0] > 150 && c[1] < 100 && c[2] < 100)) {
+            printf("THE STATUS DOT IS NOT RED ON A LOCAL VIEW %dx%d: %u,%u,%u\n", w, h, c[0], c[1], c[2]);
+            failures++;
+          }
+        }
+        if (k == 0) save(dir, lang == SG_LANG_EN ? "view-en-local-95" : "view-tr-local-95", rgb, w, h);
+      }
+      /* The count is not blind: a service view at 95 has red in it. */
+      v = plain_view("svc-a", SG_VIEW_SERVICE, SG_SHAPE_RING, lang);
+      v.shape.fill = 95;
+      sg_view_forget();
+      failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 3, "service-95", w, h, lang, drawn);
+      lv_refr_now(disp);
+      collect(lv_display_get_screen_active(disp), "dot", &dot, 1, 0);
+      lv_obj_get_coords(dot, &dot_area);
+      warm_pixels(rgb, w, h, &dot_area, &amber, &red);
+      if (red < 50) {
+        printf("THE COLOUR CHECK IS BLIND %dx%d: a service view at 95 shows %u red pixels\n", w, h, red);
+        failures++;
+      }
+    }
+    /* The progress bar: none for one view; for three, the first done, the second half, the third not begun. */
+    {
+      lv_obj_t *segs[4], *fill;
+      int32_t full[3], done[3];
+      unsigned s;
+      v = plain_view("quota", SG_VIEW_LOCAL, SG_SHAPE_RING, lang);
+      sg_view_forget();
+      sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 500, 0, 1);
+      (*drawn)++;
+      if (sg_ui_has("progress") || sg_ui_has("segment")) {
+        printf("A PROGRESS BAR FOR ONE VIEW %dx%d\n", w, h);
+        failures++;
+      }
+      sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 500, 1, 3);
+      (*drawn)++;
+      lv_obj_update_layout(lv_display_get_screen_active(disp));
+      if (collect(lv_display_get_screen_active(disp), "segment", segs, 4, 0) != 3) {
+        printf("NOT THREE SEGMENTS %dx%d\n", w, h);
+        failures++;
+      } else {
+        for (s = 0; s < 3; s++) {
+          full[s] = lv_obj_get_width(segs[s]);
+          done[s] = collect(segs[s], "segment-fill", &fill, 1, 0) == 1 ? lv_obj_get_width(fill) : -1;
+        }
+        if (done[0] != full[0] || done[1] < full[1] / 2 - 1 || done[1] > full[1] / 2 + 1 || done[2] != 0 || full[0] < 10) {
+          printf("THE PROGRESS BAR DOES NOT SAY 1 OF 3, HALF %dx%d: %d/%d %d/%d %d/%d\n", w, h, done[0], full[0], done[1], full[1], done[2], full[2]);
+          failures++;
+        }
+      }
+    }
+    /* The same inputs after a forget draw the same frame; a change of view is a morph, not a cut. */
+    {
+      size_t bytes = (size_t)w * (size_t)h * 3u;
+      uint8_t *first = malloc(bytes);
+      if (!first) return failures + 1;
+      sg_view_forget();
+      sg_view_draw(&views[3], SG_LEVEL_CALM, "Example Ltd", 7.5f, 250, 1, 3);
+      lv_refr_now(disp);
+      memcpy(first, rgb, bytes);
+      sg_view_draw(&views[1], SG_LEVEL_CALM, "Example Ltd", 7.6f, 250, 2, 3);
+      sg_view_forget();
+      sg_view_draw(&views[3], SG_LEVEL_CALM, "Example Ltd", 7.5f, 250, 1, 3);
+      lv_refr_now(disp);
+      if (memcmp(first, rgb, bytes) != 0) {
+        printf("THE SAME VIEW DRAWS TWO FRAMES %dx%d\n", w, h);
+        failures++;
+      }
+      /* One frame after the ring, the bodies are not yet where they go. */
+      sg_view_draw(&views[1], SG_LEVEL_CALM, "Example Ltd", 7.5f + 1.0f / 30.0f, 250, 1, 3);
+      lv_refr_now(disp);
+      memcpy(first, rgb, bytes);
+      sg_view_forget();
+      sg_view_draw(&views[1], SG_LEVEL_CALM, "Example Ltd", 7.5f + 1.0f / 30.0f, 250, 1, 3);
+      lv_refr_now(disp);
+      if (memcmp(first, rgb, bytes) == 0) {
+        printf("A NEW VIEW IS A CUT, NOT A MORPH %dx%d\n", w, h);
+        failures++;
+      }
+      free(first);
+      *drawn += 6;
+    }
+  }
+  return failures;
+}
+
 int main(int argc, char **argv) {
   static const int sizes[][2] = {{320, 240}, {800, 480}, {1024, 768}, {1920, 1080}};
   static shot shots[96];
@@ -391,6 +824,22 @@ int main(int argc, char **argv) {
           fwrite(rgb, 3, (size_t)(w * h), f);
           fclose(f);
         }
+      }
+    }
+    failures += view_checks(disp, rgb, w, h, argc > 1 ? argv[1] : NULL, &drawn);
+    {
+      /* The screens take the display back from the views, and nothing of a view stays behind. */
+      sg_ui_frame frame;
+      char where[64];
+      memset(&frame, 0, sizeof frame);
+      shots[13].view.status = &shots[13].body;
+      frame.view = &shots[13].view;
+      frame.fingerprint = FP;
+      sg_ui_draw(&frame);
+      drawn++;
+      if (sg_ui_has("cloud") || sg_ui_has("dot") || !sg_ui_has("face") || sg_ui_overflowing(where, sizeof where)) {
+        printf("THE STATUS SCREEN DOES NOT TAKE THE DISPLAY BACK FROM A VIEW %dx%d\n", w, h);
+        failures++;
       }
     }
     lv_display_delete(disp);
