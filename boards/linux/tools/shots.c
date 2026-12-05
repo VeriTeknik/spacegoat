@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "lvgl_log.h"
 #include "sg_status_view.h"
 #include "ui.h"
 #include "view_draw.h"
@@ -1402,13 +1403,25 @@ static int hub_view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const
   return failures;
 }
 
+/* When LVGL said something at error level since the last call, says so, with where it was drawing. The
+ * line itself is on standard error, with SG_LVGL_ERROR_PREFIX. A screen's objects are deleted when the next one is
+ * built, so both are named. */
+static unsigned lvgl_seen;
+static void lvgl_said(int w, int h, const char *left, const char *entered) {
+  unsigned now = sg_lvgl_errors();
+  if (now != lvgl_seen) printf("LVGL LOGGED %u ERROR LINE(S) %dx%d leaving %s for %s\n", now - lvgl_seen, w, h, left, entered);
+  lvgl_seen = now;
+}
+
 int main(int argc, char **argv) {
   static const int sizes[][2] = {{320, 240}, {800, 480}, {1024, 768}, {1920, 1080}};
   static shot shots[96];
   size_t count = make_shots(shots), ttf_len = sg_font_ttf_len, i, k;
   const void *ttf = sg_font_ttf;
   int failures = 0, lang, drawn = 0, dev;
+  const char *last = "nothing";
   lv_init();
+  sg_lvgl_log_start();
   for (k = 0; k < sizeof sizes / sizeof sizes[0]; k++) {
     int w = sizes[k][0], h = sizes[k][1];
     uint8_t *rgb = calloc((size_t)(w * h), 3);
@@ -1439,6 +1452,8 @@ int main(int argc, char **argv) {
         }
         sg_ui_draw(&frame);
         drawn++;
+        lvgl_said(w, h, last, s->name);
+        last = s->name;
         if (sg_ui_overflowing(where, sizeof where)) {
           printf("DOES NOT FIT %dx%d %s%s %s: %s\n", w, h, lang == SG_LANG_EN ? "en" : "tr", dev ? " dev" : "", s->name, where);
           failures++;
@@ -1511,8 +1526,11 @@ int main(int argc, char **argv) {
       }
     }
     failures += view_checks(disp, rgb, w, h, argc > 1 ? argv[1] : NULL, &drawn);
+    lvgl_said(w, h, last, "the views");
     failures += polish_checks(disp, rgb, w, h, &drawn);
+    lvgl_said(w, h, "the views", "the views (polish)");
     failures += hub_view_checks(disp, rgb, w, h, argc > 1 ? argv[1] : NULL, &drawn);
+    lvgl_said(w, h, "the views (polish)", "the hub views");
     {
       /* The screens take the display back from the views, and nothing of a view stays behind. */
       sg_ui_frame frame;
@@ -1523,12 +1541,16 @@ int main(int argc, char **argv) {
       frame.fingerprint = FP;
       sg_ui_draw(&frame);
       drawn++;
+      lvgl_said(w, h, "the hub views", shots[13].name);
+      last = shots[13].name;
       if (sg_ui_has("cloud") || sg_ui_has("dot") || !sg_ui_has("face") || sg_ui_overflowing(where, sizeof where)) {
         printf("THE STATUS SCREEN DOES NOT TAKE THE DISPLAY BACK FROM A VIEW %dx%d\n", w, h);
         failures++;
       }
     }
     lv_display_delete(disp);
+    lvgl_said(w, h, last, "no display");
+    last = "nothing";
   }
   {
     /* The check itself is checked: something added to a full screen that cannot fit must be reported. */
@@ -1586,6 +1608,8 @@ int main(int argc, char **argv) {
       failures++;
     }
   }
+  lvgl_said(320, 240, "the check's own screens", "no display");
+  if (sg_lvgl_errors()) printf("LVGL LOGGED %u ERROR LINE(S) IN ALL\n", sg_lvgl_errors());
   printf("%d screens drawn, %d do not fit\n", drawn, failures);
-  return failures ? 1 : 0;
+  return failures || sg_lvgl_errors() ? 1 : 0;
 }

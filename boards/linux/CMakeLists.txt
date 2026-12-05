@@ -8,7 +8,8 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(SG_BACKEND "headless" CACHE STRING "headless, sdl or drm")
 
 # LVGL, pinned to the commit of release v9.6.0 and to the digest of its archive: what is fetched is checked before it
-# is built. A local checkout can be given with -DSG_LVGL_DIR=...
+# is built, then fixed (cmake/lvgl-canvas-cache-drop.cmake says what and why). A local checkout can be given with
+# -DSG_LVGL_DIR=...; it must carry the fix, and the build stops when it does not.
 set(SG_LVGL_COMMIT 80ca777e37a2b176770726a02e07a6fb79ef0b39)
 set(SG_LVGL_SHA256 1c10f77b8e5e7776366d56de5645958f3312b3926b71a2a811d819fc0ad0cbaa)
 set(LV_BUILD_CONF_PATH ${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h CACHE PATH "" FORCE)
@@ -20,11 +21,17 @@ if(SG_BACKEND STREQUAL "sdl")
 elseif(SG_BACKEND STREQUAL "drm")
   add_compile_definitions(SG_BACKEND_DRM)
 endif()
+set(SG_LVGL_FIX ${CMAKE_CURRENT_SOURCE_DIR}/cmake/lvgl-canvas-cache-drop.cmake)
 if(SG_LVGL_DIR)
+  execute_process(COMMAND ${CMAKE_COMMAND} -DLVGL=${SG_LVGL_DIR} -DCHECK=1 -P ${SG_LVGL_FIX} RESULT_VARIABLE SG_LVGL_FIXED)
+  if(NOT SG_LVGL_FIXED EQUAL 0)
+    message(FATAL_ERROR "-DSG_LVGL_DIR=${SG_LVGL_DIR} cannot be built as it is")
+  endif()
   add_subdirectory(${SG_LVGL_DIR} lvgl EXCLUDE_FROM_ALL)
 else()
   include(FetchContent)
-  FetchContent_Declare(lvgl URL https://github.com/lvgl/lvgl/archive/${SG_LVGL_COMMIT}.tar.gz URL_HASH SHA256=${SG_LVGL_SHA256})
+  FetchContent_Declare(lvgl URL https://github.com/lvgl/lvgl/archive/${SG_LVGL_COMMIT}.tar.gz URL_HASH SHA256=${SG_LVGL_SHA256}
+    PATCH_COMMAND ${CMAKE_COMMAND} -DLVGL=<SOURCE_DIR> -P ${SG_LVGL_FIX})
   FetchContent_MakeAvailable(lvgl)
 endif()
 
@@ -42,7 +49,7 @@ set(SG_FONT_C ${CMAKE_CURRENT_BINARY_DIR}/sg_font_ttf.c)
 add_custom_command(OUTPUT ${SG_FONT_C}
   COMMAND ${CMAKE_COMMAND} -DIN=${SG_FONT} -DOUT=${SG_FONT_C} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
   DEPENDS ${SG_FONT} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
-add_library(sg_ui STATIC src/ui.c src/view_draw.c src/backend_headless.c ${SG_FONT_C} ${ROOT}/boards/common/sg_strings.c
+add_library(sg_ui STATIC src/ui.c src/view_draw.c src/lvgl_log.c src/backend_headless.c ${SG_FONT_C} ${ROOT}/boards/common/sg_strings.c
   ${ROOT}/boards/common/sg_status_view.c)
 target_include_directories(sg_ui PUBLIC src ${ROOT}/boards/common)
 target_link_libraries(sg_ui PUBLIC sg_core lvgl)
@@ -73,6 +80,11 @@ target_compile_options(setup_form_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 add_executable(status_view_test tests/status_view_test.c)
 target_link_libraries(status_view_test sg_ui)
 target_compile_options(status_view_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+# A view left for every other screen and entered again, many times: LVGL logs nothing at error level.
+add_executable(view_leave_test tests/view_leave_test.c)
+target_link_libraries(view_leave_test sg_ui)
+target_compile_options(view_leave_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 
 add_executable(press_test tests/press_test.c)
 target_link_libraries(press_test sg_board)

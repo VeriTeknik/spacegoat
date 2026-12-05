@@ -138,7 +138,7 @@ jobs:
         working-directory: boards/linux/third_party/fonts
         run: sha256sum -c SHA256SUMS
       # LVGL is fetched as the archive of the commit pinned in CMakeLists.txt and checked against its digest there.
-      - name: Every screen fits at every size and in every language; the file store keeps its promises
+      - name: Every screen fits at every size and in every language, LVGL logs no error; the file store keeps its promises
         # libcurl's headers are needed to build the board's loop.
         working-directory: boards/linux
         run: |
@@ -147,6 +147,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j"$(nproc)"
           ./build/shots
+          ./build/view_leave_test
           ./build/store_test
           ./build/press_test
           ./build/config_test

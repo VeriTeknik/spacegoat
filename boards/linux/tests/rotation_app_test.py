@@ -48,7 +48,9 @@ VIEWS_LIMIT_S = 5  # the whole views exchange (spec/device.md, 7.7)
 VIEWS_PACE_S = 30  # the pace of the three-view body the cases serve
 HOLD_S = 2 * VIEWS_PACE_S + 30  # held views are dropped this long after the last answer taken
 VIEW_TIME_S = 5  # how long each view stands in the cases' rotation lines
+LVGL_ERROR = "lvgl-error "  # how the display starts a line LVGL said at error level (src/lvgl_log.h)
 failures = 0
+displays = []  # every display started, judged for what LVGL said when all are over
 
 
 def check(what, ok):
@@ -251,7 +253,10 @@ class Display:
         self.err = []
         self.err_at = []  # the same, with when each line came
         threading.Thread(target=self._out, daemon=True).start()
-        threading.Thread(target=self._err, daemon=True).start()
+        self.err_reader = threading.Thread(target=self._err, daemon=True)
+        self.err_reader.start()
+        self.killed = False
+        displays.append(self)
         self.listener.settimeout(15)
         self.cards, _ = self.listener.accept()
         if setup:
@@ -328,8 +333,10 @@ class Display:
         try:
             self.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
+            self.killed = True
             self.proc.kill()
             self.proc.wait()
+        self.err_reader.join(timeout=5)  # everything it said, to the end
         self.cards.close()
         self.listener.close()
         if self.setup:
@@ -339,6 +346,19 @@ class Display:
 
 QUOTA = '{"eyebrow":"Quota","line":"*62%* of the week used","shape":{"kind":"ring","fill":62},"ttl_s":3600}'
 BUILD = '{"title":"Build","value":"passed","ttl_s":3600}'
+
+
+def judge_displays():
+    """Every display, whichever case it was in and however the case went: LVGL said nothing at error level, and the
+    display ended when it was told to, not by a signal."""
+    for d in displays:
+        if d.proc.poll() is None:
+            d.close()
+        said = [line.strip() for line in d.err if line.startswith(LVGL_ERROR)]
+        check("display %s: LVGL said nothing at error level%s" % (os.path.basename(d.home), "" if not said else " (%d lines, first: %s)" % (len(said), said[0])),
+              not said)
+        check("display %s: it ended when told to (exit status %s%s)" % (os.path.basename(d.home), d.proc.returncode, ", killed by the test" if d.killed else ""),
+              not d.killed and d.proc.returncode is not None and d.proc.returncode >= 0)
 
 
 def first_status(d):
@@ -892,6 +912,7 @@ def main():
               not hub.unsigned and hub.status_asked)
         hub_views_cases(build, home)
     finally:
+        judge_displays()
         hub.close()
         shutil.rmtree(home, ignore_errors=True)
     print("%d failed" % failures)

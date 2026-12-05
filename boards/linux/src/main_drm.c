@@ -27,6 +27,7 @@
 #include "app.h"
 #include "config.h"
 #include "input_evdev.h"
+#include "lvgl_log.h"
 #include "press.h"
 #include "tone_alsa.h"
 #include "ui.h"
@@ -50,11 +51,6 @@ static uint32_t tick_ms(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint32_t)((uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u);
-}
-
-static void log_to_stderr(lv_log_level_t level, const char *text) {
-  (void)level;
-  fputs(text, stderr);
 }
 
 /* "I am alive", to the service manager, which restarts a program that stops saying so: a loop that hangs must
@@ -177,7 +173,7 @@ int main(int argc, char **argv) {
 
   if (sg_hub_global_init() != 0) return 2;
   lv_init();
-  lv_log_register_print_cb(log_to_stderr);
+  sg_lvgl_log_start();
   lv_tick_set_cb(tick_ms);
   disp = sg_backend_drm();
   if (!disp) {

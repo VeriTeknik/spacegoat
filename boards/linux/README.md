@@ -26,6 +26,7 @@ What is here:
 cmake -S . -B build && cmake --build build       # tests and the headless runner
 ./build/shots [out-dir]                          # every screen, four sizes, both languages; fails if one does not fit
 ./build/store_test
+./build/view_leave_test                          # a view left for every screen and back, 800 times: LVGL logs no error
 cmake -S . -B build-sdl -DSG_BACKEND=sdl && cmake --build build-sdl
 ./build-sdl/sg-display-sdl --state ~/.local/state/spacegoat-display --hub https://hub.example
 ```
@@ -51,7 +52,7 @@ Day to day:
 
 | To | Do |
 |---|---|
-| See what it is doing | `journalctl -u spacegoat-display -f` (status codes, and whether the card service is connected; never a pairing code, a device id, an answer or a card's text) |
+| See what it is doing | `journalctl -u spacegoat-display -f` (status codes, and whether the card service is connected; never a pairing code, a device id, an answer or a card's text). A line the drawing library said at error level starts with `lvgl-error`: `journalctl -u spacegoat-display -g lvgl-error` |
 | Change the hub, the language, the sound output | Edit `/etc/spacegoat/display.conf` (see `deploy/display.conf.example`), then `systemctl restart spacegoat-display`. The program refuses the file if anyone but root can write it |
 | Pair again | On the device, when it says the connection was refused: "Pair again" |
 | Erase the device | On the device: hold for five seconds, then choose "Yes, erase". Or stop the service and empty `/var/lib/spacegoat-display`. Either way, revoke the device at the service too |

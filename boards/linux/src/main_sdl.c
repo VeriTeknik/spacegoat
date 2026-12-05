@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "app.h"
+#include "lvgl_log.h"
 #include "ui.h"
 
 static sg_raw_input pending;
@@ -35,11 +36,6 @@ static void on_click(lv_event_t *e) {
 }
 
 static void tone(unsigned tones) { fprintf(stderr, "sg: tone bits %u\n", tones); }
-
-static void log_to_stderr(lv_log_level_t level, const char *text) {
-  (void)level;
-  fputs(text, stderr);
-}
 
 int main(int argc, char **argv) {
   sg_app_config config;
@@ -73,7 +69,7 @@ int main(int argc, char **argv) {
   if (sg_hub_global_init() != 0) return 2;
 
   lv_init();
-  lv_log_register_print_cb(log_to_stderr);
+  sg_lvgl_log_start();
   lv_tick_set_cb(SDL_GetTicks);
   disp = lv_sdl_window_create(w, h);
   if (!disp || sg_ui_create(disp, sg_font_ttf, sg_font_ttf_len) != 0) return 2;

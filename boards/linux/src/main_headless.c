@@ -12,6 +12,8 @@
  * the status screen of a critical level, "menu", "setup"). Also "frame <n>" for every change of what is on the
  * glass (a countdown, a flashing frame, a moving view) and with --shots one PPM image per frame, "tone <bits>",
  * "erased".
+ * Standard error: what the program and LVGL say; a line LVGL said at error level starts with "lvgl-error ", and the
+ * tests fail on it.
  */
 #include <fcntl.h>
 #include <stdio.h>
@@ -21,6 +23,7 @@
 #include <unistd.h>
 
 #include "app.h"
+#include "lvgl_log.h"
 #include "ui.h"
 
 static uint32_t tick_ms(void) {
@@ -32,11 +35,6 @@ static uint32_t tick_ms(void) {
 static void tone(unsigned tones) {
   printf("tone %u\n", tones);
   fflush(stdout);
-}
-
-static void log_to_stderr(lv_log_level_t level, const char *text) {
-  (void)level;
-  fputs(text, stderr);
 }
 
 /* A sum of the frame: two equal sums are two equal screens. */
@@ -92,7 +90,7 @@ int main(int argc, char **argv) {
   rgb = calloc((size_t)(w * h), 3);
   if (!rgb || sg_hub_global_init() != 0) return 2;
   lv_init();
-  lv_log_register_print_cb(log_to_stderr);
+  sg_lvgl_log_start();
   lv_tick_set_cb(tick_ms);
   disp = sg_backend_headless(w, h, rgb);
   if (!disp || sg_ui_create(disp, sg_font_ttf, sg_font_ttf_len) != 0) return 2;
