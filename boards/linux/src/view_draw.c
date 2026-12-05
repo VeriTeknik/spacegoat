@@ -38,7 +38,7 @@ typedef struct {
   sg_tone tone;
   sg_shape_kind kind;
   char company[SG_COMPANY_NAME_POINTS * 4 + 1];
-  char notice[SG_VIEW_NOTICE_MAX + 1];
+  char notices[2][SG_VIEW_NOTICE_MAX + 1];
   char eyebrow[SG_VIEW_EYEBROW_POINTS * 4 + 1];
   char line[SG_VIEW_LINE_POINTS * 4 + 1];
   uint8_t mark_start, mark_len;
@@ -61,7 +61,7 @@ typedef struct {
 
 static struct {
   sg_lang lang;
-  char notice[SG_VIEW_NOTICE_MAX + 1];
+  char notices[2][SG_VIEW_NOTICE_MAX + 1];
   text_model shown;
   int have_shown;
   /* The canvas the cloud is drawn on: the whole screen, opaque. */
@@ -83,13 +83,19 @@ static struct {
 
 void sg_view_set_lang(sg_lang lang) { vd.lang = lang < SG_LANG_COUNT ? lang : SG_LANG_TR; }
 
-void sg_view_set_notice(const char *text) {
+static void keep_notice(char *out, const char *text) {
   size_t n = text ? strlen(text) : 0;
   if (n > SG_VIEW_NOTICE_MAX) n = SG_VIEW_NOTICE_MAX;
   /* Not cut inside a letter. */
   while (n > 0 && text[n] && ((unsigned char)text[n] & 0xC0) == 0x80) n--;
-  memset(vd.notice, 0, sizeof vd.notice);
-  if (n) memcpy(vd.notice, text, n);
+  memset(out, 0, SG_VIEW_NOTICE_MAX + 1);
+  if (n) memcpy(out, text, n);
+}
+
+void sg_view_set_notices(const char *first, const char *second) {
+  /* The lines in the order they stand, with no gap where one is not set. */
+  keep_notice(vd.notices[0], first && first[0] ? first : second);
+  keep_notice(vd.notices[1], first && first[0] ? second : NULL);
 }
 
 void sg_view_forget(void) {
@@ -137,7 +143,8 @@ static void describe(const sg_view *v, sg_level level, const char *company, unsi
   m->tone = view_tone(v);
   m->kind = v->shape.kind;
   sg_ui_drawable(m->company, sizeof m->company, company);
-  sg_ui_drawable(m->notice, sizeof m->notice, vd.notice);
+  sg_ui_drawable(m->notices[0], sizeof m->notices[0], vd.notices[0]);
+  sg_ui_drawable(m->notices[1], sizeof m->notices[1], vd.notices[1]);
   sg_ui_drawable(m->eyebrow, sizeof m->eyebrow, v->eyebrow);
   sg_ui_drawable(m->line, sizeof m->line, v->line);
   m->mark_start = v->mark_start;
@@ -251,7 +258,9 @@ static void build(const text_model *m, int density) {
   const int32_t dot = lh_small * 11 / 20 > 4 ? lh_small * 11 / 20 : 4;
   const int32_t bar_h = sg_ui_px(2) > 2 ? sg_ui_px(2) : 2, bar_y = h - edge / 2 - bar_h;
   const int32_t fig_h = m->figure_count ? lh_body + lh_small : 0;
-  const int32_t top = edge + lh_small + gap, bottom = m->figure_count ? bar_y - gap - fig_h - gap : bar_y - gap;
+  /* The board's own lines take the top of the screen, a line each; everything else stands below them. */
+  const int32_t head = ((m->notices[0][0] ? 1 : 0) + (m->notices[1][0] ? 1 : 0)) * (lh_small + gap);
+  const int32_t top = edge + head + lh_small + gap, bottom = m->figure_count ? bar_y - gap - fig_h - gap : bar_y - gap;
   /* A wide display gives the texts a little less of its width than a 4:3 one; both leave the cloud more than half. */
   const int32_t column_w = w * (w * 10 >= h * 14 ? 44 : 47) / 100 - edge;
   unsigned i;
@@ -286,15 +295,15 @@ static void build(const text_model *m, int density) {
   obj = box_obj(root, "dot", level_color(m->level));
   lv_obj_set_size(obj, dot, dot);
   lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, 0);
-  lv_obj_set_pos(obj, edge, edge + (lh_small - dot) / 2);
+  lv_obj_set_pos(obj, edge, edge + head + (lh_small - dot) / 2);
   obj = text(root, "company-cut", m->company, small, SG_UI_COLOR_DIM, column_w - dot - gap, 1);
-  lv_obj_set_pos(obj, edge + dot + gap, edge);
-  /* The board's own line, on the company's line on the right, over the top of the cloud: two lines on a small
-   * screen, so that what it says is read whole and not guessed from its start. */
-  if (m->notice[0]) {
-    obj = text(root, "notice-cut", m->notice, small, SG_UI_COLOR_WARN, w - edge - vd.cloud.x1, 2);
-    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_pos(obj, vd.cloud.x1, edge);
+  lv_obj_set_pos(obj, edge + dot + gap, edge + head);
+  /* The board's own lines, across the whole width, never cut: what they say is read whole or the layout gives way. */
+  for (i = 0; i < 2; i++) {
+    if (!m->notices[i][0]) continue;
+    obj = text(root, "notice", m->notices[i], small, SG_UI_COLOR_WARN, w - 2 * edge, 1);
+    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(obj, edge, edge + (int32_t)i * (lh_small + gap));
   }
 
   /* The texts, in the middle of the room on the left. */

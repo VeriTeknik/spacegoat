@@ -584,6 +584,48 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
       lv_refr_now(disp);
       save(dir, name, rgb, w, h);
     }
+    /* The board's own lines (spec/device.md 9.5: every screen says that cards from the network are on), each and
+     * both, over the longest views and the status: each one whole, on a line of its own, and nothing else pushed off
+     * the screen. */
+    {
+      const char *dev = sg_text_of((sg_lang)lang, SG_T_DEV_MODE), *net = sg_text_of((sg_lang)lang, SG_T_NET_BADGE);
+      const char *pairs[3][2] = {{dev, NULL}, {NULL, net}, {dev, net}};
+      unsigned p, k, j, want;
+      for (p = 0; p < 3; p++) {
+        for (k = 0; k < 3; k++) {
+          lv_obj_t *found[3];
+          const char *expect[2];
+          sg_status s;
+          if (k < 2) v = longest_view(k ? SG_SHAPE_CONSTELLATION : SG_SHAPE_BODIES, 5);
+          else {
+            status_of(&s, SG_LEVEL_DECISION_PENDING, SG_LABEL_DECISIONS_PENDING, 12345678u, 0);
+            sg_view_from_status(&s, (sg_lang)lang, &v);
+          }
+          sg_view_set_notices(pairs[p][0], pairs[p][1]);
+          sg_view_forget();
+          snprintf(name, sizeof name, "view-%s-notice-%u-%u", lang == SG_LANG_EN ? "en" : "tr", p, k);
+          failures += check_view(disp, &v, SG_LEVEL_DECISION_PENDING, LONG_NAME, SG_VIEW_SEGMENTS_MAX, name, w, h, lang, drawn);
+          want = 0;
+          if (pairs[p][0]) expect[want++] = pairs[p][0];
+          if (pairs[p][1]) expect[want++] = pairs[p][1];
+          if (collect(lv_display_get_screen_active(disp), "notice", found, 3, 0) != want) {
+            printf("NOT EVERY NOTICE IS ON THE SCREEN %dx%d %s\n", w, h, name);
+            failures++;
+            continue;
+          }
+          for (j = 0; j < want; j++) {
+            const char *own = lv_obj_get_user_data(found[j]);
+            if (strcmp(own, "notice") != 0 || strcmp(lv_label_get_text(found[j]), expect[j]) != 0) {
+              printf("A NOTICE IS NOT WHOLE %dx%d %s: \"%s\"\n", w, h, name, lv_label_get_text(found[j]));
+              failures++;
+            }
+          }
+          lv_refr_now(disp);
+          if (k == 0) save(dir, name, rgb, w, h);
+        }
+      }
+      sg_view_set_notices(NULL, NULL);
+    }
     /* The status as a view, for every level and label, with long items. */
     {
       sg_status s;

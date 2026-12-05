@@ -25,11 +25,12 @@ void sg_view_draw(const sg_view *v, sg_level status_level, const char *company, 
 /* Forgets where the particles stand and what was drawn: the next sg_view_draw builds everything and puts every
  * particle at its point at once. */
 void sg_view_forget(void);
-/* A line of the board's own that stands on every view until it is set again, at the top on the right, in the
- * attention colour: that cards from the network are on (spec/device.md, section 9.5, "every screen says so"). NULL or
- * "": none. Copied; at most SG_VIEW_NOTICE_MAX bytes are kept, and a longer text is cut where it is drawn. */
+/* Up to two lines of the board's own that stand on every view until they are set again, each whole on a line of its
+ * own across the top, in the attention colour, as the board's other screens draw them: that storage is not
+ * protected (a development build) and that cards from the network are on (spec/device.md, section 9.5, "every
+ * screen says so"). NULL or "": none. Copied; at most SG_VIEW_NOTICE_MAX bytes of each are kept. */
 #define SG_VIEW_NOTICE_MAX 160
-void sg_view_set_notice(const char *text);
+void sg_view_set_notices(const char *first, const char *second);
 /* The language the board writes a number in beside a shape ("%62" in Turkish, "62%" in English). Turkish until set. */
 void sg_view_set_lang(sg_lang lang);
 

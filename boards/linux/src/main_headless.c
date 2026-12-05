@@ -7,10 +7,11 @@
  * Inputs are lines on standard input, one acted on per turn: focus, select, tap, hold, touch X Y, short, long,
  * swipe left (a finger drawn from right to left), swipe right, quit.
  * The end of the input is not the end of the program: it runs until "quit" or a signal.
- * Standard output: "screen <name>" when the screen becomes another one, "frame <n>" for every change of what is
- * drawn (a countdown, a flashing frame) and with --shots one PPM image per frame, "tone <bits>", "erased",
- * "view <id>" when another view stands on the status screen ("status" or a card's id) and "view -" when the
- * status screen is not up.
+ * Standard output, when what a turn drew is not what the turn before drew: "view <id>" when it drew that view
+ * ("status" or a card's id), "screen <name>" when it drew another screen (the screen's name, "status-critical" for
+ * the status screen of a critical level, "menu", "setup"). Also "frame <n>" for every change of what is on the
+ * glass (a countdown, a flashing frame, a moving view) and with --shots one PPM image per frame, "tone <bits>",
+ * "erased".
  */
 #include <fcntl.h>
 #include <stdio.h>
@@ -52,8 +53,7 @@ int main(int argc, char **argv) {
   int w = 800, h = 480, i, frames = 0;
   size_t used = 0;
   int skipping = 0, input_open = 1;
-  const char *screen = "";
-  char view[SG_VIEW_ID_MAX + 1] = "";
+  char drawn[64] = "";
   uint8_t *rgb;
   lv_display_t *disp;
   uint64_t last = 0;
@@ -138,9 +138,9 @@ int main(int argc, char **argv) {
     sg_app_turn(&input);
     lv_timer_handler();
     lv_refr_now(disp);
-    if (strcmp(view, sg_app_view_id()) != 0) {
-      snprintf(view, sizeof view, "%s", sg_app_view_id());
-      printf("view %s\n", view[0] ? view : "-");
+    if (strcmp(drawn, sg_app_drawn()) != 0) {
+      snprintf(drawn, sizeof drawn, "%s", sg_app_drawn());
+      printf("%s\n", drawn);
       fflush(stdout);
     }
     sum = frame_sum(rgb, (size_t)(w * h) * 3u);
@@ -148,10 +148,6 @@ int main(int argc, char **argv) {
       char where[64] = "";
       last = sum;
       frames++;
-      if (strcmp(screen, sg_app_screen_name()) != 0) {
-        screen = sg_app_screen_name();
-        printf("screen %s\n", screen);
-      }
       printf("frame %d%s%s\n", frames, sg_ui_overflowing(where, sizeof where) ? " DOES-NOT-FIT " : "", where);
       fflush(stdout);
       if (shots) {

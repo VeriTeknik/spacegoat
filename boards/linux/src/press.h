@@ -43,8 +43,9 @@ sg_raw_input sg_press_tick(sg_press *press, uint64_t now_ms);
  * the screen changes. */
 sg_input sg_press_meaning(sg_raw_kind kind, int has_primary, int has_secondary, int hit, int *focus_secondary);
 /* What an input does while views turn on the status screen (spec/device.md, sections 8.1 and 10.5): SG_IN_PRIMARY
- * is the next view, SG_IN_SECONDARY the previous one. A swipe from right to left, a key that chooses and a long press
- * of a single button are the next view; a swipe from left to right the previous one; anything else turns nothing. */
+ * is the next view, SG_IN_SECONDARY the previous one. A swipe from right to left, a key that chooses (Enter) and a
+ * long press of a single button are the next view; a swipe from left to right and the key that moves the focus (Tab,
+ * the arrows) the previous one; anything else turns nothing. A single button has no way back. */
 sg_input sg_press_view_input(sg_raw_kind kind);
 /* The device went away while it was held: nothing was pressed. */
 void sg_press_drop(sg_press *press);

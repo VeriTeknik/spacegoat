@@ -5,7 +5,8 @@
 It runs `sg-display-headless` from the build directory against a stand-in hub (HTTPS on 127.0.0.1, with a
 certificate made for the run by `openssl`) and plays the card service on the display's card socket. The state
 directory is written as a device that is paired and whose company was confirmed, so the status comes at once.
-What is checked is the order of the views as the program says it on standard output (`view <id>`).
+What is checked is what the program says it drew, frame by frame, on standard output: `view <id>` when it drew that
+view, `screen <name>` when it drew one of its other screens (`status-critical`, `menu`, `offline`, ...).
 
 On Linux the display asks for a status only when the system calls its clock synchronised; on a machine where it is
 not, the status never comes and this test says so instead of passing.
@@ -115,7 +116,7 @@ class Display:
         if views is not None:
             args += ["--views", views]
         self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.events = queue.Queue()  # (time, view id)
+        self.events = queue.Queue()  # (time, "view <id>" or "screen <name>")
         self.err = []
         threading.Thread(target=self._out, daemon=True).start()
         threading.Thread(target=self._err, daemon=True).start()
@@ -125,8 +126,8 @@ class Display:
     def _out(self):
         for raw in self.proc.stdout:
             line = raw.decode(errors="replace").strip()
-            if line.startswith("view "):
-                self.events.put((time.monotonic(), line[5:]))
+            if line.startswith("view ") or line.startswith("screen "):
+                self.events.put((time.monotonic(), line))
 
     def _err(self):
         for raw in self.proc.stderr:
@@ -139,22 +140,32 @@ class Display:
         self.proc.stdin.write(line.encode() + b"\n")
         self.proc.stdin.flush()
 
-    def next_view(self, seconds):
-        """The next view that takes the screen within `seconds`: (time, id), or (None, None)."""
+    def next_drawn(self, seconds):
+        """The next thing drawn in place of the last within `seconds`: (time, "view <id>" or "screen <name>")."""
         try:
             return self.events.get(timeout=seconds)
         except queue.Empty:
             return None, None
 
+    def next_view(self, seconds):
+        """The next thing drawn within `seconds` as (time, view id); the id is None when it was not a view, and both
+        are None when nothing was drawn."""
+        at, what = self.next_drawn(seconds)
+        if what is None:
+            return None, None
+        return at, what[5:] if what.startswith("view ") else None
+
     def until(self, wanted, seconds):
-        """Waits for view `wanted`; returns its time and the views seen on the way."""
+        """Waits for view `wanted`; returns its time and the views seen on the way (other screens as "screen ...").
+        `wanted` may also be "screen <name>"."""
         end, seen = time.monotonic() + seconds, []
         while time.monotonic() < end:
-            at, view = self.next_view(end - time.monotonic())
-            if view is None:
+            at, what = self.next_drawn(end - time.monotonic())
+            if what is None:
                 break
-            seen.append(view)
-            if view == wanted:
+            item = what[5:] if what.startswith("view ") else what
+            seen.append(item)
+            if item == wanted:
                 return at, seen
         return None, seen
 
@@ -215,6 +226,24 @@ def main():
             d.say("select")
             _, view = d.next_view(3)
             check("a key that chooses is the next view", view == "status")
+            d.say("focus")
+            _, view = d.next_view(3)
+            check("the key that moves the focus (Tab, the arrows) is the previous view", view == "b")
+            d.say("select")
+            _, view = d.next_view(3)
+            check("and Enter the next again", view == "status")
+            # The menu stands in front of the views: no view is drawn while it is open, the turn does not go on
+            # behind it, and when it closes the status comes first.
+            d.say("hold")
+            _, what = d.next_drawn(3)
+            check("a hold draws the menu, not a view", what == "screen menu")
+            _, what = d.next_drawn(11)
+            check("nothing else is drawn while the menu is open, for longer than a turn", what is None)
+            d.say("select")  # the focus starts on "close"
+            _, what = d.next_drawn(3)
+            check("when the menu closes the first view drawn is the status", what == "view status")
+            _, what = d.next_drawn(7)
+            check("and it stands for its whole time", what is None)
         finally:
             d.close()
         said = [line for line in d.err if "views" in line]
@@ -241,21 +270,23 @@ def main():
             while not any(level == "critical" for _, level in hub.served) and time.monotonic() < end:
                 time.sleep(0.05)
             critical = [t for t, level in hub.served if level == "critical"]
-            at, view = d.next_view(3)
-            check("critical: the status takes the screen at once", bool(critical) and view == "status" and at - critical[0] < 1.0)
+            at, what = d.next_drawn(3)
+            check("critical: the critical status screen is drawn at once", bool(critical) and what == "screen status-critical" and at - critical[0] < 1.0)
             d.say("select")
             d.say("swipe left")
-            at, view = d.next_view(12)
-            check("and no card is drawn while it is critical, not even by hand", view is None)
+            d.say("focus")
+            at, what = d.next_drawn(12)
+            check("and nothing else is drawn while it is critical, no view and no card, not even by hand", what is None)
             hub.level = "calm"
             served = len(hub.served)
             end = time.monotonic() + 10
             while not any(level == "calm" for _, level in hub.served[served:]) and time.monotonic() < end:
                 time.sleep(0.05)
-            time.sleep(0.5)
+            _, what = d.next_drawn(3)
+            check("calm again: the status is drawn as a view", what == "view status")
             d.say("select")
             _, view = d.next_view(3)
-            check("calm again: the views turn again, from the status", view == "b")
+            check("and the views turn again, from the status", view == "b")
         finally:
             d.close()
 

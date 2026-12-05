@@ -140,6 +140,7 @@ jobs:
           ./build/shots
           ./build/store_test
           ./build/press_test
+          ./build/config_test
           ./build/setup_form_test
           ./build/status_view_test
       - name: Views take turns on the display, against a stand-in hub and card service

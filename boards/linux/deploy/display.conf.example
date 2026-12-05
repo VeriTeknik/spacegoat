@@ -23,6 +23,6 @@ lang = tr
 # follow any one id; it is the time of every view. At most 12 ids. Without this line the status comes first and
 # then every card in the order of its id, 9 seconds each; a card this line does not name is not shown. A line the
 # device cannot read is said once in the journal and is not used. Views turn only while the level is calm or a
-# decision is pending. A swipe from right to left on a touch screen, or a key or button that chooses, shows the
-# next view; a swipe from left to right the one before.
+# decision is pending. A swipe from right to left on a touch screen, Enter, or a long press of a button shows the
+# next view; a swipe from left to right, Tab or an arrow key the one before.
 # views = status quota build:12

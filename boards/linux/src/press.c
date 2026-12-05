@@ -103,6 +103,9 @@ sg_input sg_press_view_input(sg_raw_kind kind) {
     case SG_RAW_SWIPE_NEXT:
     case SG_RAW_SELECT:
     case SG_RAW_BUTTON_LONG: return SG_IN_PRIMARY;
+    /* On a screen with two buttons this key is how a keyboard reaches the secondary one; with no focus to move, it
+     * is the secondary input itself. */
+    case SG_RAW_FOCUS_NEXT:
     case SG_RAW_SWIPE_PREV: return SG_IN_SECONDARY;
     default: return SG_IN_NONE;
   }

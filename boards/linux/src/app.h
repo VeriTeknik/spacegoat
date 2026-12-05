@@ -47,9 +47,10 @@ void sg_app_start(const sg_app_config *config);
 void sg_app_turn(const sg_raw_input *input);
 /* The name of the screen last drawn, for tests and logs. */
 const char *sg_app_screen_name(void);
-/* The id of the view on the status screen ("status" or a card's), or "" when the status screen is not up: for tests
- * and logs. */
-const char *sg_app_view_id(void);
+/* What the last turn drew, for tests: "view <id>" when it drew that view ("status" or a card's id), "screen <name>"
+ * when it drew another screen: the flow's screen name, "status-critical" for the status screen of a critical level,
+ * "menu", or "setup". */
+const char *sg_app_drawn(void);
 /* 1 after the device was erased: the program ends, and starts again as a new device. */
 int sg_app_finished(void);
 #endif

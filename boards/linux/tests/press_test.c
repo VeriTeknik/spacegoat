@@ -259,13 +259,14 @@ int main(void) {
   CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 800)) == SG_RAW_SWIPE_PREV);
 
   /* What turns the views while they turn: primary is the next view, secondary the previous one. A key or a button
-   * that chooses is the next view; a touch, a tap, a short press and a hold are not a turn. */
+   * that chooses is the next view; the key that moves the focus to the secondary button on the other screens (Tab,
+   * the arrows) is the previous one; a touch, a tap, a short press and a hold are not a turn. */
   CHECK(sg_press_view_input(SG_RAW_SELECT) == SG_IN_PRIMARY);
   CHECK(sg_press_view_input(SG_RAW_BUTTON_LONG) == SG_IN_PRIMARY);
+  CHECK(sg_press_view_input(SG_RAW_FOCUS_NEXT) == SG_IN_SECONDARY);
   CHECK(sg_press_view_input(SG_RAW_TOUCH) == SG_IN_NONE);
   CHECK(sg_press_view_input(SG_RAW_TAP) == SG_IN_NONE);
   CHECK(sg_press_view_input(SG_RAW_BUTTON_SHORT) == SG_IN_NONE);
-  CHECK(sg_press_view_input(SG_RAW_FOCUS_NEXT) == SG_IN_NONE);
   CHECK(sg_press_view_input(SG_RAW_HOLD) == SG_IN_NONE);
   CHECK(sg_press_view_input(SG_RAW_NONE) == SG_IN_NONE);
   /* On any other screen a swipe is nothing: it never answers a question, not even where a button is. */

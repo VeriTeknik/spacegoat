@@ -21,11 +21,11 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
-#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "app.h"
+#include "config.h"
 #include "input_evdev.h"
 #include "press.h"
 #include "tone_alsa.h"
@@ -101,104 +101,34 @@ static void *watcher(void *arg) {
   return NULL;
 }
 
-static char *trim(char *s) {
-  char *end;
-  while (*s == ' ' || *s == '\t') s++;
-  end = s + strlen(s);
-  while (end > s && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\n' || end[-1] == '\r')) *--end = 0;
-  return s;
-}
-
-/* 0 when the file was read and holds a hub address that fits; what is wrong is said on the screen, not here. */
-/* What a configuration file said, kept apart until the whole file was read: a file that is refused changes
- * nothing, not its hub and not its sound. */
-typedef struct {
-  sg_hub_config hub;
-  sg_lang lang;
-  char sound[64], button[96], touch[96];
-  int32_t touch_range[4];
-  int have_touch_range;
-  char views[SG_ROTATION_LINE_MAX + 1]; /* as written; the loop reads it, and says so once when it cannot */
-  int have_views;
-} settings;
-
-/* `line` starts with `key`, as a key: only spaces or tabs, then `=`, after it. */
-static int is_key(const char *line, const char *key) {
-  size_t n = strlen(key);
-  while (*line == ' ' || *line == '\t') line++;
-  if (strncmp(line, key, n) != 0) return 0;
-  for (line += n; *line == ' ' || *line == '\t'; line++) {}
-  return *line == '=';
-}
-
-static int read_config(const char *path, settings *config) {
+/* What a configuration file said (config.c), kept apart until the whole file was read: a file that is refused
+ * changes nothing, not its hub and not its sound. 0 when the file was read and holds a hub address that fits; what
+ * is wrong is said on the screen, not here. */
+static int read_config(const char *path, sg_settings *config) {
   /* Not followed if it is a link, not waited for if it is a pipe, and not believed if anyone but root could have
    * written it: this file says which server the device trusts. */
   int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
   struct stat st;
-  FILE *f;
-  /* Room for the longest views line the core reads, its key and the spaces around it. */
-  char line[1024];
-  int have_hub = 0, skipping = 0;
-  if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 022) != 0 || st.st_size > 4096) {
+  char text[SG_CONFIG_MAX + 1];
+  size_t got = 0;
+  if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 022) != 0 || st.st_size > SG_CONFIG_MAX) {
     fprintf(stderr, "sg: %s must be a small plain file owned by root that no one else can write\n", path);
     if (fd >= 0) close(fd);
     return -1;
   }
-  f = fdopen(fd, "r");
-  if (!f) {
-    close(fd);
-    return -1;
-  }
-  while (fgets(line, sizeof line, f)) {
-    char *eq, *key, *value;
-    /* A line longer than the buffer is dropped whole: its tail is not a line of its own. */
-    int whole = strchr(line, '\n') != NULL || feof(f);
-    if (skipping || !whole) {
-      /* A views line too long to be read is still a views line that the device does not read: it is said. */
-      if (!skipping && is_key(line, "views")) {
-        config->views[0] = 0;
-        config->have_views = 1;
-      }
-      skipping = !whole;
-      continue;
+  /* One byte more than a file may have: a file that grew after it was looked at is refused, not cut. */
+  while (got < sizeof text) {
+    ssize_t n = read(fd, text + got, sizeof text - got);
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0) {
+      close(fd);
+      return -1;
     }
-    eq = strchr(line, '=');
-    if (!eq || trim(line)[0] == '#') continue;
-    *eq = 0;
-    key = trim(line);
-    value = trim(eq + 1);
-    if (strcmp(key, "hub") == 0) {
-      /* An address too long for its place is refused, never cut: a cut address is another address. */
-      if (strlen(value) >= sizeof config->hub.origin) { fclose(f); return -1; }
-      snprintf(config->hub.origin, sizeof config->hub.origin, "%s", value);
-      have_hub = 1;
-    } else if (strcmp(key, "lang") == 0) {
-      if (strcasecmp(value, "en") == 0) config->lang = SG_LANG_EN;
-      else if (strcasecmp(value, "tr") == 0) config->lang = SG_LANG_TR;
-      else fprintf(stderr, "sg: lang must be tr or en; tr is used\n");
-    } else if (strcmp(key, "sound") == 0) {
-      if (strlen(value) >= sizeof config->sound) { fclose(f); return -1; }
-      memcpy(config->sound, value, strlen(value) + 1);
-    } else if (strcmp(key, "button") == 0) {
-      if (strlen(value) >= sizeof config->button) { fclose(f); return -1; }
-      memcpy(config->button, value, strlen(value) + 1);
-    } else if (strcmp(key, "touch") == 0) {
-      if (strlen(value) >= sizeof config->touch) { fclose(f); return -1; }
-      memcpy(config->touch, value, strlen(value) + 1);
-    } else if (strcmp(key, "views") == 0) {
-      /* Never cut: a cut line is another line. One that is too long is kept empty, which the loop refuses and says. */
-      config->have_views = 1;
-      if (strlen(value) > SG_ROTATION_LINE_MAX) config->views[0] = 0;
-      else memcpy(config->views, value, strlen(value) + 1);
-    } else if (strcmp(key, "touch_range") == 0) {
-      /* A range that is not four numbers is not half used: the panel's own range stands, and it is said. */
-      config->have_touch_range = sg_touch_range_parse(value, config->touch_range) == 0;
-      if (!config->have_touch_range) fprintf(stderr, "sg: touch_range must be four numbers (left right top bottom); it is not used\n");
-    }
+    if (n == 0) break;
+    got += (size_t)n;
   }
-  fclose(f);
-  return have_hub ? 0 : -1;
+  close(fd);
+  return sg_config_parse(text, got, config);
 }
 
 int main(int argc, char **argv) {
@@ -217,7 +147,7 @@ int main(int argc, char **argv) {
   /* A missing or wrong configuration leaves the address empty: the program still starts, and says so on its
    * screen, where the person who set it up is looking. */
   {
-    settings read;
+    sg_settings read;
     memset(&read, 0, sizeof read);
     if (read_config(conf, &read) == 0) {
       config.hub = read.hub;
