@@ -488,6 +488,9 @@ static void save(const char *dir, const char *name, const uint8_t *rgb, int w, i
 }
 
 #define VIEW_T 4.25f
+/* The most a name may move in 100 ms, in pixels: as far as a body on the outside of its orbit goes in that time at
+ * 1024x768, and a little. */
+#define LABEL_STEP 8u
 
 /* Draws `v` and checks it: everything fits, and every part it has is on the screen. */
 static int check_view(lv_display_t *disp, const sg_view *v, sg_level level, const char *company, unsigned count, const char *what, int w, int h,
@@ -528,9 +531,18 @@ static int check_view(lv_display_t *disp, const sg_view *v, sg_level level, cons
     failures++;
   }
   /* The line as it is drawn: the view's own, without the marks (cut only when it had to give way). */
-  if (!sg_ui_text_of("line", got, sizeof got) || (count_of(disp, "line-cut") == 0 && strcmp(got, v->line) != 0)) {
-    printf("THE LINE IS NOT THE VIEW'S %dx%d %s: \"%s\"\n", w, h, what, got);
-    failures++;
+  /* A space the drawer made unbreakable is still the view's space. */
+  {
+    int have = sg_ui_text_of("line", got, sizeof got);
+    char *nb;
+    while (have && (nb = strstr(got, "\xC2\xA0")) != NULL) {
+      *nb = ' ';
+      memmove(nb + 1, nb + 2, strlen(nb + 2) + 1);
+    }
+    if (!have || (count_of(disp, "line-cut") == 0 && strcmp(got, v->line) != 0)) {
+      printf("THE LINE IS NOT THE VIEW'S %dx%d %s: \"%s\"\n", w, h, what, got);
+      failures++;
+    }
   }
   return failures;
 }
@@ -843,6 +855,73 @@ static int emphasis_lightness(lv_display_t *disp, const uint8_t *rgb, int w, con
 
 static int intersect(const lv_area_t *a, const lv_area_t *b) { return a->x1 <= b->x2 && b->x1 <= a->x2 && a->y1 <= b->y2 && b->y1 <= a->y2; }
 
+/* How far apart two rectangles are: 0 when they touch or meet. */
+static double apart(const lv_area_t *a, const lv_area_t *b) {
+  double dx = a->x2 < b->x1 ? b->x1 - a->x2 : b->x2 < a->x1 ? a->x1 - b->x2 : 0;
+  double dy = a->y2 < b->y1 ? b->y1 - a->y2 : b->y2 < a->y1 ? a->y1 - b->y2 : 0;
+  return sqrt(dx * dx + dy * dy);
+}
+
+/* The rectangle each name and its number take together, in the order of the shape's bodies or nodes. */
+static unsigned label_blocks(lv_display_t *disp, lv_area_t *blocks) {
+  lv_obj_t *names[SG_SHAPE_LABELS_MAX], *values[SG_SHAPE_LABELS_MAX];
+  unsigned n, k;
+  lv_obj_update_layout(lv_display_get_screen_active(disp));
+  n = collect(lv_display_get_screen_active(disp), "shape-name", names, SG_SHAPE_LABELS_MAX, 0);
+  if (n > SG_SHAPE_LABELS_MAX || collect(lv_display_get_screen_active(disp), "shape-value", values, SG_SHAPE_LABELS_MAX, 0) != n) return 0;
+  for (k = 0; k < n; k++) {
+    lv_area_t value;
+    lv_obj_get_coords(names[k], &blocks[k]);
+    lv_obj_get_coords(values[k], &value);
+    if (value.x1 < blocks[k].x1) blocks[k].x1 = value.x1;
+    if (value.x2 > blocks[k].x2) blocks[k].x2 = value.x2;
+    if (value.y1 < blocks[k].y1) blocks[k].y1 = value.y1;
+    if (value.y2 > blocks[k].y2) blocks[k].y2 = value.y2;
+  }
+  return n;
+}
+
+/* The names on the screen against the shapes: two names never meet, and (`full`) no name is on any shape or nearer
+ * another shape than its own. Each fault is printed with `what`; their number. */
+static int label_faults(lv_display_t *disp, unsigned want, int full, const char *what, int w, int h) {
+  lv_area_t blocks[SG_SHAPE_LABELS_MAX], shapes[SG_SHAPE_LABELS_MAX];
+  unsigned n = label_blocks(disp, blocks), k, j;
+  int faults = 0;
+  if (n != want) {
+    printf("NOT EVERY NAME IS DRAWN %dx%d %s\n", w, h, what);
+    return 1;
+  }
+  for (k = 0; k < n; k++) {
+    int32_t b[4];
+    if (!sg_view_shape_box(k, b)) {
+      printf("NO PLACE FOR SHAPE %u %dx%d %s\n", k, w, h, what);
+      return 1;
+    }
+    shapes[k] = (lv_area_t){b[0], b[1], b[2], b[3]};
+  }
+  for (k = 0; k < n; k++) {
+    for (j = k + 1; j < n; j++) {
+      if (intersect(&blocks[k], &blocks[j])) {
+        printf("TWO NAMES MEET %dx%d %s: %u and %u\n", w, h, what, k, j);
+        faults++;
+      }
+    }
+    if (!full) continue;
+    for (j = 0; j < n; j++) {
+      if (intersect(&blocks[k], &shapes[j])) {
+        printf("A NAME STANDS ON A SHAPE %dx%d %s: name %u on shape %u\n", w, h, what, k, j);
+        faults++;
+      }
+      if (j != k && apart(&blocks[k], &shapes[j]) <= apart(&blocks[k], &shapes[k])) {
+        printf("A NAME IS NOT BESIDE ITS OWN %dx%d %s: name %u is %.0f from its own, %.0f from %u\n", w, h, what, k, apart(&blocks[k], &shapes[k]),
+               apart(&blocks[k], &shapes[j]), j);
+        faults++;
+      }
+    }
+  }
+  return faults;
+}
+
 static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *drawn) {
   int failures = 0, lang;
   const int big = (w == 800 && h == 480) || (w == 1024 && h == 768);
@@ -916,7 +995,7 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
             printf("THE EMPHASIS CANNOT BE MEASURED %dx%d %s %s\n", w, h, ln, v.line);
             failures++;
           }
-        } else if (marked < rest - 30.0) {
+        } else if (marked < rest - 35.0) {
           printf("THE EMPHASISED WORD IS THE HARDEST TO READ %dx%d %s %s: lightness %.1f against %.1f\n", w, h, ln, v.line, marked, rest);
           failures++;
         }
@@ -952,58 +1031,84 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
         failures++;
       }
     }
-    /* Names stand beside their bodies and nodes, never on them and never on each other. */
+    /* Names stand beside their own bodies and nodes: nearer their own than any other, on no shape, never on each
+     * other, wherever the bodies are on their orbit. */
     {
-      static const unsigned counts[2][3] = {{1, 3, 6}, {2, 4, 7}};
-      static const float times[] = {0.0f, VIEW_T, 9.0f, 17.5f, 23.0f, 31.0f, 38.6f, 44.0f, 52.5f};
-      unsigned kind, c, k, j, t;
+      unsigned kind, c, t;
       for (kind = 0; kind < 2; kind++)
-        for (c = 0; c < 3; c++)
-          for (t = 0; t < sizeof times / sizeof times[0]; t++) {
-            lv_obj_t *names[SG_SHAPE_LABELS_MAX], *values[SG_SHAPE_LABELS_MAX];
-            lv_area_t blocks[SG_SHAPE_LABELS_MAX];
-            unsigned n;
+        for (c = kind ? 2 : 1; c <= (kind ? SG_VIEW_NODES_MAX : SG_VIEW_BODIES_MAX); c++)
+          for (t = 0; t < 12; t++) {
+            const float at = (float)t * 5.0f + 1.3f;
+            char what[64];
             v = longest_view(kind ? SG_SHAPE_CONSTELLATION : SG_SHAPE_BODIES, t % 2 ? 5 : 0);
-            v.shape.count = (uint8_t)counts[kind][c];
+            v.shape.count = (uint8_t)c;
             sg_view_forget();
-            sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", times[t], 300, 0, 3);
+            sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", at, 300, 0, 3);
             (*drawn)++;
-            lv_obj_update_layout(lv_display_get_screen_active(disp));
-            n = collect(lv_display_get_screen_active(disp), "shape-name", names, SG_SHAPE_LABELS_MAX, 0);
-            if (n != counts[kind][c] || collect(lv_display_get_screen_active(disp), "shape-value", values, SG_SHAPE_LABELS_MAX, 0) != n) {
-              printf("NOT EVERY NAME IS DRAWN %dx%d\n", w, h);
-              failures++;
-              continue;
-            }
-            for (k = 0; k < n; k++) {
-              lv_area_t value;
-              lv_obj_get_coords(names[k], &blocks[k]);
-              lv_obj_get_coords(values[k], &value);
-              if (value.x1 < blocks[k].x1) blocks[k].x1 = value.x1;
-              if (value.x2 > blocks[k].x2) blocks[k].x2 = value.x2;
-              if (value.y1 < blocks[k].y1) blocks[k].y1 = value.y1;
-              if (value.y2 > blocks[k].y2) blocks[k].y2 = value.y2;
-            }
-            for (k = 0; k < n; k++) {
-              int32_t own[4];
-              for (j = k + 1; j < n; j++) {
-                if (intersect(&blocks[k], &blocks[j])) {
-                  printf("TWO NAMES MEET %dx%d %s of %u at %.1f s: %u and %u\n", w, h, kind ? "nodes" : "bodies", n, (double)times[t], k, j);
-                  failures++;
-                }
-              }
-              if (big && sg_view_shape_box(k, own)) {
-                lv_area_t shape = {own[0], own[1], own[2], own[3]};
-                if (intersect(&blocks[k], &shape)) {
-                  printf("A NAME STANDS ON ITS SHAPE %dx%d %s of %u at %.1f s: %u\n", w, h, kind ? "nodes" : "bodies", n, (double)times[t], k);
-                  failures++;
-                }
-              } else if (big) {
-                printf("NO PLACE FOR SHAPE %u %dx%d\n", k, w, h);
-                failures++;
-              }
-            }
+            snprintf(what, sizeof what, "%s of %u at %.1f s", kind ? "nodes" : "bodies", c, (double)at);
+            failures += label_faults(disp, c, big, what, w, h);
           }
+    }
+    /* Short names have room around them and are not cut: three bodies, four nodes. */
+    if (big) {
+      static const char *const everyday[] = {"web-1", "db-1", "dosya", "yedek", "media", "edge", "cache"};
+      unsigned kind;
+      for (kind = 0; kind < 2; kind++) {
+        lv_obj_t *names[SG_SHAPE_LABELS_MAX];
+        unsigned n, k, c = kind ? 4 : 3;
+        v = plain_view("disks", SG_VIEW_LOCAL, kind ? SG_SHAPE_CONSTELLATION : SG_SHAPE_BODIES, lang);
+        v.shape.count = (uint8_t)c;
+        for (k = 0; k < c; k++) {
+          v.shape.bodies[k].fill = (uint8_t)(20 * k);
+          v.shape.bodies[k].size = 2;
+          v.shape.nodes[k].count = (uint16_t)(30 * k);
+          if (kind) snprintf(v.shape.nodes[k].name, sizeof v.shape.nodes[k].name, "%s", everyday[k]);
+          else snprintf(v.shape.bodies[k].name, sizeof v.shape.bodies[k].name, "%s", everyday[k]);
+        }
+        sg_view_forget();
+        sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 300, 0, 3);
+        (*drawn)++;
+        lv_obj_update_layout(lv_display_get_screen_active(disp));
+        n = collect(lv_display_get_screen_active(disp), "shape-name", names, SG_SHAPE_LABELS_MAX, 0);
+        for (k = 0; k < n && k < SG_SHAPE_LABELS_MAX; k++) {
+          if (strcmp(lv_label_get_text(names[k]), everyday[k]) != 0) {
+            printf("A NAME IS CUT WITH ROOM AROUND IT %dx%d %s: \"%s\"\n", w, h, kind ? "nodes" : "bodies", lv_label_get_text(names[k]));
+            failures++;
+          }
+        }
+      }
+    }
+    /* A number stays with its word: the paused sentence breaks before its parenthesis, not inside it. */
+    if (big) {
+      lv_obj_t *line;
+      status_of(&s, SG_LEVEL_UNKNOWN, SG_LABEL_MONITORING_PAUSED, 7, 0);
+      sg_view_from_status(&s, (sg_lang)lang, &v);
+      sg_view_forget();
+      sg_view_draw(&v, SG_LEVEL_UNKNOWN, "Example Ltd", VIEW_T, 0, 0, 1);
+      (*drawn)++;
+      lv_refr_now(disp);
+      line = the_one(disp, "line", &a);
+      if (line) {
+        const lv_font_t *font = lv_obj_get_style_text_font(line, 0);
+        int32_t lh = lv_font_get_line_height(font), lo = w, hi = -1, x, y;
+        const char *group = strchr(v.line, '(');
+        lv_point_t size;
+        if (group && lv_area_get_height(&a) >= 2 * lh) {
+          lv_text_get_size(&size, group, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+          for (y = a.y2 - lh + 1; y <= a.y2; y++)
+            for (x = a.x1; x <= a.x2; x++) {
+              const uint8_t *p = rgb + 3 * (y * w + x);
+              if (p[0] < 60 && p[1] < 60 && p[2] < 60) continue;
+              if (x < lo) lo = x;
+              if (x > hi) hi = x;
+            }
+          if (hi - lo + 1 < size.x - lh / 4) {
+            printf("A NUMBER IS PARTED FROM ITS WORD %dx%d %s: the last line is %d pixels wide, \"%s\" is %d\n", w, h, ln, (int)(hi - lo + 1), group,
+                   (int)size.x);
+            failures++;
+          }
+        }
+      }
     }
     /* The figures leave room above the progress bar: half a label's height at least. */
     {
@@ -1037,6 +1142,39 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
           printf("THE FIGURES SIT ON THE BAR %dx%d %s: %d pixels between, a label is %d high\n", w, h, ln, (int)(bar.y1 - lowest - 1), (int)label_h);
           failures++;
         }
+      }
+    }
+  }
+  /* Names move with their bodies and never jump: for one to six bodies, over a whole period in steps of 100 ms, no
+   * name moves more than LABEL_STEP pixels from one step to the next, and at every step the names stand as the still
+   * frames above say they must. */
+  if (big) {
+    unsigned which, step, k, worst = 0;
+    for (which = 0; which < SG_VIEW_BODIES_MAX; which++) {
+      lv_area_t before[SG_SHAPE_LABELS_MAX], now[SG_SHAPE_LABELS_MAX];
+      sg_view v = longest_view(SG_SHAPE_BODIES, 5);
+      unsigned n;
+      v.shape.count = (uint8_t)(which + 1);
+      sg_view_forget();
+      sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", 0.0f, 300, 0, 3);
+      n = label_blocks(disp, before);
+      for (step = 1; step <= 600; step++) {
+        char what[64];
+        sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", (float)step * 0.1f, 300, 0, 3);
+        (*drawn)++;
+        if (label_blocks(disp, now) != n) break;
+        snprintf(what, sizeof what, "bodies of %u at %.1f s, moving", v.shape.count, (double)step * 0.1);
+        failures += label_faults(disp, n, 1, what, w, h);
+        for (k = 0; k < n; k++) {
+          unsigned dx = (unsigned)abs((int)(now[k].x1 - before[k].x1)), dy = (unsigned)abs((int)(now[k].y1 - before[k].y1));
+          unsigned d = dx > dy ? dx : dy;
+          if (d > worst) worst = d;
+          before[k] = now[k];
+        }
+      }
+      if (!n || step <= 600 || worst > LABEL_STEP) {
+        printf("A NAME JUMPS %dx%d with %u bodies: %u pixels in 100 ms\n", w, h, v.shape.count, worst);
+        failures++;
       }
     }
   }

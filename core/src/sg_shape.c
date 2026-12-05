@@ -66,14 +66,15 @@ static void set(sg_point *out, float x, float y, float z, float size, sg_tone to
 
 /* ---- the shapes ---- */
 
-/* One whole that breathes slowly, and is restless when its level is not calm. */
+/* One whole that breathes slowly, every particle with it, so that it stays round; restless when its level is not
+ * calm. */
 static void sphere(const sg_view *v, unsigned i, unsigned n, float tt, sg_point *out) {
   float x, y, z, b, restless = 0.0f, h = hash01(i);
   fib(i, n, &x, &y, &z);
   turn_y(&x, &z, tt * 2.0f * W);
   if (v->source == SG_VIEW_SERVICE && v->tone == SG_TONE_ATTENTION) restless = 0.07f;
   if (v->source == SG_VIEW_SERVICE && v->tone == SG_TONE_CRITICAL) restless = 0.16f;
-  b = 0.85f * (1.0f + 0.05f * sinf(tt * 12.0f * W + y * 3.0f) + restless * h * sinf(tt * 86.0f * W + (float)(i & 1023u)));
+  b = 0.85f * (1.0f + 0.05f * sinf(tt * 12.0f * W) + restless * h * sinf(tt * 86.0f * W + (float)(i & 1023u)));
   set(out, x * b, y * b, z * b, 1.6f, tone_at(v, 0), h < 0.8f);
 }
 

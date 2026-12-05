@@ -433,6 +433,11 @@ static void test_labels_know_their_clusters(void) {
     }
     CHECK_INT(got, c);
     CHECK_INT(outside, 0);
+    for (k = 0; k < c; k++) {
+      CHECK(isfinite(labels[k].cx) && isfinite(labels[k].cy) && isfinite(labels[k].reach));
+      CHECK(fabsf(labels[k].cx) <= SG_SHAPE_X_MAX && fabsf(labels[k].cy) <= SG_SHAPE_Y_MAX);
+      CHECK(labels[k].reach > 0.0f && fabsf(labels[k].cx) + labels[k].reach <= SG_SHAPE_X_MAX && fabsf(labels[k].cy) + labels[k].reach <= SG_SHAPE_Y_MAX);
+    }
     for (k = 0; k < c; k++) CHECK(most[k] > labels[k].reach * 0.8f && labels[k].y < labels[k].cy - labels[k].reach);
   }
   v = view_of(SG_SHAPE_CONSTELLATION, SG_VIEW_LOCAL);
@@ -456,7 +461,31 @@ static void test_labels_know_their_clusters(void) {
     }
     CHECK_INT(got, c);
     CHECK_INT(outside, 0);
+    for (k = 0; k < c; k++) {
+      CHECK(isfinite(labels[k].cx) && isfinite(labels[k].cy) && isfinite(labels[k].reach));
+      CHECK(fabsf(labels[k].cx) <= SG_SHAPE_X_MAX && fabsf(labels[k].cy) <= SG_SHAPE_Y_MAX);
+      CHECK(labels[k].reach > 0.0f && fabsf(labels[k].cx) + labels[k].reach <= SG_SHAPE_X_MAX && fabsf(labels[k].cy) + labels[k].reach <= SG_SHAPE_Y_MAX);
+    }
     for (k = 0; k < c; k++) CHECK(most[k] > labels[k].reach * 0.8f);
+  }
+}
+
+/* A calm sphere reads as round: it breathes as one, so at any moment it is as tall as it is wide. */
+static void test_calm_sphere_is_round(void) {
+  sg_view v = view_of(SG_SHAPE_SPHERE, SG_VIEW_SERVICE);
+  unsigned k, i;
+  for (k = 0; k < 20; k++) {
+    float t = (float)k * 2.9f + 0.3f, lo_x = 9.0f, hi_x = -9.0f, lo_y = 9.0f, hi_y = -9.0f, ratio;
+    sg_point p;
+    for (i = 0; i < 1500; i++) {
+      sg_shape_point(&v, i, 1500, t, &p);
+      lo_x = fminf(lo_x, p.x);
+      hi_x = fmaxf(hi_x, p.x);
+      lo_y = fminf(lo_y, p.y);
+      hi_y = fmaxf(hi_y, p.y);
+    }
+    ratio = (hi_y - lo_y) / (hi_x - lo_x);
+    CHECK(ratio > 0.98f && ratio < 1.02f);
   }
 }
 
@@ -517,6 +546,7 @@ void test_shapes(void) {
   test_row_not_ok_steps_are_dim();
   test_labels_name_bodies_and_nodes();
   test_labels_know_their_clusters();
+  test_calm_sphere_is_round();
   test_same_input_same_output();
   test_large_t_is_the_same_shape();
 }
