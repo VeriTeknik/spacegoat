@@ -152,6 +152,7 @@ jobs:
           ./build/config_test
           ./build/setup_form_test
           ./build/status_view_test
+          ./build/display_flip_test
       - name: The card command builds the bodies the device takes, and refuses what it refuses
         working-directory: boards/linux
         run: sh tests/card_cli_test.sh build

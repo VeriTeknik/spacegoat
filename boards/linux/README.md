@@ -273,7 +273,7 @@ Remove the file and restart to undo it; the setup network then opens, and a phon
 - Erasing a value removes its file; it does not overwrite the flash cells that held it.
 - The state directory is not made by the program on a device: the service manager makes it when the service starts. A directory that is missing (a volume that failed to mount) stops the device instead of turning it into a new one. The two development runners make their own.
 - `--ca FILE` (development) trusts that root instead of the system's roots, not beside them.
-- The display is drawn into one buffer without waiting for the screen's refresh: a change can be seen while it is drawn. For still screens that is nothing; it buys a loop that its own display cannot hold up.
+- The display has two buffers: a frame is drawn in the one that is not on the screen and shown when it is whole, by a page flip at the screen's next refresh. Drawing waits for that flip at most 100 ms. A screen that refuses a flip, or does not show one before the next frame is finished, is not asked again until the program restarts: frames then reach the buffer on the screen as they did with one buffer (every other one is drawn there, the rest are copied there when finished), and a change can be seen while it is drawn. The log says which way frames are shown.
 - Not tried on hardware yet: a touch screen, a GPIO button, any board other than a Raspberry Pi 3 with an HDMI screen at 1024x768. The sounds were seen to play on the sound devices but were not heard.
 - An HDMI screen that is unplugged, or changes its resolution, while the program runs stays dark until the service is restarted.
 - The program never sets the clock. It waits for the operating system to say the clock is synchronised.
