@@ -695,6 +695,20 @@ static void test_hub_ids_are_checked(void) {
   CHECK_INT(sg_rotation_parse("a hubx", &r), 0);
 }
 
+/* The example of the spec (10.5): the rotation `a status b` with two hub views. */
+static void test_the_spec_example(void) {
+  sg_rotation r;
+  static const char *const ids[] = {"b", "a"};
+  static const char *const hubs[] = {"hub-one", "hub-two"};
+  static const char *const calm[] = {S, "hub-one", "hub-two", "b", "a", S};
+  static const char *const pending[] = {S, "a", S, "hub-one", S, "hub-two", S, "b", S, "a"};
+  sg_rotation_live l = live_with(ids, 2, hubs, 2);
+  CHECK_INT(sg_rotation_parse("a status b", &r), 0);
+  CHECK(turn_is(&r, CALM, 0, &l, calm, 6));
+  CHECK_INT(sg_rotation_parse("a status b", &r), 0);
+  CHECK(turn_is(&r, PENDING, 0, &l, pending, 10));
+}
+
 void test_rotation(void) {
   test_calm_turns_in_order();
   test_default_9s_and_bounds_5_60();
@@ -713,4 +727,5 @@ void test_rotation(void) {
   test_hub_views_only_while_views_turn();
   test_hub_views_that_go();
   test_hub_ids_are_checked();
+  test_the_spec_example();
 }

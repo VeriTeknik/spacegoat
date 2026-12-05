@@ -432,7 +432,8 @@ typedef struct {
   uint8_t want_erase_confirmed, want_store_id, want_erase_code, want_store_confirmed, want_erase_pairing, want_wipe;
   /* Hub views: the board's memory for them (NULL: none are read) and the path in the device's language; whether the
    * memory holds views, when the last answer was taken, when the next request may start, the back-off, whether the
-   * wait is only the pace of an answer taken, and whether the request out is to be discarded when it comes back. */
+   * wait is the pace of an answer taken (the one wait a new language ends), and whether the request out is to be
+   * discarded when it comes back. */
   struct sg_hubviews *views;
   char views_path[sizeof SG_HUBVIEWS_PATH + 2];
   uint64_t views_taken_at, views_next_at;
@@ -481,8 +482,9 @@ const char *sg_flow_device_id(const sg_flow *f);
  * is the board's: sizeof (sg_hubviews), about 5.4 KB, in static storage that outlives the flow, never on a stack. It
  * is written by the flow only: the flow parses an answer straight into it, wipes it (zeroes, never frees) when the
  * views are dropped, and says through sg_flow_view when it may be drawn. Call again when the language changes: the
- * views held are dropped and a request that is out is discarded when it comes back. NULL, or a language that is
- * neither: no views are read, and what was held is dropped. 0, or -1 for a language that is neither.
+ * views held are dropped, a request that is out is discarded when it comes back, and the pace of the last answer,
+ * which was for the old path, is over (a back-off and the wait after a newer version run on). NULL, or a language
+ * that is neither: no views are read, and what was held is dropped. 0, or -1 for a language that is neither.
  *
  * Threads and lifetimes: every sg_flow_* call is made from one thread; a worker that sends the request only fills
  * its own buffers. The reply and its body handed to sg_flow_done need only live during that call: the flow keeps no
@@ -491,7 +493,9 @@ const char *sg_flow_device_id(const sg_flow *f);
  *
  * SG_JOB_VIEWS is the last in line: it is handed out only while the status screen stands (of a confirmed company,
  * with a status read within its time), when no stored write and no status read is due, the next status read is at
- * least SG_HUBVIEWS_GAP_S away and the views' own wait is over. A status read that falls due while it is out waits
+ * least SG_HUBVIEWS_GAP_S away and the views' own wait is over: the pace of the last answer taken, a back-off, or the
+ * five minutes after a newer version. The conditions ending never shortens that wait; a new language (above) is the
+ * one event that ends the pace. A status read that falls due while it is out waits
  * for it: the board keeps the exchange within SG_HUBVIEWS_TIMEOUT_S. No answer to it changes the status, its pace, its
  * back-off or its 401 count.
  */
@@ -502,8 +506,8 @@ const char *sg_flow_views_path(const sg_flow *f);
  * The board covers the status screen with something the flow cannot see (its setup network, a menu of its own): 1
  * when that starts, 0 when it ends. It is the reset question's rule, from one place: while covered no request
  * starts, the answer to a request that is out is discarded whole, and the views held are kept but not handed out
- * (their hold time runs on and drops them by itself). Uncovered, reading goes on by the usual rule: at once only if
- * no wait is running.
+ * (their hold time runs on and drops them by itself). No wait is shortened by it: uncovered, a request starts at once
+ * only if no pace, back-off or newer-version wait is running, and otherwise when it ends.
  * The status is read and judged exactly as before, covered or not; whether the flow is stepped meanwhile is the
  * board's.
  */

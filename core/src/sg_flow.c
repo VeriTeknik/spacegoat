@@ -132,16 +132,11 @@ static int views_lapsed(const sg_flow *f, uint64_t now_s) {
   return now_s - f->views_taken_at >= views_hold_s(f);
 }
 
-/* The conditions ended: a request that is out is discarded when it comes back, and a wait that was only the pace of
- * an answer taken is over. A back-off, and the wait after a newer version, run on. The five minutes after a newer
- * version are read as a wait of that kind: the conditions ending and returning do not cut them short, as they do
- * not cut a back-off short. */
+/* The conditions ended: a request that is out is discarded when it comes back. No wait is shortened: the pace after
+ * an answer taken, a back-off and the five minutes after a newer version all run on, and when the conditions hold
+ * again a request starts at once only if none of them is running. */
 static void views_end(sg_flow *f) {
   if (f->out == SG_JOB_VIEWS) f->views_void = 1;
-  if (f->views_paced) {
-    f->views_paced = 0;
-    f->views_next_at = 0;
-  }
 }
 
 /* The status screen gets something in front of it (views_hidden): the conditions end at this call, not at the next
@@ -218,9 +213,15 @@ int sg_flow_views(sg_flow *f, struct sg_hubviews *store, const char *lang) {
   }
   if (!path[0]) store = NULL;
   if (store != f->views || strcmp(path, f->views_path) != 0) {
-    /* Another language, other memory, or none: the conditions end. */
+    /* Another language, other memory, or none: the conditions end. The pace of the last answer was the hub's for
+     * the old path and is over; a back-off and the wait after a newer version are the hub's for any path, and run
+     * on. This is the one event that ends a wait. */
     views_drop(f);
     views_end(f);
+    if (f->views_paced) {
+      f->views_paced = 0;
+      f->views_next_at = 0;
+    }
     f->views = store;
     memcpy(f->views_path, path, sizeof path);
     /* Nothing that was in the memory before is ever taken for views. */

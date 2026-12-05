@@ -1856,7 +1856,7 @@ static void test_views_while_covered(void) {
   CHECK_INT(r.f.status.last_ok_at, 1300);
   CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
   CHECK_INT(r.f.views_held, 0);
-  /* Uncovered: the pace of the answer taken ended with the conditions, so the first request goes at once. */
+  /* Uncovered after the pace of the answer taken has run out: the first request goes at once. */
   sg_flow_cover(&r.f, 0);
   CHECK_INT(hubs_shown(&r), 0);
   CHECK_INT(step(&r), SG_JOB_VIEWS);
@@ -1984,14 +1984,25 @@ static void test_views_after_the_conditions_return(void) {
   CHECK_INT(run_to(&r, 1020), SG_JOB_NONE);
   CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_NONE);
   CHECK_INT(views_at(&r, 1100), 1060);
-  /* The pace of an answer taken is not: the first request goes at once. */
+  /* Nor is the pace of an answer taken: the next request goes when it ends, not on the cancel. */
   rig_views(&r, CALM);
   CHECK_INT(views_at(&r, 1100), 1000);
   views_answer(&r, 200, HV60);
   CHECK_INT(run_to(&r, 1010), SG_JOB_NONE);
   press(&r, SG_IN_HOLD);
   CHECK_INT(run_to(&r, 1020), SG_JOB_NONE);
-  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_VIEWS);
+  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_NONE);
+  CHECK_INT(views_at(&r, 1100), 1060);
+  /* The same for a cover of the board's own. */
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  CHECK_INT(run_to(&r, 1010), SG_JOB_NONE);
+  sg_flow_cover(&r.f, 1);
+  CHECK_INT(run_to(&r, 1020), SG_JOB_NONE);
+  sg_flow_cover(&r.f, 0);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(views_at(&r, 1100), 1060);
   /* The five minutes after a newer version are waited out like a back-off. */
   rig_views(&r, CALM);
   CHECK_INT(views_at(&r, 1100), 1000);
@@ -2003,37 +2014,114 @@ static void test_views_after_the_conditions_return(void) {
   CHECK_INT(views_at(&r, 1400), 1300);
 }
 
-/* A status read that falls due while the views request is out waits for it, and is handed out in the very step that
- * follows its answer. */
-static void test_a_status_read_waits_for_the_views_and_no_longer(void) {
+/* A cover, or the reset question, toggled every second through a pace wait of 60 seconds and a back-off of 60 after
+ * it: one request, at the end of the pace, and none before the back-off's end. */
+static void toggled(int reset_question) {
+  rig r;
+  unsigned requests = 0;
+  uint64_t first = 0;
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  while (r.t.now_s < 1119) {
+    sg_job job;
+    int hide;
+    pass(&r, 1);
+    /* Hidden on odd seconds, shown on even ones. */
+    hide = (int)(r.t.now_s % 2u);
+    if (reset_question) job = press(&r, hide ? SG_IN_HOLD : SG_IN_PRIMARY);
+    else {
+      sg_flow_cover(&r.f, hide);
+      job = step(&r);
+    }
+    while (job != SG_JOB_NONE) {
+      if (job == SG_JOB_STATUS) status_answer(&r, 200, CALM);
+      else if (job == SG_JOB_VIEWS) {
+        if (!requests) first = r.t.now_s;
+        requests++;
+        views_answer(&r, 503, NULL);
+      } else {
+        CHECK_INT(job, SG_JOB_NONE);
+        break;
+      }
+      job = step(&r);
+    }
+  }
+  CHECK_INT(requests, 1);
+  CHECK_INT(first, 1060);
+}
+
+static void test_waits_outlive_a_cover_toggled_every_second(void) {
+  toggled(0);
+  toggled(1);
+}
+
+/* A new language is another path: the pace of the old one's answer is over, a back-off is not. */
+static void test_a_new_language_ends_the_pace_only(void) {
   rig r;
   rig_views(&r, CALM);
   CHECK_INT(views_at(&r, 1100), 1000);
-  CHECK_INT(r.f.status.next_at, 1015);
-  /* A board that overran its 5 seconds: the status read due at 1015 waits until the answer at 1018. */
-  while (r.t.now_s < 1018) {
+  views_answer(&r, 200, HV60);
+  CHECK_INT(run_to(&r, 1020), SG_JOB_NONE);
+  CHECK_INT(sg_flow_views(&r.f, &hub_store, "tr"), 0);
+  CHECK_INT(step(&r), SG_JOB_VIEWS);
+  views_answer(&r, 503, NULL);
+  CHECK_INT(run_to(&r, 1030), SG_JOB_NONE);
+  CHECK_INT(sg_flow_views(&r.f, &hub_store, "en"), 0);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(views_at(&r, 1100), 1080);
+}
+
+/*
+ * The core cannot hold the board to its 5 seconds; it shows what happens around them. A views request handed out at
+ * 1000, with the next status read due at `due`, finished `t` seconds later: the status read comes on the first step
+ * at or after both the finish and its due time, never later, so it is late by max(0, finish - due) and no more. A
+ * board that keeps its limit (t up to 5, with the 6 seconds of gap) is never late; one that takes 9 is late by 3 at
+ * a status pace of 6.
+ */
+static void status_read_after_views(const char *status, uint64_t due, uint64_t t) {
+  rig r;
+  uint64_t finish = 1000 + t, want = finish > due ? finish : due;
+  int failed_before = t_failed;
+  rig_views(&r, status);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  CHECK_INT(r.f.status.next_at, due);
+  while (r.t.now_s < finish) {
     pass(&r, 1);
     CHECK_INT(step(&r), SG_JOB_NONE);
   }
   views_answer(&r, 200, HV60);
-  CHECK_INT(step(&r), SG_JOB_STATUS);
-  CHECK_INT(r.t.now_s, 1018);
-  /* A board that keeps its 5 seconds, on a whole-second clock, finishes in the very second the status read falls
-   * due at the latest: that read is on time. */
-  rig_views(&r, CALM_P(6));
-  CHECK_INT(views_at(&r, 1100), 1000);
-  CHECK_INT(r.f.status.next_at, 1006);
-  pass(&r, 6);
-  views_answer(&r, 0, NULL);
-  CHECK_INT(step(&r), SG_JOB_STATUS);
-  CHECK_INT(r.t.now_s, 1006);
+  for (;;) {
+    sg_job job = step(&r);
+    if (job == SG_JOB_STATUS) break;
+    CHECK_INT(job, SG_JOB_NONE);
+    if (r.t.now_s > want) break;
+    pass(&r, 1);
+  }
+  CHECK_INT(r.t.now_s, want);
+  CHECK_INT(r.t.now_s - due, finish > due ? finish - due : 0);
+  if (t_failed != failed_before) printf("  due at %u, finished after %u s\n", (unsigned)due, (unsigned)t);
+}
+
+static void test_a_status_read_due_during_views_comes_on_the_first_step_after(void) {
+  static const uint64_t lasts[] = {0, 1, 5, 9};
+  unsigned i;
+  for (i = 0; i < 4; i++) {
+    status_read_after_views(CALM_P(6), 1006, lasts[i]);
+    status_read_after_views(CALM, 1015, lasts[i]);
+  }
+  /* A board that takes 18 seconds at a status pace of 15: late by 3. */
+  status_read_after_views(CALM, 1015, 18);
 }
 
 /*
  * The status path does not change for hub views. The same scripted status answers are given twice, once to a device
- * that reads no hub views and once to one that reads them with every kind of answer, each request taking 0 to 5
- * seconds, and some finishing in the very second a status read falls due. Every status read is handed out at the
- * same moment, and leaves the same screen, the same sounds and the same 401 count.
+ * that reads no hub views and once to one that reads them with every kind of answer. Six of every seven requests
+ * take 0 to 5 seconds, as a board within its limit does; every seventh runs until the very second the next status
+ * read falls due (6 seconds or more: a board past its limit, finishing exactly then). Every views request is checked
+ * to start no closer than 6 seconds to the next status read, and a status read that is due when a views answer
+ * comes is handed out on the very next step. Every status read is handed out at the same moment in both runs, and
+ * leaves the same screen, the same sounds and the same 401 count.
  */
 typedef struct {
   uint64_t at;
@@ -2063,6 +2151,8 @@ static unsigned run_script(int with_views, status_record *records, tone_record *
       {429, NULL}, {200, HV300}, {302, NULL}};
   rig r;
   unsigned n = 0, reads = 0, asked = 0;
+  int expect_status = 0;
+  unsigned waited = 0;
   script_tones = 0;
   rig_init(&r, NULL, ID, ID, 1);
   if (with_views) CHECK_INT(sg_flow_views(&r.f, &hub_store, "tr"), 0);
@@ -2073,6 +2163,10 @@ static unsigned run_script(int with_views, status_record *records, tone_record *
     /* The views run has its screen covered and uncovered now and then, as a board's menu would. */
     if (with_views && (r.t.now_s * 7919u) % 37u == 0) sg_flow_cover(&r.f, !r.f.covered);
     job = step(&r);
+    if (expect_status) {
+      CHECK(job == SG_JOB_STATUS || job == SG_JOB_CLOCK);
+      expect_status = 0;
+    }
     {
       unsigned made = sg_flow_take_tones(&r.f);
       if (made && script_tones < SCRIPT_TONES) {
@@ -2119,12 +2213,15 @@ static unsigned run_script(int with_views, status_record *records, tone_record *
         CHECK_INT(step(&r), SG_JOB_NONE);
       }
       views_answer(&r, answers[k % (sizeof answers / sizeof answers[0])].code, answers[k % (sizeof answers / sizeof answers[0])].body);
+      /* A status read due by now comes on the next step (or the clock it needs first). */
+      expect_status = r.f.status.next_at <= r.t.now_s;
+      if (expect_status) waited++;
       continue;
     }
     CHECK_INT(job, SG_JOB_NONE);
     pass(&r, 1);
   }
-  if (with_views) CHECK(asked > 20);
+  if (with_views) CHECK(asked > 20 && waited > 2);
   return n;
 }
 
@@ -2222,9 +2319,11 @@ void test_flow(void) {
   test_views_out_when_the_conditions_end();
   test_views_dropped_with_the_company();
   test_views_after_the_conditions_return();
-  test_a_status_read_waits_for_the_views_and_no_longer();
+  test_a_status_read_due_during_views_comes_on_the_first_step_after();
   test_status_path_unchanged_by_views();
   test_two_discarded_requests();
   test_views_while_covered();
   test_hub_shown_until();
+  test_waits_outlive_a_cover_toggled_every_second();
+  test_a_new_language_ends_the_pace_only();
 }
