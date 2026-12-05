@@ -65,18 +65,27 @@ def public_key_of(seed):
     return verifier._encode_point(verifier._scalar_mult(a, verifier._base_point()))
 
 
-def signed_by(public, method, path, headers):
-    """Whether a request without a body is signed as spec/device.md says (Request signature): the device's principal,
-    and the key's signature over the five lines, the path exactly as received."""
-    principal, timestamp, signature = (headers.get(h, "") for h in ("X-VT-Principal", "X-VT-Timestamp", "X-VT-Signature"))
-    if not public or principal != "device:" + DEVICE_ID or len(timestamp) != 10 or not timestamp.isdigit() or len(signature) != 86:
-        return False
+KEY_ID = "device-key-1"  # spec/device.md, sections 3 and 7.1: the one key id a device sends
+CLOCK_WINDOW_S = 300  # the timestamp must be within this of the service's clock
+
+
+def why_refused(public, method, path, headers, key_id=KEY_ID, now=None):
+    """None when a request without a body is what the hub service accepts (spec/device.md, sections 3 and 7.1): the
+    device's principal, the key id, a timestamp within 300 s of the service's clock (`now`), and the key's signature
+    over the five lines with the path exactly as received; else why not."""
+    principal, kid, timestamp, signature = (headers.get(h, "") for h in ("X-VT-Principal", "X-VT-Key-Id", "X-VT-Timestamp", "X-VT-Signature"))
+    if principal != "device:" + DEVICE_ID:
+        return "principal"
+    if kid != key_id:
+        return "key id"
+    if len(timestamp) != 10 or not timestamp.isdigit() or abs((time.time() if now is None else now) - int(timestamp)) > CLOCK_WINDOW_S:
+        return "time"
     try:
-        raw = base64.urlsafe_b64decode(signature + "==")
+        raw = base64.urlsafe_b64decode(signature + "==") if len(signature) == 86 else b""
     except ValueError:
-        return False
+        raw = b""
     message = "vt-machine/v1\n%s\n%s %s\n%s\n%s" % (principal, method, path, timestamp, hashlib.sha256(b"").hexdigest())
-    return verifier.ed25519_verify(public, message.encode(), raw)
+    return None if public and verifier.ed25519_verify(public, message.encode(), raw) else "signature"
 
 
 def status_body(level, pace=5):
@@ -102,8 +111,10 @@ class Hub:
     ("code", status), ("hang",) (the request is read and nothing is sent until the display closes the connection), or
     ("gate", event, bytes) (sent when the event is set)."""
 
-    def __init__(self, home, pace=5, views=None):
+    def __init__(self, home, pace=5, views=None, clock_offset=0, key_id=KEY_ID):
         self.level = "calm"
+        self.clock_offset = clock_offset  # the stand-in's clock is this far ahead of the machine's
+        self.key_id = key_id  # the key id it takes for the device's
         self.pace = pace
         self.views = views
         self.served = []  # (time, level) of every status answered
@@ -111,7 +122,7 @@ class Hub:
         self.views_asked = []  # {"at", "path", "headers", "answered", "closed"} of every views request
         self.views_seen = threading.Event()  # set when a views request comes in
         self.public_key = None  # the device's, set by the Display
-        self.unsigned = []  # the paths of requests that did not verify, each answered 401
+        self.unsigned = []  # (path, why) of requests that did not verify, each answered 401
         hub = self
         ca_key, ca, key, cert = (os.path.join(home, n) for n in ("ca.key", "ca.pem", "hub.key", "hub.pem"))
         run = lambda *a: subprocess.run(["openssl"] + list(a), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -166,8 +177,9 @@ class Hub:
 
             def do_GET(self):
                 # Every request is checked as the hub service checks it; one that does not verify is refused.
-                if not signed_by(hub.public_key, "GET", self.path, self.headers):
-                    hub.unsigned.append(self.path)
+                why = why_refused(hub.public_key, "GET", self.path, self.headers, hub.key_id, time.time() + hub.clock_offset)
+                if why:
+                    hub.unsigned.append((self.path, why))
                     self.answer(401, b'{"error":"unauthorized"}')
                     return
                 if self.path.startswith("/api/ops/devices/views"):
@@ -668,8 +680,11 @@ def case_setup(case, build, home, b):
         if len(hub.views_asked) < 2:
             return
         waited = hub.views_asked[1]["at"] - taken
-        case.check("no earlier than the pace of %d s after the answer taken, a cover or not (%.1f s, the device's clock counts whole seconds)"
-                   % (VIEWS_PACE_S, waited), waited >= VIEWS_PACE_S - TICK_S)
+        # No later either: once the pace is over a request waits only for a moment the next status read is 6 s away,
+        # which comes within one status pace.
+        latest = VIEWS_PACE_S + STATUS_PACE_S + MARGIN_S
+        case.check("no earlier than the pace of %d s after the answer taken, a cover or not, and no later than %.0f s (%.1f s; the device's clock counts whole seconds)"
+                   % (VIEWS_PACE_S, latest, waited), VIEWS_PACE_S - TICK_S <= waited <= latest)
         # 2. While that request is out.
         covered = time.monotonic()
         d.setup_say("want")
@@ -696,6 +711,33 @@ def case_setup(case, build, home, b):
         hub.close()
 
 
+def case_refused(case, build, home, b, clock_offset, key_id, what):
+    """A request the hub service does not accept is answered 401 by the stand-in; two in a row, and the device shows it
+    is refused (spec/device.md, 7.2)."""
+    hub = Hub(home, pace=STATUS_PACE_S, clock_offset=clock_offset, key_id=key_id)
+    d = Display(build, hub, home)
+    try:
+        at, seen = d.until("screen refused", 40)
+        case.check("the device shows it is refused (%s)" % seen, at is not None and "status" not in seen)
+        whys = sorted(set(why for _, why in hub.unsigned))
+        case.check("every request was answered 401 for %s (%s)" % (what, whys), len(hub.unsigned) >= 2 and whys == [what])
+    finally:
+        d.close()
+        hub.close()
+
+
+def case_window(case, build, home, b):
+    """The window has room: a stand-in whose clock is 290 s off still takes the device's requests."""
+    hub = Hub(home, pace=STATUS_PACE_S, clock_offset=-(CLOCK_WINDOW_S - 10))
+    d = Display(build, hub, home)
+    try:
+        if started(case, d):
+            signed(case, hub)
+    finally:
+        d.close()
+        hub.close()
+
+
 def hub_views_cases(build, home):
     """Every hub views case, side by side; what each found is said when all are over."""
     b = vector_bodies()
@@ -709,6 +751,9 @@ def hub_views_cases(build, home):
         ("a views body that is not JSON", lambda c: case_body(c, build, home, b["bad"], False)),
         ("the menu opens while a views request is out", lambda c: case_menu(c, build, home, b)),
         ("the setup network opens while the views wait, and while a request is out", lambda c: case_setup(c, build, home, b)),
+        ("the stand-in's clock is 301 s ahead: a timestamp 301 s old", lambda c: case_refused(c, build, home, b, CLOCK_WINDOW_S + 1, KEY_ID, "time")),
+        ("the stand-in takes another key id", lambda c: case_refused(c, build, home, b, 0, "device-key-2", "key id")),
+        ("the stand-in's clock is 290 s behind", lambda c: case_window(c, build, home, b)),
     ]
     done = []
 

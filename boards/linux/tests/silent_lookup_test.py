@@ -284,6 +284,12 @@ def part_threads(build, files, origin, ca, dns):
     check("the probe ran 60 requests", p.ready and len(took) == 60 and None not in took)
     if not p.base or not p.samples or len(took) != 60 or None in took:
         return
+    # Each of the 60 was a lookup that timed out: it asked the name server, and lasted its limit, not an instant.
+    window = {"s": STATUS_CONNECT_S, "v": VIEWS_LIMIT_S}
+    off = [(i, r[2], round(r[5], 2)) for i, r in enumerate(took) if not window[r[2]] - 1.0 <= r[5] <= window[r[2]] + MARGIN_S]
+    check("every request lasted its own limit, within 1 s under and %.0f s over (off: %s)" % (MARGIN_S, off), not off)
+    unasked = [i for i, r in enumerate(took) if dns.asked(r[0], r[1]) == 0]
+    check("and every one asked the test's name server (none did not: %s)" % unasked, not unasked)
     base = p.base[0]
     check("at most %d threads beside the program's %d while lookups are left behind (most seen: %d)" % (THREAD_CEILING, base, p.most()),
           p.most() <= base + THREAD_CEILING)
