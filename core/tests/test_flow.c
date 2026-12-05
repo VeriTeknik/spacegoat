@@ -1344,6 +1344,645 @@ static void test_random_campaign(void) {
   CHECK(halts > 5);
 }
 
+/* ---- hub views ---- */
+
+#define TAIL_P(pace) ",\"monitored\":{\"total\":7,\"reachable\":6,\"notLive\":0},\"fresh\":true,\"showNames\":true," \
+                     "\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"nextPollSeconds\":" #pace "}"
+#define CALM_P(pace) HEAD "\"level\":\"calm\",\"label\":\"all_calm\",\"count\":7,\"revision\":\"0000000000000001\",\"items\":[]}" TAIL_P(pace)
+#define HV_HEAD(pace) "{\"v\":1,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"revision\":\"3f9a0c51d2e47b86\",\"nextPollSeconds\":" #pace ",\"views\":["
+#define HV_A "{\"id\":\"hub-a\",\"eyebrow\":\"A\",\"line\":\"First\",\"shape\":{\"kind\":\"horizon\"},\"tone\":\"calm\"}"
+#define HV_B "{\"id\":\"hub-b\",\"eyebrow\":\"B\",\"line\":\"Second\",\"shape\":{\"kind\":\"ring\",\"fill\":5},\"tone\":\"attention\"}"
+#define HV30 HV_HEAD(30) HV_A "]}"
+#define HV60 HV_HEAD(60) HV_A "," HV_B "]}"
+#define HV300 HV_HEAD(300) HV_B "]}"
+#define HV_NEWER "{\"v\":2,\"views\":[]}"
+#define HV_BAD "{\"v\":1,\"views\":[]}"
+
+/* The board's memory for hub views: static, as a board keeps it. */
+static sg_hubviews hub_store;
+/* How the hub answers the status request in these tests. */
+static const char *status_body = CALM;
+static int status_code = 200;
+
+/* A paired, confirmed device that reads hub views in English; nothing asked yet. */
+static void rig_views(rig *r, const char *body) {
+  rig_init(r, NULL, ID, ID, 1);
+  /* Whatever the memory held before, the flow holds nothing in it. */
+  memset(&hub_store, 0x5a, sizeof hub_store);
+  CHECK_INT(sg_flow_views(&r->f, &hub_store, "en"), 0);
+  status_body = body;
+  status_code = 200;
+}
+static void views_answer(rig *r, int status, const char *body) {
+  sg_flow_result res = {0};
+  sg_hubviews_reply reply = {0};
+  reply.http_status = status;
+  reply.body = body;
+  reply.body_len = body ? strlen(body) : 0;
+  res.ok = 1;
+  res.views = &reply;
+  sg_flow_done(&r->f, SG_JOB_VIEWS, &res, &r->t);
+}
+/* The hub views on the screen now. */
+static unsigned hubs_shown(rig *r) {
+  sg_flow_view v = view(r);
+  if (v.screen != SG_SCREEN_STATUS) {
+    CHECK(v.hub_views == NULL && v.hub_count == 0);
+    return 0;
+  }
+  CHECK(v.hub_count == 0 || v.hub_views != NULL);
+  return v.hub_count;
+}
+/*
+ * Lets time run to `until`, a second at a time, as a board would: every status read is answered at once as the hub
+ * is set to answer it, and the clock at once. Returns the first other job handed out (it is out then), or SG_JOB_NONE
+ * at `until`. A views request is never handed out when the next status read is closer than the gap.
+ */
+static sg_job run_to(rig *r, uint64_t until) {
+  for (;;) {
+    sg_job job = step(r);
+    if (job == SG_JOB_STATUS) {
+      status_answer(r, status_code, status_body);
+      continue;
+    }
+    if (job == SG_JOB_CLOCK) {
+      done_ok(r, job, 1);
+      continue;
+    }
+    if (job == SG_JOB_VIEWS) CHECK(r->f.status.next_at >= r->t.now_s + SG_HUBVIEWS_GAP_S);
+    if (job != SG_JOB_NONE) return job;
+    if (r->t.now_s >= until) return SG_JOB_NONE;
+    pass(r, 1);
+  }
+}
+/* Runs on until the views request is handed out, and says when that was; 0 when it was not by `until`. */
+static uint64_t views_at(rig *r, uint64_t until) {
+  sg_job job = run_to(r, until);
+  CHECK(job == SG_JOB_VIEWS || job == SG_JOB_NONE);
+  return job == SG_JOB_VIEWS ? r->t.now_s : 0;
+}
+
+static void test_views_setup(void) {
+  rig r;
+  sg_flow_view v;
+  /* A board that does not read hub views is never asked to. */
+  rig_reading(&r, CALM);
+  CHECK_STR(sg_flow_views_path(&r.f), "");
+  CHECK_INT(run_to(&r, 2000), SG_JOB_NONE);
+  CHECK(view(&r).hub_views == NULL);
+  /* Two languages, and the path names the one set. */
+  CHECK_INT(sg_flow_views(&r.f, &hub_store, "de"), -1);
+  CHECK_STR(sg_flow_views_path(&r.f), "");
+  CHECK_INT(run_to(&r, 2100), SG_JOB_NONE);
+  CHECK_INT(sg_flow_views(&r.f, &hub_store, "tr"), 0);
+  CHECK_STR(sg_flow_views_path(&r.f), SG_HUBVIEWS_PATH "tr");
+  CHECK_INT(sg_flow_views(&r.f, &hub_store, "en"), 0);
+  CHECK_STR(sg_flow_views_path(&r.f), "/api/ops/devices/views/en");
+  CHECK_INT(sg_flow_views(&r.f, NULL, "en"), 0);
+  CHECK_STR(sg_flow_views_path(&r.f), "");
+  /* The memory given is wiped: nothing that was in it is ever shown. */
+  rig_views(&r, CALM);
+  {
+    static const sg_hubviews zero;
+    CHECK(memcmp(&hub_store, &zero, sizeof zero) == 0);
+  }
+  /* The first request goes as soon as the conditions hold: right after the first status read. */
+  CHECK_INT(views_at(&r, 1100), 1000);
+  CHECK_INT(r.f.status.last_ok_at, 1000);
+  CHECK_INT(hubs_shown(&r), 0);
+  views_answer(&r, 200, HV60);
+  v = view(&r);
+  CHECK_INT(v.screen, SG_SCREEN_STATUS);
+  CHECK_INT(v.hub_count, 2);
+  if (v.hub_count == 2) {
+    CHECK_STR(v.hub_views[0].id, "hub-a");
+    CHECK_STR(v.hub_views[1].id, "hub-b");
+    CHECK_INT(v.hub_views[1].tone, SG_TONE_ATTENTION);
+  }
+  /* Then at the pace the answer gave, the status read of that second first. */
+  CHECK_INT(views_at(&r, 1200), 1060);
+  CHECK_INT(r.f.status.last_ok_at, 1060);
+  views_answer(&r, 200, HV30);
+  CHECK_INT(hubs_shown(&r), 1);
+  CHECK_INT(views_at(&r, 1200), 1090);
+  views_answer(&r, 200, HV300);
+  CHECK_INT(views_at(&r, 1500), 1390);
+}
+
+static void test_views_keep_off_the_status_reads(void) {
+  rig r;
+  /* A status pace of 7: the views due at 1060 wait for the read at 1063, the first moment the next is 6 away. */
+  rig_views(&r, CALM_P(7));
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 503, NULL);
+  CHECK_INT(views_at(&r, 1100), 1063);
+  CHECK_INT(r.f.status.last_ok_at, 1063);
+  /* A pace of 6 leaves exactly the gap; a pace of 5 never does, and no views are read. */
+  rig_views(&r, CALM_P(6));
+  CHECK_INT(views_at(&r, 1100), 1000);
+  rig_views(&r, CALM_P(5));
+  CHECK_INT(views_at(&r, 4000), 0);
+  /* A status read due in the same second goes first. */
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  CHECK_INT(run_to(&r, 1059), SG_JOB_NONE);
+  pass(&r, 1);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CALM);
+  CHECK_INT(step(&r), SG_JOB_VIEWS);
+  views_answer(&r, 200, HV60);
+  /* So does a stored write. */
+  CHECK_INT(run_to(&r, 1119), SG_JOB_NONE);
+  pass(&r, 1);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CALM);
+  r.f.want_erase_code = 1;
+  CHECK_INT(step(&r), SG_JOB_ERASE_CODE);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  done_ok(&r, SG_JOB_ERASE_CODE, 1);
+  CHECK_INT(step(&r), SG_JOB_VIEWS);
+  /* While one is out nothing else is handed out, and an answer for another job is not taken. */
+  pass(&r, 3);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  status_answer(&r, 401, NULL);
+  CHECK_INT(r.f.status.unauthorized, 0);
+  CHECK_INT(r.f.status.last_ok_at, 1120);
+  views_answer(&r, 200, HV60);
+  CHECK_INT(hubs_shown(&r), 2);
+}
+
+static void test_views_only_while_the_status_screen_stands(void) {
+  rig r;
+  /* Not before the company is confirmed. */
+  rig_init(&r, NULL, ID, NULL, 1);
+  CHECK_INT(sg_flow_views(&r.f, &hub_store, "en"), 0);
+  status_body = CALM;
+  status_code = 200;
+  CHECK_INT(run_to(&r, 1600), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_CONFIRM);
+  /* Not while the status cannot be read: the views held go with it, at once. */
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  status_code = 503;
+  CHECK_INT(run_to(&r, 1059), SG_JOB_NONE);
+  CHECK_INT(hubs_shown(&r), 2);
+  CHECK_INT(run_to(&r, 1060), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_OFFLINE);
+  CHECK_INT(hubs_shown(&r), 0);
+  CHECK_INT(r.f.views_held, 0);
+  CHECK_INT(run_to(&r, 1400), SG_JOB_NONE);
+  /* The status is read again: the first request goes at once, the pace of the last answer is over. */
+  status_code = 200;
+  CHECK(views_at(&r, 1800) != 0);
+  CHECK_INT(r.f.status.last_ok_at, r.t.now_s);
+  /* Not behind the reset question, though the status is still read there; the views held stay. */
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  CHECK_INT(press(&r, SG_IN_HOLD), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  CHECK_INT(run_to(&r, 1095), SG_JOB_NONE);
+  CHECK_INT(r.f.status.last_ok_at, 1090);
+  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_VIEWS);
+  CHECK_INT(hubs_shown(&r), 2);
+}
+
+static void test_views_back_off(void) {
+  rig r;
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  /* No answer in time, 503, 404, 429, lost, 503: 60 seconds doubling to 10 minutes. */
+  CHECK_INT(views_at(&r, 1100), 1060);
+  views_answer(&r, 0, NULL);
+  CHECK_INT(views_at(&r, 1200), 1120);
+  views_answer(&r, 503, NULL);
+  /* The views are kept meanwhile, until their hold time: 2 * 60 + 30 after the answer taken at 1000. */
+  CHECK_INT(run_to(&r, 1149), SG_JOB_NONE);
+  CHECK_INT(hubs_shown(&r), 2);
+  CHECK_INT(run_to(&r, 1150), SG_JOB_NONE);
+  CHECK_INT(hubs_shown(&r), 0);
+  CHECK_INT(views_at(&r, 1300), 1240);
+  views_answer(&r, 404, NULL);
+  CHECK_INT(views_at(&r, 1500), 1480);
+  views_answer(&r, 429, NULL);
+  CHECK_INT(views_at(&r, 2000), 1960);
+  sg_flow_done(&r.f, SG_JOB_VIEWS, NULL, &r.t);
+  CHECK_INT(views_at(&r, 2600), 2560);
+  views_answer(&r, 503, NULL);
+  CHECK_INT(views_at(&r, 3200), 3160);
+  /* A body that is not views, and a redirect, are the same "not now". */
+  views_answer(&r, 200, HV_BAD);
+  CHECK_INT(views_at(&r, 3800), 3760);
+  views_answer(&r, 302, NULL);
+  CHECK_INT(views_at(&r, 4400), 4360);
+  /* An answer that is read forgives the back-off. */
+  views_answer(&r, 200, HV60);
+  CHECK_INT(hubs_shown(&r), 2);
+  CHECK_INT(views_at(&r, 4500), 4420);
+  views_answer(&r, 503, NULL);
+  CHECK_INT(views_at(&r, 4500), 4480);
+  /* A body that is not views keeps what is held. */
+  views_answer(&r, 200, HV_BAD);
+  CHECK_INT(hubs_shown(&r), 2);
+  /* The jitter only lengthens a back-off, by at most a quarter. */
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  r.t.jitter = 1000; /* 1000 % (60 / 4 + 1) = 8 */
+  views_answer(&r, 503, NULL);
+  r.t.jitter = 0;
+  CHECK_INT(views_at(&r, 1100), 1068);
+  /* At most ten minutes and a quarter: a longer wait was planned on a clock that has since run backwards. */
+  views_answer(&r, 503, NULL);
+  r.f.views_next_at = r.t.now_s + SG_HUBVIEWS_BACKOFF_MAX_S + SG_HUBVIEWS_BACKOFF_MAX_S / 4u;
+  CHECK_INT(run_to(&r, r.t.now_s + 5), SG_JOB_NONE);
+  r.f.views_next_at = r.t.now_s + SG_HUBVIEWS_BACKOFF_MAX_S + SG_HUBVIEWS_BACKOFF_MAX_S / 4u + 1u;
+  CHECK_INT(run_to(&r, r.t.now_s + 15), SG_JOB_VIEWS);
+}
+
+/* At a pace of 30, 60 and 300 the views go exactly 2 * pace + 30 after the answer taken, though no request was made
+ * since, and while one is out; that request's answer, coming after, is taken. The status is read every 7 seconds,
+ * so that a request can start within 5 seconds of the end. */
+static void test_views_hold_time(void) {
+  static const char *const bodies[] = {HV30, HV60, HV300};
+  static const uint64_t paces[] = {30, 60, 300};
+  unsigned i;
+  for (i = 0; i < 3; i++) {
+    rig r;
+    uint64_t end = 1000 + 2 * paces[i] + SG_HUBVIEWS_HOLD_EXTRA_S;
+    int failed_before = t_failed;
+    sg_job job;
+    rig_views(&r, CALM_P(7));
+    CHECK_INT(views_at(&r, 1100), 1000);
+    views_answer(&r, 200, bodies[i]);
+    CHECK(hubs_shown(&r) > 0);
+    /* Behind the reset question no request is made. */
+    press(&r, SG_IN_HOLD);
+    CHECK_INT(run_to(&r, end - 6), SG_JOB_NONE);
+    job = press(&r, SG_IN_PRIMARY);
+    if (job == SG_JOB_NONE) job = run_to(&r, end - 1);
+    CHECK_INT(job, SG_JOB_VIEWS);
+    CHECK(r.t.now_s < end);
+    CHECK(hubs_shown(&r) > 0);
+    while (r.t.now_s < end - 1) {
+      pass(&r, 1);
+      CHECK_INT(step(&r), SG_JOB_NONE);
+      CHECK(hubs_shown(&r) > 0);
+    }
+    pass(&r, 1);
+    CHECK_INT(step(&r), SG_JOB_NONE);
+    CHECK_INT(hubs_shown(&r), 0);
+    CHECK_INT(r.f.views_held, 0);
+    pass(&r, 1);
+    views_answer(&r, 200, bodies[i]);
+    CHECK(hubs_shown(&r) > 0);
+    if (t_failed != failed_before) printf("  at a pace of %u\n", (unsigned)paces[i]);
+  }
+}
+
+static void test_views_401_and_newer(void) {
+  rig r;
+  uint64_t status_next;
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  CHECK_INT(views_at(&r, 1100), 1060);
+  status_next = r.f.status.next_at;
+  /* 401: the views go; the device stays confirmed and its status untouched; asked again as after "not now". */
+  views_answer(&r, 401, "{\"error\":\"unauthorized\"}");
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  CHECK_INT(hubs_shown(&r), 0);
+  CHECK_INT(r.f.status.unauthorized, 0);
+  CHECK_INT(r.f.status.resync, 0);
+  CHECK_INT(r.f.status.next_at, status_next);
+  CHECK_INT(views_at(&r, 1200), 1120);
+  /* A second one never makes the device refused. */
+  views_answer(&r, 401, NULL);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  CHECK_INT(r.f.status.unauthorized, 0);
+  CHECK_INT(views_at(&r, 1300), 1240);
+  views_answer(&r, 200, HV60);
+  CHECK_INT(hubs_shown(&r), 2);
+  /* A newer version: the views go, the status stays, no "update needed"; five minutes, and the back-off forgiven. */
+  CHECK_INT(views_at(&r, 1400), 1300);
+  views_answer(&r, 503, NULL);
+  CHECK_INT(views_at(&r, 1400), 1360);
+  status_next = r.f.status.next_at;
+  views_answer(&r, 200, HV_NEWER);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  CHECK_INT(hubs_shown(&r), 0);
+  CHECK_INT(r.f.status.next_at, status_next);
+  CHECK_INT(views_at(&r, 1800), 1660);
+  views_answer(&r, 503, NULL);
+  CHECK_INT(views_at(&r, 1800), 1720);
+}
+
+/* A request out when the conditions end is discarded whole, whatever comes back: nothing taken, nothing forgiven,
+ * no step added. */
+enum { END_STALE, END_RESET, END_LANG };
+static void discarded(int how, int status, const char *body) {
+  rig r;
+  sg_job next = SG_JOB_NONE;
+  int failed_before = t_failed;
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  /* One step of back-off is running, to see that nothing forgives it or adds to it. */
+  CHECK_INT(views_at(&r, 1100), 1060);
+  views_answer(&r, 503, NULL);
+  CHECK_INT(views_at(&r, 1200), 1120);
+  CHECK_INT(r.f.views_backoff_s, 60);
+  switch (how) {
+    case END_STALE:
+      /* Out for a minute: the status read waits behind it and the status goes stale. */
+      while (r.t.now_s < 1180) {
+        pass(&r, 1);
+        CHECK_INT(step(&r), SG_JOB_NONE);
+      }
+      CHECK_INT(view(&r).screen, SG_SCREEN_OFFLINE);
+      pass(&r, 1);
+      views_answer(&r, status, body);
+      /* The status comes back; the views do not, until a new request is answered. */
+      CHECK_INT(step(&r), SG_JOB_STATUS);
+      status_answer(&r, 200, CALM);
+      CHECK_INT(hubs_shown(&r), 0);
+      next = step(&r);
+      break;
+    case END_RESET:
+      pass(&r, 1);
+      press(&r, SG_IN_HOLD);
+      pass(&r, 1);
+      views_answer(&r, status, body);
+      pass(&r, 1);
+      /* The back-off is over by then, so the first request goes at once. */
+      next = press(&r, SG_IN_PRIMARY);
+      /* Kept: the reset question does not drop them, and the late answer neither drops nor replaces them. */
+      CHECK_INT(hubs_shown(&r), 2);
+      break;
+    case END_LANG:
+      pass(&r, 2);
+      CHECK_INT(sg_flow_views(&r.f, &hub_store, "tr"), 0);
+      CHECK_INT(hubs_shown(&r), 0);
+      pass(&r, 1);
+      views_answer(&r, status, body);
+      CHECK_INT(hubs_shown(&r), 0);
+      next = step(&r);
+      break;
+  }
+  CHECK_INT(r.f.views_backoff_s, 60);
+  /* The back-off is over by then, so the first request goes at once, in the language now set. */
+  CHECK_INT(next, SG_JOB_VIEWS);
+  CHECK_STR(sg_flow_views_path(&r.f), how == END_LANG ? SG_HUBVIEWS_PATH "tr" : SG_HUBVIEWS_PATH "en");
+  views_answer(&r, 503, NULL);
+  CHECK_INT(r.f.views_backoff_s, 120);
+  if (t_failed != failed_before) printf("  ending %d, answer %d\n", how, status);
+}
+
+static void test_views_out_when_the_conditions_end(void) {
+  int how;
+  for (how = END_STALE; how <= END_LANG; how++) {
+    discarded(how, 200, HV30);
+    discarded(how, 503, NULL);
+    discarded(how, 401, NULL);
+  }
+}
+
+/* Refused, a newer status version and an erased confirmation each need another job's answer, and no other job is
+ * handed out while the views request is out: they come after its answer, and drop what it brought. */
+static void test_views_dropped_with_the_company(void) {
+  rig r;
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  status_body = V2;
+  CHECK_INT(run_to(&r, 1015), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_UPDATE_NEEDED);
+  CHECK_INT(r.f.views_held, 0);
+  CHECK_INT(run_to(&r, 2000), SG_JOB_NONE);
+  /* Refused. */
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  status_code = 401;
+  CHECK_INT(run_to(&r, 1015), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_REFUSED);
+  CHECK_INT(r.f.views_held, 0);
+  CHECK_INT(run_to(&r, 2000), SG_JOB_NONE);
+  /* Pair again: the confirmation goes, and the views with it. */
+  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_ERASE_PAIRING);
+  done_ok(&r, SG_JOB_ERASE_PAIRING, 1);
+  {
+    static const sg_hubviews zero;
+    CHECK(memcmp(&hub_store, &zero, sizeof zero) == 0);
+  }
+  /* The reset question's "erase": the request out comes back first, and is not taken. */
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  CHECK_INT(views_at(&r, 1100), 1060);
+  press(&r, SG_IN_HOLD);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_NONE);
+  views_answer(&r, 200, HV30);
+  CHECK_INT(step(&r), SG_JOB_WIPE_ALL);
+  done_ok(&r, SG_JOB_WIPE_ALL, 1);
+  CHECK_INT(r.f.views_held, 0);
+  /* A device that stops keeps nothing. */
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  CHECK_INT(run_to(&r, 1015), SG_JOB_NONE);
+  r.f.want_store_confirmed = 0;
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  r.f.out = SG_JOB_STORE_CONFIRMED;
+  done_ok(&r, SG_JOB_STORE_CONFIRMED, 0);
+  CHECK_INT(view(&r).screen, SG_SCREEN_HALT);
+  CHECK_INT(r.f.views_held, 0);
+}
+
+static void test_views_after_the_conditions_return(void) {
+  rig r;
+  /* A back-off that is running is waited out. */
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 503, NULL);
+  CHECK_INT(run_to(&r, 1010), SG_JOB_NONE);
+  press(&r, SG_IN_HOLD);
+  CHECK_INT(run_to(&r, 1020), SG_JOB_NONE);
+  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_NONE);
+  CHECK_INT(views_at(&r, 1100), 1060);
+  /* The pace of an answer taken is not: the first request goes at once. */
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  CHECK_INT(run_to(&r, 1010), SG_JOB_NONE);
+  press(&r, SG_IN_HOLD);
+  CHECK_INT(run_to(&r, 1020), SG_JOB_NONE);
+  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_VIEWS);
+  /* The five minutes after a newer version are waited out like a back-off. */
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV_NEWER);
+  CHECK_INT(run_to(&r, 1010), SG_JOB_NONE);
+  press(&r, SG_IN_HOLD);
+  CHECK_INT(run_to(&r, 1020), SG_JOB_NONE);
+  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_NONE);
+  CHECK_INT(views_at(&r, 1400), 1300);
+}
+
+/* A status read that falls due while the views request is out waits for it, and is handed out in the very step that
+ * follows its answer. */
+static void test_a_status_read_waits_for_the_views_and_no_longer(void) {
+  rig r;
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  CHECK_INT(r.f.status.next_at, 1015);
+  /* A board that overran its 5 seconds: the status read due at 1015 waits until the answer at 1018. */
+  while (r.t.now_s < 1018) {
+    pass(&r, 1);
+    CHECK_INT(step(&r), SG_JOB_NONE);
+  }
+  views_answer(&r, 200, HV60);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  CHECK_INT(r.t.now_s, 1018);
+  /* A board that keeps its 5 seconds, on a whole-second clock, finishes in the very second the status read falls
+   * due at the latest: that read is on time. */
+  rig_views(&r, CALM_P(6));
+  CHECK_INT(views_at(&r, 1100), 1000);
+  CHECK_INT(r.f.status.next_at, 1006);
+  pass(&r, 6);
+  views_answer(&r, 0, NULL);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  CHECK_INT(r.t.now_s, 1006);
+}
+
+/*
+ * The status path does not change for hub views. The same scripted status answers are given twice, once to a device
+ * that reads no hub views and once to one that reads them with every kind of answer, each request taking 0 to 5
+ * seconds, and some finishing in the very second a status read falls due. Every status read is handed out at the
+ * same moment, and leaves the same screen, the same sounds and the same 401 count.
+ */
+typedef struct {
+  uint64_t at;
+  sg_screen screen;
+  unsigned tones;
+  unsigned unauthorized;
+} status_record;
+
+#define SCRIPT_RECORDS 200
+#define SCRIPT_TONES 64
+/* Every sound made, and the second it was made in. */
+typedef struct {
+  uint64_t at;
+  unsigned tones;
+} tone_record;
+static unsigned script_tones;
+static unsigned run_script(int with_views, status_record *records, tone_record *tones) {
+  /* What the hub answers, read after read. */
+  static const struct { int code; const char *body; uint32_t retry_after; } script[] = {
+      {200, CALM, 0}, {200, CALM_P(20), 0}, {503, NULL, 0}, {200, CALM, 0}, {429, NULL, 7}, {200, PENDING, 0},
+      {200, CALM_P(25), 0}, {401, NULL, 0}, {200, CALM, 0}, {200, CRIT, 0}, {200, CRIT, 0}, {404, NULL, 0},
+      {200, CRIT_TWO, 0}, {200, CALM, 0}, {0, NULL, 0}, {200, CALM_P(9), 0}, {200, "{}", 0}, {200, CALM, 0},
+      {401, NULL, 0}, {401, NULL, 0}, {503, NULL, 0}, {200, CALM, 0}, {200, V2, 0}, {429, NULL, 0}, {200, CALM, 0},
+      {200, STALE, 0}, {200, CALM_P(30), 0}, {200, CALM_P(30), 0}};
+  static const struct { int code; const char *body; } answers[] = {
+      {200, HV60}, {503, NULL}, {0, NULL}, {200, HV30}, {401, NULL}, {200, HV_NEWER}, {200, HV_BAD}, {404, NULL},
+      {429, NULL}, {200, HV300}, {302, NULL}};
+  rig r;
+  unsigned n = 0, reads = 0, asked = 0;
+  script_tones = 0;
+  rig_init(&r, NULL, ID, ID, 1);
+  if (with_views) CHECK_INT(sg_flow_views(&r.f, &hub_store, "tr"), 0);
+  while (r.t.now_s < 1000 + 4 * 3600 && n < SCRIPT_RECORDS) {
+    sg_job job;
+    /* The jitter is the same at the same moment in both runs. */
+    r.t.jitter = (uint32_t)(r.t.now_s * 2654435761u);
+    job = step(&r);
+    {
+      unsigned made = sg_flow_take_tones(&r.f);
+      if (made && script_tones < SCRIPT_TONES) {
+        tones[script_tones].at = r.t.now_s;
+        tones[script_tones].tones = made;
+        script_tones++;
+      }
+    }
+    if (job == SG_JOB_STATUS) {
+      sg_flow_result res = {0};
+      sg_status_reply reply = {0};
+      /* Reads 60 to 119 are all critical: twenty minutes of it, so that the reminders sound. */
+      unsigned k = reads >= 60 && reads < 120 ? 9 : reads % (sizeof script / sizeof script[0]);
+      reads++;
+      reply.transport = script[k].code ? SG_TRANSPORT_OK : SG_TRANSPORT_NETWORK;
+      reply.http_status = script[k].code;
+      reply.body = script[k].body;
+      reply.body_len = script[k].body ? strlen(script[k].body) : 0;
+      reply.retry_after_s = script[k].retry_after;
+      res.ok = 1;
+      res.status = &reply;
+      sg_flow_done(&r.f, SG_JOB_STATUS, &res, &r.t);
+      records[n].at = r.t.now_s;
+      records[n].screen = view(&r).screen;
+      records[n].tones = sg_flow_take_tones(&r.f);
+      records[n].unauthorized = r.f.status.unauthorized;
+      n++;
+      continue;
+    }
+    if (job == SG_JOB_CLOCK) {
+      done_ok(&r, job, 1);
+      continue;
+    }
+    if (job == SG_JOB_VIEWS) {
+      unsigned k = asked++;
+      uint64_t lasts = k % 6;
+      /* Every seventh finishes in the very second the next status read falls due. */
+      if (k % 7 == 6) lasts = r.f.status.next_at - r.t.now_s;
+      CHECK(with_views);
+      CHECK(r.f.status.next_at >= r.t.now_s + SG_HUBVIEWS_GAP_S);
+      while (lasts--) {
+        pass(&r, 1);
+        r.t.jitter = (uint32_t)(r.t.now_s * 2654435761u);
+        CHECK_INT(step(&r), SG_JOB_NONE);
+      }
+      views_answer(&r, answers[k % (sizeof answers / sizeof answers[0])].code, answers[k % (sizeof answers / sizeof answers[0])].body);
+      continue;
+    }
+    CHECK_INT(job, SG_JOB_NONE);
+    pass(&r, 1);
+  }
+  if (with_views) CHECK(asked > 20);
+  return n;
+}
+
+static void test_status_path_unchanged_by_views(void) {
+  static status_record without[SCRIPT_RECORDS], with[SCRIPT_RECORDS];
+  static tone_record tones_without[SCRIPT_TONES], tones_with[SCRIPT_TONES];
+  unsigned n = run_script(0, without, tones_without), sounds = script_tones;
+  unsigned m = run_script(1, with, tones_with), i, screens = 0, reminders = 0;
+  CHECK_INT(m, n);
+  /* The same sounds at the same seconds, the reminders of a long outage among them. */
+  CHECK_INT(script_tones, sounds);
+  for (i = 0; i < sounds && i < script_tones; i++) {
+    CHECK(tones_without[i].at == tones_with[i].at && tones_without[i].tones == tones_with[i].tones);
+    if (tones_with[i].tones & SG_FLOW_TONE_REMINDER) reminders++;
+  }
+  CHECK(reminders >= 1);
+  CHECK(n > 100);
+  for (i = 0; i < n && i < m; i++) {
+    int same = without[i].at == with[i].at && without[i].screen == with[i].screen && without[i].tones == with[i].tones &&
+               without[i].unauthorized == with[i].unauthorized;
+    CHECK(same);
+    if (!same) {
+      printf("  status read %u: at %u/%u, screen %d/%d\n", i, (unsigned)without[i].at, (unsigned)with[i].at, without[i].screen, with[i].screen);
+      break;
+    }
+    if (without[i].screen != SG_SCREEN_STATUS) screens++;
+  }
+  /* The script went through the screens the views must not touch. */
+  CHECK(screens > 10);
+}
+
 void test_flow(void) {
   test_unpaired_without_network();
   test_code_is_stored_first();
@@ -1401,4 +2040,15 @@ void test_flow(void) {
   test_screens_between_the_steps();
   test_buttons_per_screen();
   test_random_campaign();
+  test_views_setup();
+  test_views_keep_off_the_status_reads();
+  test_views_only_while_the_status_screen_stands();
+  test_views_back_off();
+  test_views_hold_time();
+  test_views_401_and_newer();
+  test_views_out_when_the_conditions_end();
+  test_views_dropped_with_the_company();
+  test_views_after_the_conditions_return();
+  test_a_status_read_waits_for_the_views_and_no_longer();
+  test_status_path_unchanged_by_views();
 }

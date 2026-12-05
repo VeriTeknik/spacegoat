@@ -10,6 +10,15 @@ static sg_rotation_live live_of(const char *const *ids, size_t count) {
   sg_rotation_live l;
   l.ids = ids;
   l.count = count;
+  l.hub_ids = NULL;
+  l.hub_count = 0;
+  return l;
+}
+/* Local views and hub views. */
+static sg_rotation_live live_with(const char *const *ids, size_t count, const char *const *hub_ids, size_t hub_count) {
+  sg_rotation_live l = live_of(ids, count);
+  l.hub_ids = hub_ids;
+  l.hub_count = hub_count;
   return l;
 }
 
@@ -456,6 +465,236 @@ static void test_card_named_status_is_refused(void) {
   CHECK_STR(r.ids[1], "status-1");
 }
 
+/* ---- hub views ---- */
+
+/* The views shown one turn after another from `ms`, `n` of them, each 9 seconds, at `level`. */
+static int turn_is(sg_rotation *r, sg_level level, uint64_t ms, const sg_rotation_live *l, const char *const *want, unsigned n) {
+  unsigned i;
+  int same = 1;
+  for (i = 0; i < n; i++) {
+    const char *got = sg_rotation_showing(r, level, 1, ms + 9000u * i, 0, l);
+    if (strcmp(got, want[i]) != 0) {
+      printf("  turn %u: got \"%s\" want \"%s\"\n", i, got, want[i]);
+      same = 0;
+    }
+  }
+  return same;
+}
+
+static void test_hub_views_stand_after_the_status(void) {
+  sg_rotation r;
+  static const char *const ids[] = {"b", "a"};
+  static const char *const hubs[] = {"hub-z", "hub-y"};
+  static const char *const calm[] = {S, "hub-z", "hub-y", "a", "b", S, "hub-z"};
+  sg_rotation_live l = live_with(ids, 2, hubs, 2);
+  unsigned index, count;
+  /* In the order the hub sent them, never sorted; then the local views in the order of their ids. */
+  sg_rotation_init(&r);
+  CHECK(turn_is(&r, CALM, 0, &l, calm, 7));
+  sg_rotation_init(&r);
+  CHECK_STR(at(&r, 0, &l), S);
+  CHECK_INT(sg_rotation_progress(&r, 0, &index, &count), 0);
+  CHECK_INT(index, 0);
+  CHECK_INT(count, 5);
+  CHECK_STR(at(&r, 9000, &l), "hub-z");
+  CHECK_INT(sg_rotation_progress(&r, 9000, &index, &count), 0);
+  CHECK_INT(index, 1);
+  CHECK_STR(at(&r, 18000, &l), "hub-y");
+  CHECK_INT(sg_rotation_progress(&r, 18000, &index, &count), 0);
+  CHECK_INT(index, 2);
+  CHECK_STR(at(&r, 27000, &l), "a");
+  CHECK_INT(sg_rotation_progress(&r, 27000, &index, &count), 0);
+  CHECK_INT(index, 3);
+  /* With no local view the hub views turn by themselves. */
+  {
+    static const char *const only[] = {S, "hub-z", "hub-y", S};
+    sg_rotation_live h = live_with(NULL, 0, hubs, 2);
+    sg_rotation_init(&r);
+    CHECK(turn_is(&r, CALM, 0, &h, only, 4));
+  }
+}
+
+static void test_hub_views_with_a_line(void) {
+  sg_rotation r;
+  static const char *const ids[] = {"a", "b"};
+  static const char *const hubs[] = {"hub-z", "hub-y"};
+  static const char *const first[] = {S, "hub-z", "hub-y", "b", "a", S};
+  static const char *const middle[] = {S, "hub-z", "hub-y", "a", "b", S, "hub-z"};
+  static const char *const unnamed[] = {S, "hub-z", "hub-y", "b", S};
+  sg_rotation_live l = live_with(ids, 2, hubs, 2);
+  unsigned index, count;
+  /* A line does not hide the hub views: they stand right after the status. */
+  CHECK_INT(sg_rotation_parse("status b a", &r), 0);
+  CHECK(turn_is(&r, CALM, 0, &l, first, 6));
+  /* Wherever the line puts the status: b, the status, the hub views, a; the turn starts from the status. */
+  CHECK_INT(sg_rotation_parse("b status a", &r), 0);
+  CHECK(turn_is(&r, CALM, 0, &l, middle, 7));
+  CHECK_INT(sg_rotation_parse("b status a", &r), 0);
+  CHECK_STR(at(&r, 0, &l), S);
+  CHECK_INT(sg_rotation_progress(&r, 0, &index, &count), 0);
+  CHECK_INT(index, 1);
+  CHECK_INT(count, 5);
+  CHECK_STR(at(&r, 9000, &l), "hub-z");
+  CHECK_INT(sg_rotation_progress(&r, 9000, &index, &count), 0);
+  CHECK_INT(index, 2);
+  CHECK_STR(at(&r, 18000, &l), "hub-y");
+  CHECK_INT(sg_rotation_progress(&r, 18000, &index, &count), 0);
+  CHECK_INT(index, 3);
+  CHECK_STR(at(&r, 27000, &l), "a");
+  CHECK_INT(sg_rotation_progress(&r, 27000, &index, &count), 0);
+  CHECK_INT(index, 4);
+  CHECK_STR(at(&r, 36000, &l), "b");
+  CHECK_INT(sg_rotation_progress(&r, 36000, &index, &count), 0);
+  CHECK_INT(index, 0);
+  /* A local view the line does not name is not shown; the hub views are. */
+  CHECK_INT(sg_rotation_parse("b", &r), 0);
+  CHECK(turn_is(&r, CALM, 0, &l, unnamed, 5));
+  /* Next and previous walk the same turn, wrapping, the hub views included. */
+  CHECK_INT(sg_rotation_parse("b status a", &r), 0);
+  CHECK_STR(at(&r, 0, &l), S);
+  CHECK_STR(sg_rotation_showing(&r, CALM, 1, 1000, -1, &l), "b");
+  CHECK_STR(sg_rotation_showing(&r, CALM, 1, 2000, -1, &l), "a");
+  CHECK_STR(sg_rotation_showing(&r, CALM, 1, 3000, -1, &l), "hub-y");
+  CHECK_STR(sg_rotation_showing(&r, CALM, 1, 4000, -1, &l), "hub-z");
+  CHECK_STR(sg_rotation_showing(&r, CALM, 1, 5000, -1, &l), S);
+  CHECK_STR(sg_rotation_showing(&r, CALM, 1, 6000, 1, &l), "hub-z");
+  CHECK_STR(sg_rotation_showing(&r, CALM, 1, 7000, 1, &l), "hub-y");
+  CHECK_STR(sg_rotation_showing(&r, CALM, 1, 8000, 1, &l), "a");
+}
+
+static void test_hub_views_under_a_pending_decision(void) {
+  sg_rotation r;
+  static const char *const ids[] = {"a"};
+  static const char *const hubs[] = {"hub-z", "hub-y"};
+  static const char *const pending[] = {S, "hub-z", S, "hub-y", S, "a", S, "hub-z"};
+  static const char *const no_local[] = {S, "hub-z", S, "hub-y", S, "hub-z"};
+  static const char *const line[] = {S, "a", S, "hub-z", S, "hub-y", S, "a"};
+  sg_rotation_live l = live_with(ids, 1, hubs, 2);
+  unsigned index, count;
+  sg_rotation_init(&r);
+  CHECK(turn_is(&r, PENDING, 0, &l, pending, 8));
+  sg_rotation_init(&r);
+  CHECK_STR(sg_rotation_showing(&r, PENDING, 1, 0, 0, &l), S);
+  CHECK_INT(sg_rotation_progress(&r, 0, &index, &count), 0);
+  CHECK_INT(index, 0);
+  CHECK_INT(count, 6);
+  CHECK_STR(sg_rotation_showing(&r, PENDING, 1, 9000, 0, &l), "hub-z");
+  CHECK_INT(sg_rotation_progress(&r, 9000, &index, &count), 0);
+  CHECK_INT(index, 1);
+  CHECK_STR(sg_rotation_showing(&r, PENDING, 1, 18000, 0, &l), S);
+  CHECK_INT(sg_rotation_progress(&r, 18000, &index, &count), 0);
+  CHECK_INT(index, 2);
+  CHECK_STR(sg_rotation_showing(&r, PENDING, 1, 27000, 0, &l), "hub-y");
+  CHECK_INT(sg_rotation_progress(&r, 27000, &index, &count), 0);
+  CHECK_INT(index, 3);
+  CHECK_STR(sg_rotation_showing(&r, PENDING, 1, 36000, 0, &l), S);
+  CHECK_INT(sg_rotation_progress(&r, 36000, &index, &count), 0);
+  CHECK_INT(index, 4);
+  CHECK_STR(sg_rotation_showing(&r, PENDING, 1, 45000, 0, &l), "a");
+  CHECK_INT(sg_rotation_progress(&r, 45000, &index, &count), 0);
+  CHECK_INT(index, 5);
+  {
+    sg_rotation_live h = live_with(NULL, 0, hubs, 2);
+    sg_rotation_init(&r);
+    CHECK(turn_is(&r, PENDING, 0, &h, no_local, 6));
+  }
+  /* A line that puts the status after a local view: the hub views still come right after the status's place. */
+  CHECK_INT(sg_rotation_parse("a status", &r), 0);
+  CHECK(turn_is(&r, PENDING, 0, &l, line, 8));
+}
+
+static void test_hub_views_only_while_views_turn(void) {
+  sg_rotation r;
+  static const char *const hubs[] = {"hub-z"};
+  sg_rotation_live l = live_with(NULL, 0, hubs, 1);
+  unsigned index = 99, count = 99;
+  sg_rotation_init(&r);
+  CHECK_STR(at(&r, 0, &l), S);
+  CHECK_STR(at(&r, 9000, &l), "hub-z");
+  /* Critical and unknown: the status, in this very call, and nothing turns. */
+  CHECK_STR(sg_rotation_showing(&r, SG_LEVEL_CRITICAL, 1, 10000, 0, &l), S);
+  CHECK_INT(sg_rotation_progress(&r, 10000, &index, &count), 0);
+  CHECK_INT(count, 0);
+  CHECK_STR(sg_rotation_showing(&r, SG_LEVEL_CRITICAL, 1, 50000, 1, &l), S);
+  CHECK_STR(at(&r, 60000, &l), S);
+  CHECK_STR(at(&r, 69000, &l), "hub-z");
+  CHECK_STR(sg_rotation_showing(&r, SG_LEVEL_UNKNOWN, 1, 70000, 0, &l), S);
+  CHECK_STR(sg_rotation_showing(&r, SG_LEVEL_UNKNOWN, 1, 99000, 1, &l), S);
+  /* A status that is not fresh. */
+  CHECK_STR(at(&r, 100000, &l), S);
+  CHECK_STR(at(&r, 109000, &l), "hub-z");
+  CHECK_STR(sg_rotation_showing(&r, CALM, 0, 110000, 0, &l), S);
+  CHECK_INT(sg_rotation_progress(&r, 110000, &index, &count), 0);
+  CHECK_INT(count, 0);
+}
+
+static void test_hub_views_that_go(void) {
+  sg_rotation r;
+  static const char *const ids[] = {"a"};
+  static const char *const zy[] = {"hub-z", "hub-y", "hub-x"};
+  static const char *const zx[] = {"hub-z", "hub-x"};
+  sg_rotation_live l = live_with(ids, 1, zy, 3);
+  sg_rotation_live none = live_with(ids, 1, NULL, 0);
+  sg_rotation_live fewer = live_with(ids, 1, zx, 2);
+  unsigned index, count;
+  /* The device drops its hub views while one is on the screen: the status at once, for its whole time; then the
+   * turn goes on with the local views. */
+  sg_rotation_init(&r);
+  CHECK_STR(at(&r, 0, &l), S);
+  CHECK_STR(at(&r, 9000, &l), "hub-z");
+  CHECK_STR(at(&r, 12000, &none), S);
+  CHECK_INT(sg_rotation_progress(&r, 12000, &index, &count), 0);
+  CHECK_INT(count, 2);
+  CHECK_STR(at(&r, 20999, &none), S);
+  CHECK_STR(at(&r, 21000, &none), "a");
+  CHECK_STR(at(&r, 30000, &none), S);
+  /* With the only views gone, nothing turns. */
+  {
+    sg_rotation_live only = live_with(NULL, 0, zy, 3);
+    sg_rotation_live gone = live_with(NULL, 0, NULL, 0);
+    sg_rotation_init(&r);
+    CHECK_STR(at(&r, 0, &only), S);
+    CHECK_STR(at(&r, 9000, &only), "hub-z");
+    CHECK_STR(at(&r, 9500, &gone), S);
+    CHECK_INT(sg_rotation_progress(&r, 9500, &index, &count), 0);
+    CHECK_INT(count, 0);
+  }
+  /* An answer taken without the view on the screen: the status at once, then the one that took its place. */
+  sg_rotation_init(&r);
+  CHECK_STR(at(&r, 0, &l), S);
+  CHECK_STR(at(&r, 9000, &l), "hub-z");
+  CHECK_STR(at(&r, 18000, &l), "hub-y");
+  CHECK_STR(at(&r, 19000, &fewer), S);
+  CHECK_STR(at(&r, 28000, &fewer), "hub-x");
+  CHECK_STR(at(&r, 37000, &fewer), "a");
+  /* An answer that holds the view on the screen again keeps it there, and its time goes on. */
+  sg_rotation_init(&r);
+  CHECK_STR(at(&r, 0, &l), S);
+  CHECK_STR(at(&r, 9000, &l), "hub-z");
+  CHECK_STR(at(&r, 12000, &fewer), "hub-z");
+  CHECK_STR(at(&r, 17999, &fewer), "hub-z");
+  CHECK_STR(at(&r, 18000, &fewer), "hub-x");
+}
+
+static void test_hub_ids_are_checked(void) {
+  sg_rotation r;
+  static const char *const ids[] = {"a", "hub-z"};
+  static const char *const hubs[] = {"hub-z", NULL, "b", "hub-z", "hub-y", "status", "hub-"};
+  static const char *const want[] = {S, "hub-z", "hub-y", "a", S};
+  sg_rotation_live l = live_with(ids, 2, hubs, 7);
+  /* A hub view's id among the local views is not a local view; a hub list entry that is not a hub view's id, or is
+   * there twice, is passed over. */
+  sg_rotation_init(&r);
+  CHECK(turn_is(&r, CALM, 0, &l, want, 5));
+  /* A line cannot name a hub view. */
+  CHECK_INT(sg_rotation_parse("status hub-x a", &r), -1);
+  CHECK_INT(r.count, 0);
+  CHECK_INT(sg_rotation_parse("hub-x", &r), -1);
+  CHECK_INT(sg_rotation_parse("a hub-a:10", &r), -1);
+  CHECK_INT(sg_rotation_parse("a hub", &r), 0);
+  CHECK_INT(sg_rotation_parse("a hubx", &r), 0);
+}
+
 void test_rotation(void) {
   test_calm_turns_in_order();
   test_default_9s_and_bounds_5_60();
@@ -468,4 +707,10 @@ void test_rotation(void) {
   test_status_cannot_be_removed();
   test_no_line_means_all_live_cards_by_id();
   test_card_named_status_is_refused();
+  test_hub_views_stand_after_the_status();
+  test_hub_views_with_a_line();
+  test_hub_views_under_a_pending_decision();
+  test_hub_views_only_while_views_turn();
+  test_hub_views_that_go();
+  test_hub_ids_are_checked();
 }

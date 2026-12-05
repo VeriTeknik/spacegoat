@@ -3,11 +3,14 @@
  * The screen flow (spec/device.md, "Screen flow"): which screen stands for which state, what an input means on it,
  * and what a board stores and in which order. A pure state machine over the enrollment and status machines, so
  * that every board draws the same thing for the same state and a rule about what may be shown lives in one place.
- * A board gives it time and inputs, does the one job it is handed, and draws sg_flow_view.
+ * A board gives it time and inputs, does the one job it is handed, and draws sg_flow_view. The hub views are read
+ * here too (spec/device.md, "Views from the hub service"), as the last job in line, and never touch the status.
  */
 #include <string.h>
 
 #include "sg/core.h"
+
+static void views_drop(sg_flow *f);
 
 static void halt(sg_flow *f, sg_reason reason) {
   if (f->halted) return;
@@ -18,6 +21,7 @@ static void halt(sg_flow *f, sg_reason reason) {
   sg_wipe(&f->status, sizeof f->status);
   sg_wipe(f->shown_company, sizeof f->shown_company);
   sg_wipe(f->pressed_company, sizeof f->pressed_company);
+  views_drop(f);
   f->status_ready = 0;
   f->want_erase_confirmed = f->want_store_id = f->want_erase_code = f->want_store_confirmed = f->want_erase_pairing = f->want_wipe = 0;
 }
@@ -95,6 +99,124 @@ static sg_screen screen_of(const sg_flow *f, uint64_t now_s, int net_up, sg_reas
       return SG_SCREEN_OFFLINE;
   }
 }
+
+/* ---- hub views ---- */
+
+static void views_drop(sg_flow *f) {
+  if (f->views) sg_wipe(f->views, sizeof *f->views);
+  f->views_held = 0;
+}
+
+/* The views held may stand: a board gave memory and a language, and the status is of a confirmed company and fresh.
+ * A reset question in front of the status screen does not change this; everything else that ends it drops them. */
+static int views_may_hold(const sg_flow *f, uint64_t now_s) {
+  return f->views && f->views_path[0] && !f->halted && !f->finished && paired(f) && f->status_ready && f->status.confirmed &&
+         fresh(f, now_s);
+}
+
+/* The conditions for reading views: the status screen stands. */
+static int views_may_read(const sg_flow *f, const sg_flow_tick *t) {
+  return views_may_hold(f, t->now_s) && screen_of(f, t->now_s, t->net_up, NULL) == SG_SCREEN_STATUS;
+}
+
+/* Held views last twice the pace kept plus half a minute from the answer taken, whatever happened since. */
+static int views_lapsed(const sg_flow *f, uint64_t now_s) {
+  /* Unsigned on purpose: a clock that went backwards makes the difference huge, and the views gone. */
+  return now_s - f->views_taken_at >= 2u * (uint64_t)f->views->next_poll_s + SG_HUBVIEWS_HOLD_EXTRA_S;
+}
+
+/* The conditions ended: a request that is out is discarded when it comes back, and a wait that was only the pace of
+ * an answer taken is over. A back-off, and the wait after a newer version, run on. */
+static void views_end(sg_flow *f) {
+  if (f->out == SG_JOB_VIEWS) f->views_void = 1;
+  if (f->views_paced) {
+    f->views_paced = 0;
+    f->views_next_at = 0;
+  }
+}
+
+/* Called wherever time is seen, before anything is decided at that time. */
+static void views_age(sg_flow *f, const sg_flow_tick *t) {
+  if (!views_may_hold(f, t->now_s)) {
+    if (f->views_held) views_drop(f);
+    views_end(f);
+  } else if (!views_may_read(f, t)) {
+    views_end(f);
+  }
+  /* The hold time runs out: the conditions stand, and an answer that comes after this is taken. */
+  if (f->views_held && views_lapsed(f, t->now_s)) views_drop(f);
+  /* No wait is longer than the longest back-off; one that is was planned on a clock that has since run backwards. */
+  if (f->views_next_at > t->now_s + SG_HUBVIEWS_BACKOFF_MAX_S + SG_HUBVIEWS_BACKOFF_MAX_S / 4u) f->views_next_at = t->now_s;
+}
+
+/* Whether the views request is due: the last in line, so the caller asks only when nothing else is. */
+static int views_due(const sg_flow *f, const sg_flow_tick *t) {
+  return views_may_read(f, t) && t->now_s >= f->views_next_at && f->status.next_at >= t->now_s + SG_HUBVIEWS_GAP_S;
+}
+
+static void views_wait(sg_flow *f, uint64_t now_s, uint32_t step, uint32_t jitter) {
+  f->views_paced = 0;
+  f->views_next_at = now_s + step + jitter % (step / 4u + 1u);
+}
+
+/* "Not now": what is held stays (its hold time runs on), and the wait doubles. */
+static void views_back_off(sg_flow *f, uint64_t now_s, uint32_t jitter) {
+  uint32_t step = f->views_backoff_s ? f->views_backoff_s * 2u : SG_HUBVIEWS_BACKOFF_MIN_S;
+  if (step > SG_HUBVIEWS_BACKOFF_MAX_S) step = SG_HUBVIEWS_BACKOFF_MAX_S;
+  f->views_backoff_s = step;
+  views_wait(f, now_s, step, jitter);
+}
+
+/* An answer to a request whose conditions held from start to end. Nothing of the status is touched here. */
+static void views_answer(sg_flow *f, const sg_hubviews_reply *reply, const sg_flow_tick *t) {
+  if (reply && reply->http_status == 200 && reply->body) {
+    /* Into the board's memory directly: the parser touches it only when it takes the body. */
+    switch (sg_hubviews_parse(reply->body, reply->body_len, f->views)) {
+      case SG_HUBVIEWS_OK:
+        f->views_held = 1;
+        f->views_taken_at = t->now_s;
+        f->views_backoff_s = 0;
+        f->views_next_at = t->now_s + f->views->next_poll_s;
+        f->views_paced = 1;
+        return;
+      case SG_HUBVIEWS_NEWER:
+        /* Read, so it forgives; the "update needed" screen is the status's alone. */
+        views_drop(f);
+        f->views_backoff_s = 0;
+        views_wait(f, t->now_s, SG_HUBVIEWS_NEWER_POLL_S, t->jitter);
+        return;
+      case SG_HUBVIEWS_BAD:
+        break;
+    }
+  } else if (reply && reply->http_status == 401) {
+    /* Only the status answer judges a refusal: this drops the views and backs off, nothing more. */
+    views_drop(f);
+  }
+  views_back_off(f, t->now_s, t->jitter);
+}
+
+int sg_flow_views(sg_flow *f, struct sg_hubviews *store, const char *lang) {
+  char path[sizeof f->views_path];
+  int known = lang && (strcmp(lang, "tr") == 0 || strcmp(lang, "en") == 0);
+  memset(path, 0, sizeof path);
+  if (store && known) {
+    memcpy(path, SG_HUBVIEWS_PATH, sizeof SG_HUBVIEWS_PATH - 1);
+    memcpy(path + sizeof SG_HUBVIEWS_PATH - 1, lang, 2);
+  }
+  if (!path[0]) store = NULL;
+  if (store != f->views || strcmp(path, f->views_path) != 0) {
+    /* Another language, other memory, or none: the conditions end. */
+    views_drop(f);
+    views_end(f);
+    f->views = store;
+    memcpy(f->views_path, path, sizeof path);
+    /* Nothing that was in the memory before is ever taken for views. */
+    if (f->views) sg_wipe(f->views, sizeof *f->views);
+  }
+  return store || !lang || known ? 0 : -1;
+}
+
+const char *sg_flow_views_path(const sg_flow *f) { return f->views ? f->views_path : ""; }
 
 void sg_flow_init(sg_flow *f, const char *code, const char *device_id, const char *confirmed_id,
                   uint8_t (*random_byte)(void *ctx), void *random_ctx, int hold_resets) {
@@ -195,7 +317,13 @@ static sg_job next_job(sg_flow *f, const sg_flow_tick *t) {
     switch (sg_status_next(&f->status, t->now_s, t->clock_known)) {
       case SG_STATUS_NEED_CLOCK: return t->now_s >= f->clock_retry_at ? give(f, SG_JOB_CLOCK) : SG_JOB_NONE;
       case SG_STATUS_POLL: return give(f, SG_JOB_STATUS);
-      default: return SG_JOB_NONE;
+      default:
+        /* The last in line: nothing stored is waiting, no status read is due, and none is close. */
+        if (views_due(f, t)) {
+          f->views_void = 0;
+          return give(f, SG_JOB_VIEWS);
+        }
+        return SG_JOB_NONE;
     }
   }
   if (paired(f) || !t->net_up) return SG_JOB_NONE;
@@ -228,15 +356,18 @@ sg_job sg_flow_step(sg_flow *f, const sg_flow_tick *t) {
 
   /* Asked on every step, whether or not a request is out: it also drops what is held once it is too old. */
   if (f->status_ready && sg_status_reminder_due(&f->status, t->now_s)) f->tones |= SG_FLOW_TONE_REMINDER;
+  views_age(f, t);
   if (f->out == SG_JOB_NONE) job = next_job(f, t);
 
   return job;
 }
 
 void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow_tick *t) {
-  static const sg_flow_result failed = {0, NULL, NULL};
+  static const sg_flow_result failed = {0, NULL, NULL, NULL};
   if (job == SG_JOB_NONE || job != f->out || f->halted || f->finished) return;
   if (!r) r = &failed;
+  /* While the job is still out: conditions for views that end at this moment discard its answer. */
+  views_age(f, t);
   f->out = SG_JOB_NONE;
   switch (job) {
     case SG_JOB_CLOCK:
@@ -332,6 +463,7 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       /* Pair again, by the person's hand: the key stays, the pairing goes. */
       sg_enroll_init(&f->enroll, NULL, NULL);
       sg_wipe(&f->status, sizeof f->status);
+      views_drop(f);
       sg_wipe(f->confirmed_id, sizeof f->confirmed_id);
       sg_wipe(f->shown_company, sizeof f->shown_company);
       sg_wipe(f->pressed_company, sizeof f->pressed_company);
@@ -347,6 +479,7 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       }
       sg_wipe(&f->status, sizeof f->status);
       sg_wipe(&f->enroll, sizeof f->enroll);
+      views_drop(f);
       sg_wipe(f->confirmed_id, sizeof f->confirmed_id);
       sg_wipe(f->shown_company, sizeof f->shown_company);
       sg_wipe(f->pressed_company, sizeof f->pressed_company);
@@ -355,9 +488,18 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       f->asking_reset = 0;
       f->finished = 1;
       break;
+    case SG_JOB_VIEWS:
+      /* Discarded whole when the conditions ended at any moment while it was out: nothing is taken, nothing is
+       * forgiven, no step is added. */
+      if (!f->views_void) views_answer(f, r->ok ? r->views : NULL, t);
+      f->views_void = 0;
+      break;
     case SG_JOB_NONE:
       break;
   }
+  /* What this answer ended (a refusal, a newer version, a pairing gone) takes the views with it now, not at the next
+   * step. */
+  views_age(f, t);
 }
 
 void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
@@ -379,6 +521,12 @@ void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
       break;
     case SG_SCREEN_STATUS:
       out->status = &f->status.body;
+      /* Asked of the time given, not of the last step: views past their hold time are not handed out, even before
+       * a step drops them. Nothing is written to the board's memory here. */
+      if (f->views_held && views_may_hold(f, t->now_s) && !views_lapsed(f, t->now_s)) {
+        out->hub_views = f->views->view;
+        out->hub_count = f->views->n;
+      }
       out->item_index = f->status.body.item_count ? (unsigned)((t->mono_ms / SG_FLOW_ITEM_TURN_MS) % f->status.body.item_count) : 0;
       out->flash_on = t->now_s < f->flash_until_s && (t->mono_ms / SG_FLOW_FLASH_HALF_MS) % 2u == 0;
       break;

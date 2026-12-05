@@ -787,7 +787,7 @@ static void status_view(const sg_status_body *body, sg_view *out) {
 static int draw_views(const sg_flow_tick *tick, int setup_on, int menu_on, int turn) {
   const sg_status_body *body = !setup_on && app.view.screen == SG_SCREEN_STATUS ? app.view.status : NULL;
   const char *ids[SG_CARDS_MAX];
-  sg_rotation_live live = {ids, 0};
+  sg_rotation_live live = {ids, 0, NULL, 0};
   const char *id;
   unsigned i, progress, index = 0, count = 0;
   sg_view view;
@@ -921,6 +921,9 @@ void sg_app_turn(const sg_raw_input *input) {
     case SG_JOB_CLOCK: finish(job, clock_known(), &tick); break;
     case SG_JOB_ENROLL:
     case SG_JOB_STATUS: hand_to_worker(job); break;
+    /* Not handed out: this board does not call sg_flow_views, so it reads no hub views. Were it handed out, it would
+     * be finished as a request that did not get through. */
+    case SG_JOB_VIEWS: finish(job, 0, &tick); break;
     case SG_JOB_STORE_CODE: finish(job, sg_store_set(SG_STORE_CODE, sg_flow_code(&app.flow), SG_CODE_LEN) == 0, &tick); break;
     case SG_JOB_ERASE_CODE: finish(job, sg_store_erase(SG_STORE_CODE) == 0, &tick); break;
     case SG_JOB_ERASE_CONFIRMED: finish(job, sg_store_erase(SG_STORE_CONFIRMED) == 0, &tick); break;

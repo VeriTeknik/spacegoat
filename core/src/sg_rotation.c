@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * Rotation (spec/device.md, "Rotation"): which view stands on the status screen, and for how long. The status view
- * is always there; local views take their turns with it only while the level is calm or decision_pending and the
- * status is fresh. Pure: the clock and the live views come from the caller, and the state is the struct's.
+ * is always there; the hub views right after it, in the order the hub service sent them, and the local views take
+ * their turns with it only while the level is calm or decision_pending and the status is fresh. Pure: the clock and
+ * the live views come from the caller, and the state is the struct's.
  */
 #include <string.h>
 
@@ -13,6 +14,9 @@ enum { MODE_NONE, MODE_CALM, MODE_PENDING };
 static int is_status(const char *id) { return strcmp(id, SG_VIEW_STATUS_ID) == 0; }
 
 static int id_char(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }
+
+/* The hub service's ids: no line names one, and no local view has one. */
+static int is_hub(const char *id) { return strncmp(id, SG_HUBVIEW_ID_PREFIX, sizeof SG_HUBVIEW_ID_PREFIX - 1) == 0; }
 
 /* `id` is "" or an id that was checked: at most SG_VIEW_ID_MAX bytes are copied, and `at` keeps its NUL. */
 static void set_at(sg_rotation *r, const char *id) {
@@ -51,6 +55,8 @@ static int read_line(const char *line, char ids[][SG_VIEW_ID_MAX + 1], uint8_t *
     }
     n = i - start;
     if (n == 0 || n > SG_VIEW_ID_MAX) return -1;
+    /* A line orders local views; the hub views stand where the hub service put them. */
+    if (n >= sizeof SG_HUBVIEW_ID_PREFIX - 1 && memcmp(line + start, SG_HUBVIEW_ID_PREFIX, sizeof SG_HUBVIEW_ID_PREFIX - 1) == 0) return -1;
     if (i < len && line[i] == ':') {
       unsigned t = 0, digits = 0;
       i++;
@@ -141,9 +147,53 @@ static int named(const sg_rotation *r, const char *id) {
   return -1;
 }
 
+/* ---- the hub views: in the order sent, right after the status ---- */
+
+/* Entry `i` of the hub views counts: it is a hub view's id and was not listed before. */
+static int hub_entry(const sg_rotation_live *live, size_t i) {
+  const char *id = live->hub_ids[i];
+  size_t k;
+  if (!id || !sg_hubview_id_ok(id)) return 0;
+  for (k = 0; k < i; k++) {
+    if (live->hub_ids[k] && strcmp(live->hub_ids[k], id) == 0) return 0;
+  }
+  return 1;
+}
+
+static unsigned hubs(const sg_rotation_live *live) {
+  unsigned n = 0;
+  size_t i;
+  if (!live || !live->hub_ids) return 0;
+  for (i = 0; i < live->hub_count; i++) if (hub_entry(live, i)) n++;
+  return n;
+}
+
+/* The hub view at place `k` (below hubs()). */
+static const char *hub_at(const sg_rotation_live *live, unsigned k) {
+  size_t i;
+  for (i = 0; i < live->hub_count; i++) {
+    if (hub_entry(live, i) && k-- == 0) return live->hub_ids[i];
+  }
+  return NULL;
+}
+
+/* The place of hub view `id`, or -1 when it is not held. */
+static int hub_place(const sg_rotation_live *live, const char *id) {
+  int k = 0;
+  size_t i;
+  if (!live || !live->hub_ids) return -1;
+  for (i = 0; i < live->hub_count; i++) {
+    if (!hub_entry(live, i)) continue;
+    if (strcmp(live->hub_ids[i], id) == 0) return k;
+    k++;
+  }
+  return -1;
+}
+
 /* A view of the rotation that can be drawn now. */
 static int entry_live(const sg_rotation *r, const sg_rotation_live *live, const char *id) {
   if (is_status(id)) return 1;
+  if (is_hub(id)) return hub_place(live, id) >= 0;
   if (r->count && named(r, id) < 0) return 0;
   return is_live(live, id);
 }
@@ -182,7 +232,7 @@ static const char *extreme(const sg_rotation_live *live, const char *bound, int 
  * The live view after `from` (dir 1) or before it (dir -1) in the order, wrapping; the status among them only when
  * `with_status`. `from` is "" for the start of the turn, before every local view. NULL when there is none.
  */
-static const char *step(const sg_rotation *r, const sg_rotation_live *live, const char *from, int dir, int with_status) {
+static const char *local_step(const sg_rotation *r, const sg_rotation_live *live, const char *from, int dir, int with_status) {
   if (r->count) {
     int n = r->count, s = from[0] ? named(r, from) : -1, k;
     if (s < 0) s = dir > 0 ? -1 : 0;
@@ -215,7 +265,7 @@ static const char *step(const sg_rotation *r, const sg_rotation_live *live, cons
 
 /* How many live views of the rotation come before `id` (and `id` too when `inclusive`); the status counts when
  * `with_status`. `id` is "" for the start of the turn. */
-static unsigned rank(const sg_rotation *r, const sg_rotation_live *live, const char *id, int with_status, int inclusive) {
+static unsigned local_rank(const sg_rotation *r, const sg_rotation_live *live, const char *id, int with_status, int inclusive) {
   unsigned n = 0;
   size_t i;
   if (!id[0]) return 0;
@@ -236,6 +286,63 @@ static unsigned rank(const sg_rotation *r, const sg_rotation_live *live, const c
     if (cmp < 0 || (inclusive && cmp == 0)) n++;
   }
   return n;
+}
+
+/*
+ * The same over the whole turn, the hub views standing right after the status wherever it is: a step that passes the
+ * status's place passes them too. A hub view that is no longer held stands where it last stood (`hub_place` in the
+ * rotation): the turn goes on with the one that took its place. Without hub views this is the local step itself.
+ */
+static const char *step(const sg_rotation *r, const sg_rotation_live *live, const char *from, int dir, int with_status) {
+  unsigned nh = hubs(live);
+  const char *c;
+  if (!nh && !is_hub(from)) return local_step(r, live, from, dir, with_status);
+  /* With no line the start of the turn is the status's place: every local view comes after it. */
+  if (!from[0] && !r->count) from = SG_VIEW_STATUS_ID;
+  if (is_hub(from)) {
+    int k = hub_place(live, from);
+    if (dir > 0) {
+      unsigned next = k >= 0 ? (unsigned)k + 1u : r->hub_place;
+      if (next < nh) return hub_at(live, next);
+      c = local_step(r, live, SG_VIEW_STATUS_ID, 1, with_status);
+      return c ? c : (nh ? hub_at(live, 0) : NULL);
+    }
+    {
+      unsigned before = k >= 0 ? (unsigned)k : (r->hub_place < nh ? r->hub_place : nh);
+      if (before > 0) return hub_at(live, before - 1u);
+    }
+    if (with_status) return SG_VIEW_STATUS_ID;
+    c = local_step(r, live, SG_VIEW_STATUS_ID, -1, 0);
+    return c ? c : (nh ? hub_at(live, nh - 1u) : NULL);
+  }
+  if (is_status(from)) {
+    if (dir > 0) return hub_at(live, 0);
+    /* Backwards every local view comes before the hub views, which stand just after the status. */
+    c = local_step(r, live, SG_VIEW_STATUS_ID, -1, 0);
+    return c ? c : hub_at(live, nh - 1u);
+  }
+  /* From a local view, or the start of a line: the status's place may come first. */
+  c = local_step(r, live, from, dir, 1);
+  if (!c || !is_status(c)) return c;
+  if (dir < 0) return hub_at(live, nh - 1u);
+  return with_status ? SG_VIEW_STATUS_ID : hub_at(live, 0);
+}
+
+static unsigned rank(const sg_rotation *r, const sg_rotation_live *live, const char *id, int with_status, int inclusive) {
+  unsigned nh = hubs(live), base;
+  if (!nh && !is_hub(id)) return local_rank(r, live, id, with_status, inclusive);
+  if (!id[0]) return 0;
+  if (is_status(id)) return local_rank(r, live, id, with_status, inclusive);
+  if (is_hub(id)) {
+    int k = hub_place(live, id);
+    base = local_rank(r, live, SG_VIEW_STATUS_ID, with_status, 1);
+    if (k < 0) return base + (r->hub_place < nh ? r->hub_place : nh);
+    return base + (unsigned)k + (inclusive ? 1u : 0u);
+  }
+  /* A local view: the hub views count when the status stands before it. */
+  base = local_rank(r, live, id, with_status, inclusive);
+  if (!r->count || named(r, SG_VIEW_STATUS_ID) < named(r, id)) base += nh;
+  return base;
 }
 
 /* ---- the turn ---- */
@@ -270,10 +377,11 @@ static void advance(sg_rotation *r, const sg_rotation_live *live, int dir) {
   }
 }
 
+/* A hub or local view is on the screen. */
 static int on_local(const sg_rotation *r) { return !r->interlude && r->at[0] && !is_status(r->at); }
 
-const char *sg_rotation_showing(sg_rotation *r, sg_level level, int fresh, uint64_t mono_ms, int input, const sg_rotation_live *live) {
-  unsigned n = locals(r, live);
+static const char *showing(sg_rotation *r, sg_level level, int fresh, uint64_t mono_ms, int input, const sg_rotation_live *live) {
+  unsigned n = locals(r, live) + hubs(live);
   uint8_t want = MODE_NONE;
   if (fresh == 1 && n > 0) {
     if (level == SG_LEVEL_CALM) want = MODE_CALM;
@@ -294,7 +402,7 @@ const char *sg_rotation_showing(sg_rotation *r, sg_level level, int fresh, uint6
     else go_to(r, "", 1);
     input = 0;
   } else if (on_local(r) && !entry_live(r, live, r->at)) {
-    /* The local view on the screen went: the status at once, for its whole time; the turn goes on after it. */
+    /* The hub or local view on the screen went: the status at once, for its whole time; the turn goes on after it. */
     r->interlude = 1;
     r->since_ms = mono_ms;
     input = 0;
@@ -320,6 +428,16 @@ const char *sg_rotation_showing(sg_rotation *r, sg_level level, int fresh, uint6
   }
   r->index = 2 * rank(r, live, r->at, 0, 0) + 1;
   return r->at;
+}
+
+const char *sg_rotation_showing(sg_rotation *r, sg_level level, int fresh, uint64_t mono_ms, int input, const sg_rotation_live *live) {
+  const char *id = showing(r, level, fresh, mono_ms, input, live);
+  /* Where the hub view in `at` stands, for when it goes. */
+  if (is_hub(r->at)) {
+    int k = hub_place(live, r->at);
+    if (k >= 0) r->hub_place = (uint8_t)k;
+  }
+  return id;
 }
 
 unsigned sg_rotation_progress(const sg_rotation *r, uint64_t mono_ms, unsigned *index, unsigned *count) {
