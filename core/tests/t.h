@@ -22,6 +22,7 @@ void test_enroll(void);
 void test_status_parse(void);
 void test_status(void);
 void test_flow(void);
+void test_view(void);
 void test_cards(void);
 void test_cardnet(void);
 #endif

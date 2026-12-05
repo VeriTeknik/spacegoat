@@ -7,8 +7,8 @@
  *   sg-card --to HOST[:PORT] --sender ID --secret-file FILE set <id> ...      (or the secret in $SG_CARD_SECRET)
  * The secret is the 32 hex digits the device showed once. It is never given on the command line, where other users
  * of this machine could read it.
- * The id is 1 to 24 characters of a-z, 0-9 and '-'. A card lives for --ttl seconds (60 to 86400; 900 when not
- * given); send it again before then to keep it. The socket is $SG_CARDS_SOCKET, or /run/spacegoat/cards.sock; the
+ * The id is 1 to 24 characters of a-z, 0-9 and '-', and not "status". A card lives for --ttl seconds (60 to
+ * 86400; 900 when not given); send it again before then to keep it. The socket is $SG_CARDS_SOCKET, or /run/spacegoat/cards.sock; the
  * sender must be in the group that may write to it.
  * Exit: 0 the card service took the card (or cleared it), 1 refused (the reason is printed), 2 the card service
  * cannot be reached, 64 the command was not used as it should be. Taken is not shown: a card is on the screen only in turn, and only while the status is calm.
@@ -213,7 +213,7 @@ int main(int argc, char **argv) {
   }
   if (argc < 3) return usage();
   if (!sg_card_id_ok(argv[2])) {
-    fprintf(stderr, "sg-card: the id is 1 to %d characters of a-z, 0-9 and '-'\n", SG_CARD_ID_MAX);
+    fprintf(stderr, "sg-card: the id is 1 to %d characters of a-z, 0-9 and '-', and not \"status\"\n", SG_CARD_ID_MAX);
     return 1;
   }
   if (strcmp(argv[1], "clear") == 0 && argc == 3) {

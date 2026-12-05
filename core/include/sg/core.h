@@ -446,12 +446,110 @@ unsigned sg_flow_take_tones(sg_flow *f);
 const char *sg_flow_code(const sg_flow *f);
 const char *sg_flow_device_id(const sg_flow *f);
 
+/* ---- views: what stands on the status screen (spec/device.md, "Views") ---- */
+
+/* Code points; a code point is at most four bytes. */
+#define SG_VIEW_ID_MAX 24
+#define SG_VIEW_STATUS_ID "status"
+#define SG_VIEW_EYEBROW_POINTS 32
+#define SG_VIEW_LINE_POINTS 48 /* the emphasis marks not counted */
+#define SG_VIEW_MORE_POINTS 96
+#define SG_VIEW_FIGURES_MAX 3
+#define SG_VIEW_FIGURE_VALUE_POINTS 8
+#define SG_VIEW_FIGURE_LABEL_POINTS 12
+#define SG_VIEW_BODIES_MAX 6
+#define SG_VIEW_BODY_NAME_POINTS 16
+#define SG_VIEW_BODY_SIZE_MAX 3
+#define SG_VIEW_NODES_MIN 2
+#define SG_VIEW_NODES_MAX 7
+#define SG_VIEW_NODE_NAME_POINTS 12
+#define SG_VIEW_NODE_COUNT_MAX 999
+#define SG_VIEW_STEPS_MAX 9
+/* A fill from this much on draws the filled part of a service view's shape in the attention, then the problem
+ * colour (spec/device.md, "Colour"). */
+#define SG_VIEW_FILL_ATTENTION 75u
+#define SG_VIEW_FILL_CRITICAL 90u
+
+/* Where a view's data comes from. The status view is the service's; every card is local. */
+typedef enum { SG_VIEW_SERVICE, SG_VIEW_LOCAL } sg_view_source;
+/* The colour a view, or a part of it, is drawn in. NONE: no level is known (grey). LOCAL: the owner's blue, which is
+ * no level. A service view has NONE, CALM, ATTENTION or CRITICAL; a local view has LOCAL and nothing else. */
+typedef enum { SG_TONE_NONE, SG_TONE_CALM, SG_TONE_ATTENTION, SG_TONE_CRITICAL, SG_TONE_LOCAL } sg_tone;
+/* The closed list of shapes. A sphere is the status view's and no card's. */
+typedef enum {
+  SG_SHAPE_SPHERE,
+  SG_SHAPE_BODIES,
+  SG_SHAPE_STREAM,
+  SG_SHAPE_RING,
+  SG_SHAPE_CONSTELLATION,
+  SG_SHAPE_HORIZON,
+  SG_SHAPE_ROW
+} sg_shape_kind;
+
+typedef struct {
+  char name[SG_VIEW_BODY_NAME_POINTS * 4 + 1];
+  uint8_t fill; /* 0..100, the used part */
+  uint8_t size; /* 1..3, 1 the smallest */
+} sg_shape_body;
+
+typedef struct {
+  char name[SG_VIEW_NODE_NAME_POINTS * 4 + 1];
+  uint16_t count; /* 0..999 */
+  sg_tone tone;   /* a service view: CALM, ATTENTION or CRITICAL; a local view: NONE */
+} sg_shape_node;
+
+/* A shape and its numbers. Only the members of its kind mean anything; the others are zero. */
+typedef struct {
+  sg_shape_kind kind;
+  uint8_t count;      /* bodies: 1..6; constellation: nodes, 2..7; row: steps, 1..9; otherwise 0 */
+  uint8_t fill, peak; /* stream: both; ring: fill; 0..100 */
+  sg_shape_body bodies[SG_VIEW_BODIES_MAX];
+  sg_shape_node nodes[SG_VIEW_NODES_MAX];
+  uint8_t steps[SG_VIEW_STEPS_MAX]; /* 1: ok, 0: not */
+} sg_shape;
+
+typedef struct {
+  char value[SG_VIEW_FIGURE_VALUE_POINTS * 4 + 1];
+  char label[SG_VIEW_FIGURE_LABEL_POINTS * 4 + 1];
+} sg_figure;
+
+/* A view, laid out the same whichever it is. Texts are valid UTF-8 with no control character. */
+typedef struct sg_view {
+  char id[SG_VIEW_ID_MAX + 1];
+  sg_view_source source;
+  char eyebrow[SG_VIEW_EYEBROW_POINTS * 4 + 1];
+  /* The line as it is drawn: without the emphasis marks. */
+  char line[SG_VIEW_LINE_POINTS * 4 + 1];
+  /* The emphasised part of `line`, in code points of `line` as it is drawn (not bytes): it starts at code point
+   * `mark_start` and is `mark_len` code points long. `mark_len` 0: nothing is emphasised, and `mark_start` is 0. */
+  uint8_t mark_start, mark_len;
+  char more[SG_VIEW_MORE_POINTS * 4 + 1]; /* empty: none */
+  sg_figure figures[SG_VIEW_FIGURES_MAX];
+  uint8_t figure_count;
+  sg_shape shape;
+  sg_tone tone;
+} sg_view;
+
+/*
+ * Reads a card body of either format into the local view it is drawn as (spec/device.md, "A card" and "Cards as
+ * views"), under `id`. Strict, as sg_card_parse is; an id that is not a card's (sg_card_id_ok) is refused. 0, or -1
+ * with `out` all zero.
+ */
+int sg_view_from_card(const char *body, size_t len, const char *id, sg_view *out);
+/* 1 when every part of `v` is in its range, as a view must be to take its turn: one that did not come through
+ * sg_view_from_card is checked all the same. */
+int sg_view_ok(const sg_view *v);
+/* The colour of the filled part of `v`'s shape at `fill`: in a local view always LOCAL, whatever the fill; in a
+ * service view the problem colour from SG_VIEW_FILL_CRITICAL, the attention colour from SG_VIEW_FILL_ATTENTION, and
+ * the view's own tone below. NONE for no view. */
+sg_tone sg_view_fill_tone(const sg_view *v, unsigned fill);
+
 /* ---- cards: small things of the device's owner shown beside the status (spec/device.md, "Cards") ---- */
 
 /* The longest body of a card. A longer one is not parsed. */
 #define SG_CARD_BODY_MAX 1024
-#define SG_CARD_ID_MAX 24
-/* Code points; a code point is at most four bytes. */
+#define SG_CARD_ID_MAX SG_VIEW_ID_MAX
+/* The first format's bounds, in code points. */
 #define SG_CARD_TITLE_POINTS 32
 #define SG_CARD_VALUE_POINTS 24
 #define SG_CARD_NOTE_POINTS 48
@@ -462,23 +560,27 @@ const char *sg_flow_device_id(const sg_flow *f);
 #define SG_CARDS_STATUS_MS 20000u
 #define SG_CARDS_CARD_MS 8000u
 
+/* A card is kept as the view it is drawn as. `title`, `value`, `note` and `bar` say the same in the first format's
+ * names, for the screens that draw a card that way: a card of either format fills them. */
 typedef struct {
   char id[SG_CARD_ID_MAX + 1];
-  char title[SG_CARD_TITLE_POINTS * 4 + 1];
-  char value[SG_CARD_VALUE_POINTS * 4 + 1];
-  char note[SG_CARD_NOTE_POINTS * 4 + 1]; /* empty: none */
-  int16_t bar;                            /* 0..100, or -1: none */
+  sg_view view; /* its id is the card's once it is in a table */
+  char title[SG_VIEW_EYEBROW_POINTS * 4 + 1]; /* the eyebrow */
+  char value[SG_VIEW_LINE_POINTS * 4 + 1];    /* the line as drawn */
+  char note[SG_VIEW_MORE_POINTS * 4 + 1];     /* `more`; empty: none */
+  int16_t bar;                                /* a ring's fill, 0..100, or -1: any other shape */
   uint32_t ttl_s;
   uint64_t expires_s; /* set by sg_cards_set, on its clock */
 } sg_card;
 
-/* 1 to SG_CARD_ID_MAX characters of a-z, 0-9 and '-'. */
+/* 1 to SG_CARD_ID_MAX characters of a-z, 0-9 and '-', and not "status", which is the status view's. */
 int sg_card_id_ok(const char *id);
 /*
- * Reads a card body: {"title":..,"value":..,"note":..,"bar":..,"ttl_s":..}. Strict: "title", "value" and "ttl_s" must
- * be there once; "note" and "bar" may be; anything else, or anything twice, is refused. Texts are valid UTF-8
- * without control characters; only \" and \\ are unescaped. 0, or -1 with `out` all zero. `id` and `expires_s` are
- * not set here.
+ * Reads a card body in either format. The first: {"title":..,"value":..,"note":..,"bar":..,"ttl_s":..}. The second:
+ * {"eyebrow":..,"line":..,"more":..,"figures":[..],"shape":{..},"ttl_s":..}. Strict: fields of both formats or of
+ * neither, a field twice, a field of no format, "tone" or "source" at any depth, or anything out of its range, and
+ * the body is refused whole. Texts are valid UTF-8 without control characters; only \" and \\ are unescaped. 0, or
+ * -1 with `out` all zero. `id`, the view's id and `expires_s` are not set here.
  */
 int sg_card_parse(const char *body, size_t len, sg_card *out);
 

@@ -66,7 +66,7 @@ static uint8_t random_byte(void *ctx) {
 
 static void halt(sg_text reason) {
   sg_ui_message(SG_T_STARTING, reason);
-  sg_ui_tone(SG_TONE_ERROR);
+  sg_ui_tone(SG_SOUND_ERROR);
   for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
 }
 
@@ -171,7 +171,7 @@ static bool run_setup(const char *fingerprint, sg_lang *lang) {
        * says so and goes back to it. */
       if (!have_saved_network()) halt(SG_T_RADIO_FAULT);
       sg_ui_message(SG_T_STARTING, SG_T_RADIO_FAULT);
-      sg_ui_tone(SG_TONE_ERROR);
+      sg_ui_tone(SG_SOUND_ERROR);
       vTaskDelay(pdMS_TO_TICKS(4000));
       return false;
     }
@@ -264,12 +264,12 @@ static void fill_tick(sg_flow_tick *tick, sg_input input) {
 }
 
 static void play_tones(unsigned tones) {
-  if (tones & SG_FLOW_TONE_READY) sg_ui_tone(SG_TONE_READY);
-  if (tones & SG_FLOW_TONE_PAIRED) sg_ui_tone(SG_TONE_PAIRED);
-  if (tones & SG_FLOW_TONE_CRITICAL) sg_ui_tone(SG_TONE_CRITICAL);
-  if (tones & SG_FLOW_TONE_RECOVERED) sg_ui_tone(SG_TONE_RECOVERED);
-  if (tones & SG_FLOW_TONE_REMINDER) sg_ui_tone(SG_TONE_REMINDER);
-  if (tones & SG_FLOW_TONE_ERROR) sg_ui_tone(SG_TONE_ERROR);
+  if (tones & SG_FLOW_TONE_READY) sg_ui_tone(SG_SOUND_READY);
+  if (tones & SG_FLOW_TONE_PAIRED) sg_ui_tone(SG_SOUND_PAIRED);
+  if (tones & SG_FLOW_TONE_CRITICAL) sg_ui_tone(SG_SOUND_CRITICAL);
+  if (tones & SG_FLOW_TONE_RECOVERED) sg_ui_tone(SG_SOUND_RECOVERED);
+  if (tones & SG_FLOW_TONE_REMINDER) sg_ui_tone(SG_SOUND_REMINDER);
+  if (tones & SG_FLOW_TONE_ERROR) sg_ui_tone(SG_SOUND_ERROR);
 }
 
 /* What the screen last showed, so that it is drawn again only when something on it changes. */
