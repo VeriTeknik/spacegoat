@@ -67,9 +67,13 @@ static size_t on_header(char *data, size_t size, size_t count, void *ctx) {
   return n;
 }
 
-/* One signed request. `body` NULL: a request without one, sent without a Content-Length. */
+/* One signed request. `body` NULL: a request without one, sent without a Content-Length. `connect_ms` bounds the
+ * name lookup and the connecting, `total_ms` the whole of it, as wall-clock time: libcurl's own limits, which reach
+ * the name lookup only with a resolver that does not block (sg_hub_views_bounded). Even then libcurl waits at the end
+ * for a lookup that ran out of time, unless `quick`: then it is left behind, and the request ends at its limit. */
 static sg_transport exchange(const sg_hub_config *cfg, const sg_identity *id, const char *method, const char *path,
-                             const char *principal, const char *body, size_t body_len, answer *a, long *status) {
+                             const char *principal, const char *body, size_t body_len, long connect_ms, long total_ms,
+                             int quick, answer *a, long *status) {
   char url[SG_HUB_URL_MAX + 64], timestamp[24], signature[87], header[160];
   struct curl_slist *headers = NULL;
   sg_transport result = SG_TRANSPORT_NETWORK;
@@ -100,8 +104,13 @@ static sg_transport exchange(const sg_hub_config *cfg, const sg_identity *id, co
   curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
   curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L); /* the signed headers would go with a redirect */
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
-  curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 20000L);
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, connect_ms);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, total_ms);
+#if LIBCURL_VERSION_NUM >= 0x075700
+  if (quick) curl_easy_setopt(curl, CURLOPT_QUICK_EXIT, 1L);
+#else
+  (void)quick;
+#endif
   curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
   curl_easy_setopt(curl, CURLOPT_USERAGENT, "");
   curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
@@ -153,7 +162,7 @@ void sg_hub_enroll(const sg_hub_config *cfg, const sg_identity *id, const char *
   sg_public_key_string(id, public_key);
   body_len = sg_enroll_body(public_key, code, body, sizeof body);
   if (body_len == 0) return;
-  reply->transport = exchange(cfg, id, "POST", ENROLL_PATH, "device-enroll", body, body_len, &a, &status);
+  reply->transport = exchange(cfg, id, "POST", ENROLL_PATH, "device-enroll", body, body_len, 10000L, 20000L, 0, &a, &status);
   sg_wipe(body, sizeof body);
   if (reply->transport != SG_TRANSPORT_OK) return;
   reply->http_status = (int)status;
@@ -169,10 +178,34 @@ void sg_hub_status(const sg_hub_config *cfg, const sg_identity *id, const char *
   reply->transport = SG_TRANSPORT_NETWORK;
   body_buf[0] = 0;
   if (sg_device_principal(device_id, principal) != 0) return;
-  reply->transport = exchange(cfg, id, "GET", SG_STATUS_PATH, principal, NULL, 0, &a, &status);
+  reply->transport = exchange(cfg, id, "GET", SG_STATUS_PATH, principal, NULL, 0, 10000L, 20000L, 0, &a, &status);
   if (reply->transport != SG_TRANSPORT_OK) return;
   reply->http_status = (int)status;
   reply->body = body_buf;
   reply->body_len = a.received;
   reply->retry_after_s = a.retry_after_s;
+}
+
+int sg_hub_views_bounded(void) {
+  const curl_version_info_data *v = curl_version_info(CURLVERSION_NOW);
+  /* A resolver that blocks the calling thread cannot be timed out without signals, which a threaded program must not
+   * use; and a libcurl too old to leave a timed-out lookup behind waits for it at the end of the request. */
+  return v && (v->features & CURL_VERSION_ASYNCHDNS) && v->version_num >= 0x075700 && LIBCURL_VERSION_NUM >= 0x075700;
+}
+
+void sg_hub_views(const sg_hub_config *cfg, const sg_identity *id, const char *device_id, const char *path,
+                  sg_hubviews_reply *reply, char *body_buf) {
+  char principal[SG_DEVICE_PRINCIPAL_LEN + 1];
+  answer a = {body_buf, SG_HUBVIEWS_BODY_MAX, 0, 0};
+  const long limit_ms = (long)SG_HUBVIEWS_TIMEOUT_S * 1000L;
+  long status = 0;
+  memset(reply, 0, sizeof *reply);
+  body_buf[0] = 0;
+  if (!path || strncmp(path, SG_HUBVIEWS_PATH, sizeof SG_HUBVIEWS_PATH - 1) != 0 || sg_device_principal(device_id, principal) != 0) return;
+  /* One limit for the name lookup, the connecting, the secure channel and the answer together; a lookup still
+   * running when it is reached is left behind. What comes before the transfer (signing) takes a millisecond. */
+  if (exchange(cfg, id, "GET", path, principal, NULL, 0, limit_ms, limit_ms, 1, &a, &status) != SG_TRANSPORT_OK) return;
+  reply->http_status = (int)status;
+  reply->body = body_buf;
+  reply->body_len = a.received;
 }

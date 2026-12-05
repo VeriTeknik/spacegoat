@@ -1214,6 +1214,163 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
   return failures;
 }
 
+
+/* ---- hub views: a service view in its own tone (spec/device.md, "Colour") ---- */
+
+enum { HUE_NONE, HUE_GREEN, HUE_AMBER, HUE_RED, HUE_BLUE, HUE_OTHER, HUE_COUNT };
+
+/* The hue a pixel of the cloud is read as: none for black and greys, else the nearest of the device's colours. */
+static int hue_of(const uint8_t *p) {
+  int r = p[0], g = p[1], b = p[2], hi = r > g ? (r > b ? r : b) : (g > b ? g : b), lo = r < g ? (r < b ? r : b) : (g < b ? g : b);
+  double h;
+  if (hi < 50 || (hi - lo) * 100 < 35 * hi) return HUE_NONE;
+  if (hi == r) h = 60.0 * fmod((double)(g - b) / (hi - lo), 6.0);
+  else if (hi == g) h = 60.0 * ((double)(b - r) / (hi - lo) + 2.0);
+  else h = 60.0 * ((double)(r - g) / (hi - lo) + 4.0);
+  if (h < 0) h += 360.0;
+  if (h < 20.0 || h >= 340.0) return HUE_RED;
+  if (h >= 22.0 && h < 65.0) return HUE_AMBER;
+  if (h >= 110.0 && h < 185.0) return HUE_GREEN;
+  if (h >= 195.0 && h < 245.0) return HUE_BLUE;
+  return HUE_OTHER;
+}
+
+static void hues_in(const uint8_t *rgb, int w, int h, int32_t x1, int32_t y1, int32_t x2, int32_t y2, unsigned *n) {
+  int32_t x, y;
+  memset(n, 0, HUE_COUNT * sizeof *n);
+  for (y = y1 < 0 ? 0 : y1; y <= y2 && y < h; y++)
+    for (x = x1 < 0 ? 0 : x1; x <= x2 && x < w; x++) n[hue_of(rgb + 3 * (y * w + x))]++;
+}
+
+static int tone_hue(sg_tone tone) { return tone == SG_TONE_CALM ? HUE_GREEN : tone == SG_TONE_ATTENTION ? HUE_AMBER : tone == SG_TONE_CRITICAL ? HUE_RED : HUE_BLUE; }
+
+/* The hue of a filled part at `fill` in a view of `tone`, by the thresholds of the spec, not the core's code. */
+static int fill_hue(sg_tone tone, unsigned fill) { return fill >= 90 ? HUE_RED : fill >= 75 ? HUE_AMBER : tone_hue(tone); }
+
+static const char *const hue_names[HUE_COUNT] = {"none", "green", "amber", "red", "blue", "other"};
+
+/* In an area of the cloud: the hue `lit` is there, and no hue but `lit` and `also` is, but for a few pixels where two
+ * particles of different hues glow into each other. */
+static int hues_are(const unsigned *n, int lit, int also, const char *what, int w, int h) {
+  unsigned coloured = 0, stray = 0;
+  int k;
+  for (k = HUE_GREEN; k < HUE_COUNT; k++) {
+    coloured += n[k];
+    if (k != lit && k != also) stray += n[k];
+  }
+  if (n[lit] < 12 || stray * 50 > coloured) {
+    printf("A HUB VIEW IS NOT IN ITS COLOURS %dx%d %s: %u %s wanted;", w, h, what, n[lit], hue_names[lit]);
+    for (k = HUE_GREEN; k < HUE_COUNT; k++) printf(" %s %u", hue_names[k], n[k]);
+    printf("\n");
+    return 1;
+  }
+  return 0;
+}
+
+static sg_view hub_view(const char *id, sg_tone tone, sg_shape_kind kind, int lang) {
+  sg_view v = plain_view(id, SG_VIEW_SERVICE, kind, lang);
+  v.tone = tone;
+  return v;
+}
+
+/* Hub views of three shapes in each tone: each fits, is drawn in its tone, its fills past 75 and 90 in the attention
+ * and the problem colour, each node of a constellation in its own tone; and a card at 95 stays blue. */
+static int hub_view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const char *dir, int *drawn) {
+  static const char *const names[] = {"svc-a", "svc-b", "svc-c", "node-1", "node-2", "node-3", "node-4"};
+  static const sg_tone tones[] = {SG_TONE_CALM, SG_TONE_ATTENTION, SG_TONE_CRITICAL};
+  static const sg_tone node_tones[] = {SG_TONE_CALM, SG_TONE_ATTENTION, SG_TONE_CRITICAL, SG_TONE_CALM};
+  static const unsigned fills[] = {30, 80, 95};
+  int failures = 0, lang;
+  unsigned t, k, f, n[HUE_COUNT];
+  int32_t box[4];
+  char name[96];
+  sg_view v;
+  lv_area_t room;
+  for (lang = 0; lang < SG_LANG_COUNT; lang++) {
+    sg_view_set_lang((sg_lang)lang);
+    for (t = 0; t < 3; t++) {
+      const sg_tone tone = tones[t];
+      const char *tn = tone == SG_TONE_CALM ? "calm" : tone == SG_TONE_ATTENTION ? "attention" : "critical";
+      /* Bodies at 30, 80 and 95. */
+      v = hub_view("hub-disks", tone, SG_SHAPE_BODIES, lang);
+      v.shape.count = 3;
+      for (k = 0; k < 3; k++) {
+        snprintf(v.shape.bodies[k].name, sizeof v.shape.bodies[k].name, "%s", names[k]);
+        v.shape.bodies[k].fill = (uint8_t)fills[k];
+        v.shape.bodies[k].size = 3;
+      }
+      figure(&v, "3", lang == SG_LANG_EN ? "disks" : "disk");
+      snprintf(name, sizeof name, "hub-%s-bodies-%s", lang == SG_LANG_EN ? "en" : "tr", tn);
+      sg_view_forget();
+      failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 4, name, w, h, lang, drawn);
+      lv_refr_now(disp);
+      if (lang == 0) save(dir, name, rgb, w, h);
+      for (k = 0; k < 3 && lang == 0; k++) {
+        if (!sg_view_shape_box(k, box)) {
+          printf("NO BOX FOR BODY %u %dx%d %s\n", k, w, h, name);
+          failures++;
+          continue;
+        }
+        hues_in(rgb, w, h, box[0], box[1], box[2], box[3], n);
+        snprintf(name, sizeof name, "hub bodies %s, body at %u", tn, fills[k]);
+        failures += hues_are(n, fill_hue(tone, fills[k]), tone_hue(tone), name, w, h);
+      }
+      /* A ring at each fill. */
+      for (f = 0; f < 3; f++) {
+        v = hub_view("hub-quota", tone, SG_SHAPE_RING, lang);
+        v.shape.fill = (uint8_t)fills[f];
+        figure(&v, "62%", lang == SG_LANG_EN ? "used" : "kullanılan");
+        snprintf(name, sizeof name, "hub-%s-ring-%u-%s", lang == SG_LANG_EN ? "en" : "tr", fills[f], tn);
+        sg_view_forget();
+        failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 4, name, w, h, lang, drawn);
+        lv_refr_now(disp);
+        if (lang == 0 && cloud_room(disp, w, &room)) {
+          if (f == 2) save(dir, name, rgb, w, h);
+          hues_in(rgb, w, h, room.x1, room.y1, room.x2, room.y2, n);
+          failures += hues_are(n, fill_hue(tone, fills[f]), tone_hue(tone), name, w, h);
+        }
+      }
+      /* A constellation whose nodes are calm, attention, critical and calm. */
+      v = hub_view("hub-services", tone, SG_SHAPE_CONSTELLATION, lang);
+      v.shape.count = 4;
+      for (k = 0; k < 4; k++) {
+        snprintf(v.shape.nodes[k].name, sizeof v.shape.nodes[k].name, "%s", names[3 + k]);
+        v.shape.nodes[k].count = (uint16_t)(3 + 40 * k);
+        v.shape.nodes[k].tone = node_tones[k];
+      }
+      snprintf(name, sizeof name, "hub-%s-constellation-%s", lang == SG_LANG_EN ? "en" : "tr", tn);
+      sg_view_forget();
+      failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 4, name, w, h, lang, drawn);
+      lv_refr_now(disp);
+      if (lang == 0) save(dir, name, rgb, w, h);
+      for (k = 0; k < 4 && lang == 0; k++) {
+        int nh = tone_hue(node_tones[k]);
+        if (!sg_view_shape_box(k, box)) {
+          printf("NO BOX FOR NODE %u %dx%d %s\n", k, w, h, name);
+          failures++;
+          continue;
+        }
+        hues_in(rgb, w, h, box[0], box[1], box[2], box[3], n);
+        snprintf(name, sizeof name, "hub constellation %s, node %u", tn, k);
+        /* The centre and the arcs of the other nodes may cross a node: the view's tone is allowed beside its own. */
+        failures += hues_are(n, nh, tone_hue(tone), name, w, h);
+      }
+    }
+  }
+  /* A card at 95 stays blue, in every part of its shape. */
+  v = plain_view("quota", SG_VIEW_LOCAL, SG_SHAPE_RING, SG_LANG_EN);
+  v.shape.fill = 95;
+  sg_view_forget();
+  failures += check_view(disp, &v, SG_LEVEL_CRITICAL, "Example Ltd", 3, "local ring 95", w, h, SG_LANG_EN, drawn);
+  lv_refr_now(disp);
+  if (cloud_room(disp, w, &room)) {
+    hues_in(rgb, w, h, room.x1, room.y1, room.x2, room.y2, n);
+    failures += hues_are(n, HUE_BLUE, HUE_BLUE, "local ring 95", w, h);
+  }
+  sg_view_set_lang(SG_LANG_TR);
+  return failures;
+}
+
 int main(int argc, char **argv) {
   static const int sizes[][2] = {{320, 240}, {800, 480}, {1024, 768}, {1920, 1080}};
   static shot shots[96];
@@ -1324,6 +1481,7 @@ int main(int argc, char **argv) {
     }
     failures += view_checks(disp, rgb, w, h, argc > 1 ? argv[1] : NULL, &drawn);
     failures += polish_checks(disp, rgb, w, h, &drawn);
+    failures += hub_view_checks(disp, rgb, w, h, argc > 1 ? argv[1] : NULL, &drawn);
     {
       /* The screens take the display back from the views, and nothing of a view stays behind. */
       sg_ui_frame frame;

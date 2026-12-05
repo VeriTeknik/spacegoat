@@ -105,6 +105,15 @@ sg-card clear claude
 - If the display runs under another user than `spacegoat-display`, give that name to `sg-cards` as its second argument.
 - Tried on a Raspberry Pi 3, before cards were views: two cards took turns with the status; a critical status and stopping the card service each brought the status back at once; a user outside the group was refused by the socket. The views' turns, the swipe and the `views` line are tried by `tests/rotation_app_test.py` and `tests/press_test.c`, not on hardware yet.
 
+## Views from the hub service
+
+Up to three views of the company's services, made by the hub service ([`spec/device.md`](../../spec/device.md), section 7.7), take their turns right after the status and before the cards, each in the colour of its own tone. Nothing is set up for them: the display asks for them in its `lang` when the status leaves room, and shows nothing new when the hub service has none.
+
+- The request is signed as the status request is, and the whole exchange, name lookup included, ends after 5 seconds whatever the network does, so a status read is never held up by more. That takes a libcurl of version 7.87 or later whose name lookup does not block (`curl-config --features` lists `AsynchDNS`); with another the display reads no hub views and says so in the journal.
+- A hub view makes no sound and changes neither the dot nor the face; a tap on it does nothing. The `views` line cannot name one.
+- They go when the status is no longer fresh, and 2 x the hub service's pace + 30 seconds after the last answer that was read, whatever has failed since. While the menu or the setup network is on the screen no request starts, and an answer that comes back meanwhile is not taken.
+- Tried by `tests/rotation_app_test.py` against a stand-in hub (three views in turn, an answer that never comes, 401, 404, a body too long or not JSON, the menu opened while a request is out) and by `build/shots`, not on hardware yet.
+
 ## Cards from another machine
 
 Closed until you open it at the device ([`spec/device.md`](../../spec/device.md), section 9.5).
