@@ -19,7 +19,7 @@ The device software is published so that anyone can read what it collects, what 
 ## What a device does and does not do
 
 - It connects outbound only. It accepts no inbound connection and takes no commands from the network it sits on.
-  There are two exceptions, both opened only by a person at the device, never remotely. The first is first-time setup on a display device: while it has no network, it opens its own short-lived WPA2 network and serves a single form to receive the WiFi credentials. Nothing is sent to the hub service while that network is open, and it cannot be opened remotely ([`spec/device.md`](spec/device.md), section 5).
+  There are two exceptions, both opened only by a person at the device, never remotely. The first is network setup on a display device: when it has no network, or when a person at the device asks, it opens its own short-lived WPA2 network and serves a single form to receive the WiFi credentials. Nothing is sent to the hub service while that network is open, and it cannot be opened remotely ([`spec/device.md`](spec/device.md), section 5).
   The second is cards over a network on a Linux display device: a person may open a port at the device so that other machines of the same network can send it small cards to show. That port only takes signed cards; no answer has a body, no request reads anything, it does not manage the device, and the program behind it is not the one that holds the device key ([`spec/device.md`](spec/device.md), section 9.5).
 - It signs every request with a per-device Ed25519 key.
 - It listens first. The first hub release sends no port scans; industrial equipment can fail under a scan.

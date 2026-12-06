@@ -8,6 +8,7 @@ What is here:
 | Part | File |
 |---|---|
 | The screens, drawn with LVGL from the core's screen flow | `src/ui.c` |
+| The setup network: the form and its lines (`src/setup_form.c`), the service (`src/setup_daemon.c`) | `sg-setup` |
 | The loop: clock, random bytes, storage, the hub; one worker thread for requests | `src/app.c` |
 | Storage: small files in one directory of the device's own user | `src/store.c` |
 | The two signed requests, over libcurl | `src/hub.c` |
@@ -125,6 +126,33 @@ sg-card --to 192.168.1.50 --sender k3m9x2pa --secret-file ~/.config/sg-card.secr
 - The card service keeps the senders' secrets and the setting in `/var/lib/spacegoat-cards` (its own user, mode 0700). The display never stores a secret; it shows it once.
 - The menu's other item, "Reset device", asks the same question the hold used to ask directly.
 - Tried on a Raspberry Pi 3 from another machine, and on every change by `tests/cards_net_test.py`: a signed card is taken; a replayed one, a wrong secret, an unknown sender and anything that is not a request of section 9.5 get 401; the port is closed with no display connected; four silent connections do not keep a sender out.
+
+## The setup network
+
+For a device with no keyboard, with or without a cable: the device opens a short-lived WiFi network of its own, and a phone that joins it is shown one form for the name and password of the network the device should use ([`spec/device.md`](../../spec/device.md), section 5).
+Optional, and it needs NetworkManager, `nft` and polkit (Raspberry Pi OS Bookworm has them):
+
+```
+sudo sh deploy/install.sh https://hub.example --with-setup
+sudo systemctl enable --now spacegoat-setup
+sudo systemctl restart spacegoat-display
+```
+
+1. At the device, hold for five seconds and choose "WiFi setup". (A device that starts with no cable and no saved WiFi opens it by itself, once, after it has seen for half a minute that it is on no network; a saved WiFi, from an earlier setup or from Raspberry Pi Imager, is waited for five minutes first.)
+2. The screen shows the network's name, its password and a QR code. Join it with a phone: the form opens by itself, or at `http://10.97.83.1/`.
+3. Enter the network's name and password. The device leaves its setup network and tries yours; its screen says how that went, and names the network it joined. If it could not join, nothing is saved, what was saved before is as it was, the setup network comes back and the form says so.
+
+- It closes after fifteen minutes, when you choose "Cancel", when the network was joined, or when the display program stops (while a network is being tried, up to about a minute, that is noticed only afterwards; the setup network is not reopened without a display).
+- While it is open the device asks the hub service nothing and shows no status, cable or no cable. On a board with one radio (a Raspberry Pi 3) the WiFi it was on is dropped for that time and comes back by itself afterwards.
+- The setup service (`sg-setup`) is a program of its own under its own user, not root. It asks NetworkManager for what it needs, and a polkit rule gives that user leave for it: bring networks up and down, open a WPA2 shared network, scan, and save a network. NetworkManager has no narrower leave than these: the one for saving is leave to change, delete and read any network saved on the machine, its password included, and the one for bringing networks up and down is leave to take the machine off its network. That is what a fault in `sg-setup` could reach, and why it is a program of its own that takes two form fields and nothing else. The device's key, its configuration and the card service's secrets are hidden from it by its unit.
+- The network you enter is saved by NetworkManager as `spacegoat-wifi`, once it was joined; the one a previous setup saved is removed after that. Networks saved by other means (Raspberry Pi Imager, `nmcli`) are left as they are, and NetworkManager goes on choosing among all of them.
+- No password is put on a command line or in a log: it is handed to NetworkManager in a file only the service's user can read, removed at once, every byte as you typed it. The setup network's own password is new each time and is not saved.
+- A phone on the setup network reaches the form, DNS and DHCP on the device and nothing else: a rule NetworkManager applies when that network comes up (`/etc/NetworkManager/dispatcher.d/90-spacegoat-setup`) drops the rest, including the route to the cable. The rule is by interface, not by address, so a phone that gives itself another address gains nothing. If the rules cannot be put in place the hook takes the setup network down, and the service does not serve its form until the hook says they stand. Phones on the setup network are kept from each other where the radio supports it (`ap-isolation`). A program running on the device itself is not served the form.
+- Every name resolves to the device inside a network this machine shares (`/etc/NetworkManager/dnsmasq-shared.d/spacegoat-setup.conf`). That file applies to any network NetworkManager shares from this machine, not only this one.
+- On a Raspberry Pi 3 the same hook takes one of the two ways NetworkManager announces for proving the password (WPA2-PSK-SHA256) off the access point once it is up: the Pi's radio does not put it on the air, and a phone that sees the two disagree cannot join. The password and the cipher are unchanged. A phone that tries in the first second may have to try again.
+- The setup network is `10.97.83.1/24`. A device whose own network uses those addresses cannot use it.
+- `install.sh` installs the setup network's files only when it is given `--with-setup`; give it again when you install a newer build. To remove it: `systemctl disable --now spacegoat-setup`, then delete `/usr/local/bin/sg-setup`, the unit, `/etc/polkit-1/rules.d/49-spacegoat-setup.rules`, `/etc/NetworkManager/dnsmasq-shared.d/spacegoat-setup.conf`, the two `90-spacegoat-setup` entries under `/etc/NetworkManager/dispatcher.d`, and the user `spacegoat-setup`.
+- There is no TLS on the form: what you type is protected by the setup network's WPA2, whose password is on the device's screen. Someone who can see the screen and is in radio range can read it.
 
 ## Known limits
 

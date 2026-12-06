@@ -140,16 +140,23 @@ jobs:
           ./build/shots
           ./build/store_test
           ./build/press_test
+          ./build/setup_form_test
       - name: The device program builds (a real screen, input devices, sound)
         working-directory: boards/linux
         run: |
           set -eu
           cmake -S . -B build-drm -DSG_BACKEND=drm -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-drm -j"$(nproc)" --target sg-display sg-cards sg-card
+          cmake --build build-drm -j"$(nproc)" --target sg-display sg-cards sg-card sg-setup
       - name: The card service's network door, tried from outside
         # Needs a clock the system calls synchronised: the service believes no request otherwise, and the test says so.
         working-directory: boards/linux
         run: python3 tests/cards_net_test.py build-drm/sg-cards
+      - name: The setup service, tried from outside with a stand-in for nmcli
+        working-directory: boards/linux
+        run: |
+          set -eu
+          sudo sysctl -q net.ipv4.ip_unprivileged_port_start=0
+          python3 tests/setup_daemon_test.py build-drm/sg-setup
 
   hub:
     name: Hub agent

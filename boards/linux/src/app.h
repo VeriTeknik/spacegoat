@@ -27,6 +27,7 @@ typedef struct { sg_raw_kind kind; int32_t x, y; } sg_raw_input;
 typedef struct {
   char state_dir[256];
   char cards_socket[104]; /* where the card service hands cards over; empty: this display shows no cards */
+  char setup_socket[104]; /* where the setup service is told to open its network; empty: this device has none */
   int create_state_dir; /* make the state directory when it is missing; a device never sets this */
   sg_hub_config hub;
   sg_lang lang;

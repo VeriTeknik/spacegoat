@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// What the SpaceGoat setup service may ask of NetworkManager, and nobody else through this rule: bring a network
+// up or down, open a protected (WPA2) shared network, look for networks nearby, and save the network a person
+// entered at the device. "Save" is NetworkManager's leave to change any saved network: it has no narrower one.
+polkit.addRule(function(action, subject) {
+  if (subject.user != "spacegoat-setup") return polkit.Result.NOT_HANDLED;
+  if (action.id == "org.freedesktop.NetworkManager.network-control" ||
+      action.id == "org.freedesktop.NetworkManager.wifi.share.protected" ||
+      action.id == "org.freedesktop.NetworkManager.wifi.scan" ||
+      action.id == "org.freedesktop.NetworkManager.settings.modify.system") return polkit.Result.YES;
+  return polkit.Result.NOT_HANDLED;
+});

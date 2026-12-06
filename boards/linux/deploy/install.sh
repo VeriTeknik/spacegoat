@@ -2,16 +2,24 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Installs a built sg-display as a service on this machine. Run as root, after building in boards/linux:
 #   cmake -S . -B build-drm -DSG_BACKEND=drm -DCMAKE_BUILD_TYPE=Release && cmake --build build-drm
-#   sudo sh deploy/install.sh https://hub.example
+#   sudo sh deploy/install.sh https://hub.example [--with-setup]
+# --with-setup also installs the setup network (sg-setup): it needs NetworkManager and nft, and gives one system
+# user leave to change this machine's network through NetworkManager.
 # It makes a user that owns nothing but the device's state, and starts nothing by itself: see the last lines.
 set -eu
 here="$(cd "$(dirname "$0")/.." && pwd)"
 hub="${1:-}"
 # https://host[:port] and nothing else: this value is written into a file the device trusts.
 if ! printf '%s' "$hub" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$'; then
-  echo "usage: sh deploy/install.sh https://host[:port]" >&2
+  echo "usage: sh deploy/install.sh https://host[:port] [--with-setup]" >&2
   exit 2
 fi
+setup=0
+case "${2:-}" in
+  "") ;;
+  --with-setup) setup=1 ;;
+  *) echo "usage: sh deploy/install.sh https://host[:port] [--with-setup]" >&2; exit 2 ;;
+esac
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 [ -x "$here/build-drm/sg-display" ] || { echo "build first: $here/build-drm/sg-display is missing" >&2; exit 2; }
 
@@ -26,6 +34,13 @@ if [ -e "$conf" ] || [ -L "$conf" ]; then
   fi
 fi
 
+if [ "$setup" = 1 ]; then
+  # Looked at before anything is installed, so that a machine that cannot have the setup network is left as it was.
+  [ -x "$here/build-drm/sg-setup" ] || { echo "build first: $here/build-drm/sg-setup is missing" >&2; exit 2; }
+  [ -x /usr/bin/nmcli ] && [ -x /usr/sbin/nft ] && [ -d /etc/NetworkManager/dispatcher.d ] && [ -d /etc/polkit-1/rules.d ] || {
+    echo "stop: the setup network needs NetworkManager (nmcli), nft and polkit on this machine" >&2; exit 1; }
+fi
+
 id spacegoat-display >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin spacegoat-display
 install -m 0755 -o root -g root "$here/build-drm/sg-display" /usr/local/bin/sg-display
 # The card service and its command, when they were built. Its user is not the display's: it never sees the key.
@@ -37,6 +52,18 @@ if [ -x "$here/build-drm/sg-cards" ] && [ -x "$here/build-drm/sg-card" ]; then
   cards=1
 else
   cards=0
+fi
+# The setup network, when it was asked for. Its user is neither the display's nor the card service's.
+if [ "$setup" = 1 ]; then
+  id spacegoat-setup >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin spacegoat-setup
+  install -m 0755 -o root -g root "$here/build-drm/sg-setup" /usr/local/bin/sg-setup
+  install -m 0644 -o root -g root "$here/deploy/spacegoat-setup.service" /etc/systemd/system/spacegoat-setup.service
+  install -m 0644 -o root -g root "$here/deploy/49-spacegoat-setup.rules" /etc/polkit-1/rules.d/49-spacegoat-setup.rules
+  install -d -m 0755 -o root -g root /etc/NetworkManager/dnsmasq-shared.d /etc/NetworkManager/dispatcher.d/pre-up.d
+  install -m 0644 -o root -g root "$here/deploy/spacegoat-setup.dnsmasq.conf" /etc/NetworkManager/dnsmasq-shared.d/spacegoat-setup.conf
+  # Root's own, and written by nobody else: NetworkManager runs it as root.
+  install -m 0755 -o root -g root "$here/deploy/90-spacegoat-setup" /etc/NetworkManager/dispatcher.d/90-spacegoat-setup
+  ln -sf ../90-spacegoat-setup /etc/NetworkManager/dispatcher.d/pre-up.d/90-spacegoat-setup
 fi
 install -d -m 0755 -o root -g root /etc/spacegoat
 if [ ! -e /etc/spacegoat/display.conf ]; then
@@ -57,5 +84,8 @@ else
 fi
 if [ "$cards" = 1 ]; then
   echo "Cards (optional):  systemctl enable --now spacegoat-cards ; usermod -aG spacegoat-cards <user> ; sg-card set hello --title Hello --value 1"
+fi
+if [ "$setup" = 1 ]; then
+  echo "Setup network (optional):  systemctl enable --now spacegoat-setup ; then at the device: hold, \"WiFi setup\""
 fi
 echo "To give the screen back:  systemctl disable --now spacegoat-display && systemctl start getty@tty1"

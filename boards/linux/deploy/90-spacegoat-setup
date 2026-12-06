@@ -1,0 +1,85 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# NetworkManager runs this (as root) when a connection changes. For the SpaceGoat setup network: what joins it
+# reaches the setup form, DNS and DHCP on this machine and nothing else. NetworkManager's "shared" mode would
+# otherwise route a phone on the setup network to whatever this machine is plugged into, and would leave every
+# other port of this machine open to it.
+#
+# The rules are by interface, not by address: an address is whatever the other side says it is. So that rules left
+# behind by a "down" that never came cannot get in the way of the network the device joins afterwards, the
+# interface they were made for is noted, and they are taken away when any other connection comes up on it.
+#
+# When the rules cannot be put in place the setup network is taken down: it is not left open without them. The
+# setup service waits for the word this script leaves in $ok before it serves its form.
+note=/run/spacegoat-setup-hook.iface
+ok=/run/spacegoat-setup-hook.ok
+iface="$1"
+clear_rules() {
+  rm -f "$ok"
+  /usr/sbin/nft delete table inet spacegoat_setup 2>/dev/null || true
+  rm -f "$note"
+}
+refuse() {
+  rm -f "$ok"
+  /usr/bin/nmcli connection down id spacegoat-setup >/dev/null 2>&1 || true
+  exit 0
+}
+if [ "${CONNECTION_ID:-}" != "spacegoat-setup" ]; then
+  # Another connection on the interface the setup network had: the setup network is not there any more.
+  case "$iface" in *[!A-Za-z0-9_.-]* | "") exit 0 ;; esac
+  case "$2" in
+    pre-up | up) [ -f "$note" ] && [ "$(cat "$note" 2>/dev/null)" = "$iface" ] && clear_rules ;;
+  esac
+  exit 0
+fi
+case "$2" in
+  pre-up | up)
+    # A name these rules cannot be written for is a setup network that cannot be fenced.
+    case "$iface" in *[!A-Za-z0-9_.-]* | "") refuse ;; esac
+    umask 077
+    rm -f "$ok"
+    printf '%s' "$iface" > "$note"
+    /usr/sbin/nft -f - <<RULES || refuse
+table inet spacegoat_setup
+delete table inet spacegoat_setup
+table inet spacegoat_setup {
+  chain forward {
+    type filter hook forward priority -200; policy accept;
+    iifname "$iface" drop
+    oifname "$iface" drop
+  }
+  chain input {
+    type filter hook input priority -200; policy accept;
+    iifname "$iface" ip daddr 10.97.83.1 tcp dport { 53, 80 } accept
+    iifname "$iface" ip daddr 10.97.83.1 udp dport 53 accept
+    iifname "$iface" udp dport 67 accept
+    iifname "$iface" drop
+  }
+}
+RULES
+    /usr/sbin/nft list table inet spacegoat_setup >/dev/null 2>&1 || refuse
+    # NetworkManager (1.42) has the access point announce two ways of proving the password, WPA2-PSK and
+    # WPA2-PSK-SHA256, whatever the profile says. The radio of a Raspberry Pi 3 puts only the first on the air, and
+    # a phone that sees the two disagree leaves in the middle of joining (an iPhone says "could not join"). The
+    # second is taken off here, once the network is up; the password and the cipher stay as they were.
+    if [ "$2" = up ] && [ -x /usr/sbin/wpa_cli ]; then
+      id="$(/usr/sbin/wpa_cli -i "$iface" list_networks 2>/dev/null | awk -F'\t' '$4 ~ /CURRENT/ { print $1; exit }')"
+      case "$id" in
+        "" | *[!0-9]*) ;;
+        *)
+          if /usr/sbin/wpa_cli -i "$iface" get_network "$id" key_mgmt 2>/dev/null | grep -q "SHA256"; then
+            /usr/sbin/wpa_cli -i "$iface" set_network "$id" key_mgmt WPA-PSK >/dev/null 2>&1 &&
+              /usr/sbin/wpa_cli -i "$iface" disable_network "$id" >/dev/null 2>&1 &&
+              /usr/sbin/wpa_cli -i "$iface" enable_network "$id" >/dev/null 2>&1 || true
+          fi
+          ;;
+      esac
+    fi
+    # The word the setup service waits for: readable by it, written by nobody but root.
+    if [ "$2" = up ]; then
+      ( umask 022; printf '%s' "$iface" > "$ok" )
+    fi
+    ;;
+  down | pre-down) clear_rules ;;
+esac
+exit 0
