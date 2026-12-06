@@ -132,6 +132,7 @@ int main(int argc, char **argv) {
   struct sigaction sa;
   lv_display_t *disp;
   uint32_t last_alive = 0;
+  char drawn[64] = "";
   pthread_t watch;
 
   /* No core file, ever: it would hold the device key and the company's status. */
@@ -208,6 +209,11 @@ int main(int argc, char **argv) {
     lv_timer_handler();
     /* Painted before the next input is read: an input is an answer to what is on the glass. */
     lv_refr_now(disp);
+    /* A different screen is on the glass now: what was pressed before it was an answer to the one that went. */
+    if (strcmp(sg_app_drawn(), drawn) != 0) {
+      snprintf(drawn, sizeof drawn, "%s", sg_app_drawn());
+      sg_input_shown();
+    }
     now = tick_ms();
     turned_ms = now ? now : 1;
     if (now - last_alive >= 2000u) {

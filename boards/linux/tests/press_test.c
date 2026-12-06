@@ -92,6 +92,27 @@ int main(void) {
   CHECK(KIND(sg_press_touch_report(&p, 1, 5, 5, 0, 200)) == SG_RAW_NONE);
   CHECK(KIND(sg_press_touch_report(&p, 0, 0, 0, 0, 300)) == SG_RAW_TOUCH);
 
+  {
+    /* Inputs made before a screen was on the glass answer the screen that went, and are not taken; a hold is. */
+    sg_press_queue q;
+    sg_raw_input select = {SG_RAW_SELECT, 0, 0}, touch = {SG_RAW_TOUCH, 7, 8}, hold = {SG_RAW_HOLD, 0, 0};
+    int i;
+    memset(&q, 0, sizeof q);
+    sg_press_queue_push(&q, select, 100);
+    sg_press_queue_push(&q, hold, 110);
+    sg_press_queue_push(&q, touch, 150);
+    sg_press_queue_shown(&q, 120);
+    CHECK(KIND(sg_press_queue_pop(&q)) == SG_RAW_HOLD);
+    CHECK(KIND(sg_press_queue_pop(&q)) == SG_RAW_TOUCH);
+    CHECK(KIND(sg_press_queue_pop(&q)) == SG_RAW_NONE);
+    /* Sixteen wait at most; a hold takes the place of the newest. */
+    for (i = 0; i < 20; i++) sg_press_queue_push(&q, select, 200 + (uint64_t)i);
+    sg_press_queue_push(&q, hold, 300);
+    for (i = 0; i < 15; i++) CHECK(KIND(sg_press_queue_pop(&q)) == SG_RAW_SELECT);
+    CHECK(KIND(sg_press_queue_pop(&q)) == SG_RAW_HOLD);
+    CHECK(KIND(sg_press_queue_pop(&q)) == SG_RAW_NONE);
+  }
+
   /* Five seconds is never a choice, even when nobody looked at the clock while it was held. */
   memset(&p, 0, sizeof p);
   CHECK(KIND(sg_press_button(&p, 1, 0)) == SG_RAW_NONE);

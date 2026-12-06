@@ -26,7 +26,6 @@
 #include "press.h"
 
 #define MAX_DEVICES 8
-#define QUEUE 16
 #define RESCAN_MS 2000u
 #define EVENTS_PER_POLL 256 /* from one device in one turn: a device that floods cannot hold the loop */
 
@@ -45,8 +44,7 @@ typedef struct {
 } device;
 
 static device devices[MAX_DEVICES];
-static sg_raw_input queue[QUEUE];
-static unsigned queued, queue_head;
+static sg_press_queue queue;
 static int32_t screen_w, screen_h;
 static char button_name[96], touch_name[96];
 static int32_t touch_range[4];
@@ -63,16 +61,8 @@ static uint64_t now_ms(void) {
   return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
-/* A hold is never lost to a full queue: it takes the place of the newest waiting input. */
-static void push(sg_raw_input in) {
-  if (in.kind == SG_RAW_NONE) return;
-  if (queued == QUEUE) {
-    if (in.kind == SG_RAW_HOLD) queue[(queue_head + queued - 1) % QUEUE] = in;
-    return;
-  }
-  queue[(queue_head + queued) % QUEUE] = in;
-  queued++;
-}
+/* Kept with the moment it was made: an input made before the screen that is up was on the glass is not its answer. */
+static void push(sg_raw_input in, uint64_t at_ms) { sg_press_queue_push(&queue, in, at_ms); }
 
 static int has_bit(const unsigned long *bits, unsigned bit) {
   return (bits[bit / (8 * sizeof(unsigned long))] >> (bit % (8 * sizeof(unsigned long)))) & 1ul;
@@ -247,10 +237,10 @@ static void on_event(device *d, const struct input_event *e) {
   }
   switch (d->kind) {
     case KIND_KEYBOARD:
-      if (e->type == EV_KEY) push(sg_press_keyboard(&d->press, class_of(e->code), e->value, now));
+      if (e->type == EV_KEY) push(sg_press_keyboard(&d->press, class_of(e->code), e->value, now), now);
       break;
     case KIND_BUTTON:
-      if (e->type == EV_KEY) push(sg_press_button(&d->press, e->value, now));
+      if (e->type == EV_KEY) push(sg_press_button(&d->press, e->value, now), now);
       break;
     case KIND_TOUCH:
       /* One finger: the first slot of a multi-touch device, or the single-touch axes; never a mix of two. */
@@ -264,7 +254,7 @@ static void on_event(device *d, const struct input_event *e) {
       else if (e->type == EV_SYN && e->code == SYN_REPORT) {
         /* One report: the position and whether the finger is down belong together. */
         push(sg_press_touch_report(&d->press, d->touching, sg_touch_place(d->raw_x, d->min_x, d->max_x, screen_w),
-                                   sg_touch_place(d->raw_y, d->min_y, d->max_y, screen_h), d->extra, now));
+                                   sg_touch_place(d->raw_y, d->min_y, d->max_y, screen_h), d->extra, now), now);
         if (!d->touching) d->extra = 0;
       }
       break;
@@ -284,7 +274,6 @@ void sg_input_open(int32_t width, int32_t height, const char *button, const char
 }
 
 sg_raw_input sg_input_poll(void) {
-  sg_raw_input none = {SG_RAW_NONE, 0, 0};
   uint64_t now = now_ms();
   int i;
   if (now >= next_scan_ms) {
@@ -313,13 +302,9 @@ sg_raw_input sg_input_poll(void) {
       sg_press_drop(&d->press);
       continue;
     }
-    push(sg_press_tick(&d->press, now));
+    push(sg_press_tick(&d->press, now), now);
   }
-  if (!queued) return none;
-  {
-    sg_raw_input in = queue[queue_head];
-    queue_head = (queue_head + 1) % QUEUE;
-    queued--;
-    return in;
-  }
+  return sg_press_queue_pop(&queue);
 }
+
+void sg_input_shown(void) { sg_press_queue_shown(&queue, now_ms()); }

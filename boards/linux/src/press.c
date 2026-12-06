@@ -148,6 +148,35 @@ sg_input sg_press_meaning(sg_raw_kind kind, int has_primary, int has_secondary, 
   }
 }
 
+void sg_press_queue_push(sg_press_queue *q, sg_raw_input in, uint64_t at_ms) {
+  if (in.kind == SG_RAW_NONE) return;
+  if (q->count == SG_PRESS_QUEUE) {
+    if (in.kind == SG_RAW_HOLD) {
+      q->in[(q->head + q->count - 1) % SG_PRESS_QUEUE] = in;
+      q->at_ms[(q->head + q->count - 1) % SG_PRESS_QUEUE] = at_ms;
+    }
+    return;
+  }
+  q->in[(q->head + q->count) % SG_PRESS_QUEUE] = in;
+  q->at_ms[(q->head + q->count) % SG_PRESS_QUEUE] = at_ms;
+  q->count++;
+}
+
+sg_raw_input sg_press_queue_pop(sg_press_queue *q) {
+  while (q->count) {
+    sg_raw_input in = q->in[q->head];
+    uint64_t at = q->at_ms[q->head];
+    q->head = (q->head + 1) % SG_PRESS_QUEUE;
+    q->count--;
+    if (in.kind == SG_RAW_HOLD || at >= q->shown_ms) return in;
+  }
+  return none();
+}
+
+void sg_press_queue_shown(sg_press_queue *q, uint64_t now_ms) {
+  if (now_ms > q->shown_ms) q->shown_ms = now_ms;
+}
+
 int32_t sg_touch_place(int32_t raw, int32_t from, int32_t to, int32_t size) {
   int64_t span = (int64_t)to - from, at = (int64_t)raw - from;
   if (span == 0 || size <= 0) return 0;
