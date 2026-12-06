@@ -219,14 +219,17 @@ def main():
         secret = bytes.fromhex(secret_hex)
         card = b'{"title":"Test","value":"1","note":"","bar":null,"ttl_s":60}'
 
-        first = ask(signed(secret, sender, "PUT", "one", card))
+        first_request = signed(secret, sender, "PUT", "one", card)
+        first = ask(first_request)
         if first == 401:
             print("FAIL the service believes no request: this machine's clock is not synchronised (adjtimex says so)")
             return 1
         check("a signed card is taken", first == 204)
         check("a card for the id `status` is not a request, however it is signed (PUT)", ask(signed(secret, sender, "PUT", "status", card)) == 401)
         check("nor is taking it off (DELETE)", ask(signed(secret, sender, "DELETE", "status")) == 401)
-        check("the same request again is not", ask(signed(secret, sender, "PUT", "one", card, at_ms=1)) == 401)
+        # The very bytes of the first request, sent again: its time is well within the window and no later than the
+        # sender's last, so only the sender's floor can refuse it.
+        check("the same request again is not", ask(first_request) == 401)
         check("a wrong secret is not", ask(signed(bytes(16), sender, "PUT", "one", card)) == 401)
 
         # Four connections that say nothing, from four other addresses of this machine.
