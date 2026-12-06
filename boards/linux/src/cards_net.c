@@ -378,9 +378,15 @@ int sg_net_turn(int display_present) {
   int i, accepted, was_listening = listen_fd >= 0;
   set_floor();
   /* The door is open when a person opened it and a display is connected: an open door is one a screen says is
-   * open, and has an item on it to close it. A door that could not be opened is tried again. */
+   * open, and has an item on it to close it. A door whose port cannot be opened is not left waiting to open by
+   * itself later, when nobody chose it again and the screen said it was closed: it is closed, and a person opens it
+   * again at the device. */
   if (is_open && display_present) {
-    if (listen_fd < 0) (void)open_door();
+    if (listen_fd < 0 && open_door() != 0) {
+      is_open = 0;
+      if (save_file("net", "off\n") != 0) fprintf(stderr, "sg-cards: the door's setting cannot be saved\n");
+      fprintf(stderr, "sg-cards: cards from the network are closed: the port could not be opened\n");
+    }
   } else if (listen_fd >= 0) {
     close_door();
   }
@@ -440,16 +446,21 @@ int sg_net_command(const char *line, char *secret_line, size_t cap) {
   }
   if (strcmp(line, "net on") == 0 || strcmp(line, "net off") == 0) {
     int want = line[5] == 'n';
-    /* Kept first: a setting that could not be written does not take effect, so that what is on the disk and what
-     * is done are the same after a restart. */
+    /* Opened at once (the display that asked is there), and kept only when it opened: a port that cannot be
+     * opened leaves the door closed, and the state the display is told next says so. */
+    if (want && open_door() != 0) {
+      fprintf(stderr, "sg-cards: the door was not opened: the port could not be opened\n");
+      return 1;
+    }
+    /* Kept: a setting that could not be written does not take effect, so that what is on the disk and what is done
+     * are the same after a restart. */
     if (save_file("net", want ? "on\n" : "off\n") != 0) {
       fprintf(stderr, "sg-cards: the door could not be %s: its setting cannot be saved\n", want ? "opened" : "closed");
+      if (want && !is_open) close_door();
       return 0;
     }
     is_open = want;
-    /* At once, both ways: the display that asked is there, and the state it is told next says what came of it. */
     if (!want) close_door();
-    else (void)open_door();
     fprintf(stderr, "sg-cards: cards from the network are %s\n", is_open ? "open" : "closed");
     return 1;
   }

@@ -438,6 +438,7 @@ This is a door into the device, and it is treated as one:
 
 - It is closed until a person opens it at the device, and only a person at the device can open or close it, add a sender or remove one. Nothing that arrives over a network, and nothing the hub service says, does any of these.
 - While it is open, every screen says so. The port is open only while the program that draws the screen is connected to the one that listens: a door no screen can announce is not open, whatever was chosen before.
+- A screen says the door is open only while its port is listening. A door whose port cannot be opened (something else holds it) is closed, and stays closed until a person opens it again: it never opens later by itself.
 - The program that listens is the one that takes cards (9.3), never the one that holds the device key.
 - It takes cards and gives nothing back: no answer has a body, and no request reads anything. The one thing an answer tells a holder of a secret, beyond "taken", is that eight cards are already held (409).
 

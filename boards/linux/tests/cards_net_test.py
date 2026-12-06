@@ -353,7 +353,8 @@ def main():
         check("closed by the display, the port closes", until(lambda: not door_is_open()))
         display.close()
 
-        # A door that cannot be opened (something else holds the port) is not said to be open; when it opens, it is.
+        # A door that cannot be opened (something else holds the port) is not said to be open, and is not kept: it
+        # does not open by itself when the port is free again, only when a person opens it again.
         blocker = socket.socket()
         blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         blocker.bind(("0.0.0.0", PORT))
@@ -366,8 +367,11 @@ def main():
         later = display.line("state ") or told
         check("with the port held elsewhere the display is told the door is closed (%s)" % later, later.startswith("state off"))
         blocker.close()
-        told = display.line("state ") or ""
-        check("and told it is open once it is (%s)" % told, told.startswith("state on") and until(door_is_open))
+        time.sleep(1.5)
+        check("with the port free again the door stays closed until a person opens it", not door_is_open())
+        display.say("net on")
+        told = display.line("state on") or ""
+        check("opened again by the display, it is told the door is open (%s)" % told, told.startswith("state on") and until(door_is_open))
         display.close()
     finally:
         service.terminate()
