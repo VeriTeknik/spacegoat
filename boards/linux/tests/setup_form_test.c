@@ -122,11 +122,16 @@ int main(void) {
   CHECK(save("token=" TOKEN "&ssid=a%00b&pass=parola1234", &e) != 0);
   CHECK(save("token=" TOKEN "&ssid=a%7Fb&pass=parola1234", &e) != 0);
   CHECK(save("token=" TOKEN "&ssid=-a&pass=parola1234", &e) == 0); /* a name may start with anything; it is never an option */
-  /* The password: 8 to 63 printable characters, or none. One that cannot be read is not "none". */
+  /* The password: 8 to 63 printable characters, 64 hexadecimal digits, or none. One that cannot be read is not "none". */
   CHECK(save("token=" TOKEN "&ssid=a&pass=1234567", &e) != 0);
   CHECK(save("token=" TOKEN "&ssid=a&pass=12345678", &e) == 0);
   CHECK(save("token=" TOKEN "&ssid=a&pass=123456789012345678901234567890123456789012345678901234567890123", &e) == 0);
-  CHECK(save("token=" TOKEN "&ssid=a&pass=1234567890123456789012345678901234567890123456789012345678901234", &e) != 0);
+  /* 64 characters are a raw WPA2 key: taken when every one is a hexadecimal digit, and passed on as typed. */
+  CHECK(save("token=" TOKEN "&ssid=a&pass=0123456789abcdefABCDEF0123456789abcdef0123456789abcdef0123456789", &e) == 0);
+  CHECK(strcmp(e.pass, "0123456789abcdefABCDEF0123456789abcdef0123456789abcdef0123456789") == 0);
+  CHECK(save("token=" TOKEN "&ssid=a&pass=0123456789abcdefABCDEF0123456789abcdef0123456789abcdef012345678g", &e) != 0);
+  CHECK(save("token=" TOKEN "&ssid=a&pass=0123456789abcdefABCDEF0123456789abcdef0123456789abcdef01234567+8", &e) != 0);
+  CHECK(save("token=" TOKEN "&ssid=a&pass=0123456789abcdefABCDEF0123456789abcdef0123456789abcdef01234567890", &e) != 0);
   CHECK(save("token=" TOKEN "&ssid=a&pass=parola%0A1234", &e) != 0);
   CHECK(save("token=" TOKEN "&ssid=a&pass=parola%C3%A71234", &e) != 0);
   CHECK(save("token=" TOKEN "&ssid=a&pass=parola%7F1234", &e) != 0);
@@ -152,6 +157,10 @@ int main(void) {
     CHECK(strstr(page, "Cache-Control: no-store") != NULL && strstr(page, "X-Frame-Options: DENY") != NULL);
     CHECK(strstr(page, "name=\"lang\"") == NULL);
     CHECK(strstr(page, "class=\"e\"") == NULL);
+    /* The password field takes a 64-digit key, and says what it takes in both languages. */
+    CHECK(strstr(page, "maxlength=\"64\"") != NULL);
+    CHECK(strstr(page, "8 ile 63 karakter ya da 64 haneli onaltılık anahtar.") != NULL);
+    CHECK(strstr(page, "8 to 63 characters, or a 64-digit hexadecimal key.") != NULL);
     n = sg_setup_page(page, sizeof page, TOKEN, 1, NULL, 0);
     CHECK(n > 0 && strstr(page, "class=\"e\"") != NULL);
     /* The length the head declares is the length of what follows it. */

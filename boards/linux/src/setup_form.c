@@ -170,8 +170,12 @@ int sg_setup_parse_save(const char *body, size_t len, const char *token, sg_setu
   ok = ok && ssid_len >= 1;
   for (i = 0; ok && i < ssid_len; i++) if ((unsigned char)out->ssid[i] < 0x20 || out->ssid[i] == 0x7f) ok = 0;
   if (pass_len == FIELD_ABSENT) pass_len = 0;
-  ok = ok && (pass_len == 0 || pass_len >= 8);
-  for (i = 0; ok && i < pass_len; i++) if (out->pass[i] < 0x20 || out->pass[i] > 0x7e) ok = 0;
+  /* A passphrase of 8 to 63 printable characters, or 64 characters that are the raw key in hexadecimal: 64 is never
+   * a passphrase, and NetworkManager takes it as the key. */
+  ok = ok && (pass_len == 0 || (pass_len >= 8 && pass_len <= 63) || pass_len == 64);
+  for (i = 0; ok && i < pass_len; i++) {
+    if (pass_len == 64 ? hex_value(out->pass[i]) < 0 : (out->pass[i] < 0x20 || out->pass[i] > 0x7e)) ok = 0;
+  }
   if (!ok) {
     memset(out, 0, sizeof *out);
     return -1;
@@ -246,7 +250,8 @@ size_t sg_setup_page(char *out, size_t cap, const char *token, int failed, const
     ADD("<option value=\"%s\">", escaped);
   }
   ADD("</datalist><label for=\"p\">Parola / Password</label>"
-      "<input id=\"p\" name=\"pass\" type=\"password\" maxlength=\"63\" autocomplete=\"off\">"
+      "<input id=\"p\" name=\"pass\" type=\"password\" maxlength=\"64\" autocomplete=\"off\">"
+      "<p class=\"h\">8 ile 63 karakter ya da 64 haneli onaltılık anahtar. / 8 to 63 characters, or a 64-digit hexadecimal key.</p>"
       "<p class=\"h\">Parolasız ağ için boş bırakın. / Leave it empty for a network without a password.</p>"
       "<button type=\"submit\">Kaydet / Save</button></form></body></html>");
 #undef ADD
