@@ -45,6 +45,9 @@ void sg_ui_refused(void);
 /* Reads the touch panel; call often. SG_TOUCH_HOLD: the screen was held for 5 seconds. PRIMARY and SECONDARY are
  * taps on the buttons of the screen last drawn, if it has any. */
 sg_touch sg_ui_poll(void);
+/* What is on the glass was replaced under a finger that may still be on it: whatever that finger does (its release,
+ * its hold) is not taken; sg_ui_poll returns nothing until the panel reports no finger at all. */
+void sg_ui_drop_held_touch(void);
 #ifdef __cplusplus
 }
 #endif

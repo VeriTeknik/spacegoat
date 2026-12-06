@@ -657,9 +657,20 @@ extern "C" void sg_ui_refused(void) {
   taps_from_us = esp_timer_get_time() + 700000;
 }
 
+/* A finger that was already on the glass when the screen under it was replaced (by the setup screens, or by the
+ * guard's offline screen while a job waited): nothing it does is taken until it has left the glass. */
+static bool held_over = false;
+
+extern "C" void sg_ui_drop_held_touch(void) { held_over = true; }
+
 extern "C" sg_touch sg_ui_poll(void) {
   M5.update();
   auto t = M5.Touch.getDetail();
+  if (held_over) {
+    /* Its release (a click) or its five seconds (a hold) answer a screen that is not there any more. */
+    if (!t.isPressed()) held_over = false;
+    return SG_TOUCH_NONE;
+  }
   if (t.wasHold()) return SG_TOUCH_HOLD;
   if (t.wasClicked() && esp_timer_get_time() >= taps_from_us) {
     if (inside(primary, t.x, t.y)) return SG_TOUCH_PRIMARY;

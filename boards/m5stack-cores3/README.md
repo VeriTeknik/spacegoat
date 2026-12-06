@@ -87,7 +87,7 @@ If the erase fails the device says so and does not restart.
 - The eyes are drawn again on their own, at most about 14 times a second, and only while the loop is not waiting on the hub: during a request they stand still. This board takes no cards, so the face is never blue and its views do not turn.
 - The four status colours are placeholders until the panel's palette is fixed; they are in one place in `ui.cpp`.
 - How long a service has been unreachable is counted on the device's clock, which comes from the network.
-- While a request to the hub is under way (up to 10 seconds a read) the screen does not react to a touch.
+- While a request to the hub is under way (up to 10 seconds a read) the screen does not react to a touch. A finger that is on the glass when the screen under it is replaced (the setup screens close, or an old status was taken off while a request waited) does nothing until it has left the glass: its release and its hold answer no screen.
 - The clock comes from SNTP only: on a network that blocks outbound UDP 123 the device never reaches the hub service and says "The clock could not be set".
 - The setup network's password is on the screen, a new one each time setup opens. Someone who can see the screen and is in range during the 15 minutes can make the device join a network of their choosing. The device still talks only to its hub service, over verified TLS, and pairing still needs the fingerprint to be confirmed.
 - A 401 does not say why: a revoked key and a wrong clock look the same.

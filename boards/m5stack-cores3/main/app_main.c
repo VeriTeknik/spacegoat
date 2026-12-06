@@ -486,7 +486,6 @@ void app_main(void) {
     sg_flow_tick tick;
     sg_flow_view view;
     uint64_t until;
-    bool back_from_setup = false;
     sg_touch touch = sg_ui_poll();
     if (touch == SG_TOUCH_HOLD) {
       /* A person at the device asked for the setup screen (5 seconds on the glass). Nothing ages behind it: the
@@ -495,9 +494,10 @@ void app_main(void) {
       if (!run_setup(fingerprint, &lang)) join_saved_network();
       forget_drawn();
       /* The flow still holds the screen it showed before the hold, and the glass holds a setup screen. This turn
-       * takes no input and draws; a finger that was still down on a setup button is not an answer to anything. */
+       * takes no input and draws; a finger that was still down on a setup button is not an answer to anything,
+       * however long after the flow's screen is back it leaves the glass. */
       touch = SG_TOUCH_NONE;
-      back_from_setup = true;
+      sg_ui_drop_held_touch();
     }
     fill_tick(&tick, to_flow_input(touch));
     do_job(&flow, sg_flow_step(&flow, &tick), &id);
@@ -505,11 +505,11 @@ void app_main(void) {
       /* The guard took an old status off the screen while a job waited: draw whatever is true now. */
       screen_blanked = false;
       forget_drawn();
+      sg_ui_drop_held_touch(); /* a finger put down on the offline screen answers nothing behind it */
     }
     fill_tick(&tick, SG_IN_NONE);
     sg_flow_view_get(&flow, &tick, &view);
     draw(&view, fingerprint, tick.wall_unix);
-    if (back_from_setup) (void)sg_ui_poll(); /* whatever the panel still held of the setup screens */
     play_tones(sg_flow_take_tones(&flow));
     /* What is on the screen ages even while the loop waits in a job. */
     until = sg_flow_shown_until(&flow);
