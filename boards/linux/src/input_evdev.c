@@ -237,6 +237,25 @@ static void on_event(device *d, const struct input_event *e) {
         struct input_absinfo slot;
         if (ioctl(d->fd, EVIOCGABS(ABS_MT_SLOT), &slot) == 0) d->slot = slot.value;
       }
+      if (d->kind == KIND_TOUCH) {
+        /* And where the first finger is: the kernel does not send a value again that did not change, so a position
+         * lost in the drop would otherwise stand in for the next touch's. */
+        if (d->multi) {
+          int32_t xs[1 + 64], ys[1 + 64];
+          xs[0] = ABS_MT_POSITION_X;
+          ys[0] = ABS_MT_POSITION_Y;
+          if (ioctl(d->fd, EVIOCGMTSLOTS(sizeof xs), xs) >= 0 && ioctl(d->fd, EVIOCGMTSLOTS(sizeof ys), ys) >= 0) {
+            d->raw_x = xs[1];
+            d->raw_y = ys[1];
+          }
+        } else {
+          struct input_absinfo ax, ay;
+          if (ioctl(d->fd, EVIOCGABS(ABS_X), &ax) == 0 && ioctl(d->fd, EVIOCGABS(ABS_Y), &ay) == 0) {
+            d->raw_x = ax.value;
+            d->raw_y = ay.value;
+          }
+        }
+      }
     }
     return;
   }
