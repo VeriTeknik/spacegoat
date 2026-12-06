@@ -435,9 +435,9 @@ static int added_uuid(const char *said, char uuid[40]) {
   return 0;
 }
 
-static void forget_uuid(const char *uuid) {
+static int forget_uuid(const char *uuid) {
   const char *args[] = {"connection", "delete", "uuid", uuid, NULL};
-  if (uuid[0]) (void)nm(args, NULL, 0, 10);
+  return uuid[0] ? nm(args, NULL, 0, 10) : 0;
 }
 
 /* 1 while the display is there to show what happens next. */
@@ -464,7 +464,8 @@ static void join(void) {
   const char *add_psk[] = {"connection", "add", "type", "wifi", "ifname", wifi_dev, "con-name", NEW_PROFILE, "autoconnect", "no",
                            "802-11-wireless.ssid", pending.ssid, "wifi-sec.key-mgmt", "wpa-psk", NULL};
   static const char *const list[] = {"-t", "-f", "UUID,NAME", "connection", "show", NULL};
-  char path[128] = "", uuid[40] = "", said[256], before[4096], old[4][40];
+  /* As many old ones as a listing of 8 KB can name (45 bytes a line): every one, not the first few. */
+  char path[128] = "", uuid[40] = "", said[256], before[8192], old[160][40];
   const char *up_open[] = {"--wait", "30", "connection", "up", "uuid", uuid, NULL};
   const char *up_psk[] = {"--wait", "30", "connection", "up", "uuid", uuid, "passwd-file", path, NULL};
   const char *keep[] = {"connection", "modify", "uuid", uuid, "connection.id", KEPT_PROFILE, "connection.autoconnect", "yes", NULL};
@@ -487,7 +488,7 @@ static void join(void) {
     for (line = before; joined && line && *line; line = next) {
       next = strchr(line, '\n');
       if (next) *next++ = 0;
-      if (strlen(line) > 37 && line[36] == ':' && strcmp(line + 37, KEPT_PROFILE) == 0 && old_count < 4) {
+      if (strlen(line) > 37 && line[36] == ':' && strcmp(line + 37, KEPT_PROFILE) == 0 && old_count < (int)(sizeof old / sizeof old[0])) {
         memcpy(old[old_count], line, 36);
         old[old_count++][36] = 0;
       }
@@ -495,7 +496,10 @@ static void join(void) {
     joined = joined && nm(keep, NULL, 0, 10) == 0;
   }
   if (joined) {
-    for (i = 0; i < old_count; i++) forget_uuid(old[i]);
+    /* The new one is saved and joined whatever becomes of these; one that could not be deleted is said in the
+     * journal, as it is still a network NetworkManager may choose. */
+    for (i = 0; i < old_count; i++)
+      if (forget_uuid(old[i]) != 0) fprintf(stderr, "sg-setup: a network an earlier setup saved could not be removed\n");
     snprintf(state.joined, sizeof state.joined, "%s", pending.ssid);
     wipe(&pending, sizeof pending);
     have_pending = 0;
