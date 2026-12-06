@@ -42,6 +42,10 @@ jobs:
         run: python3 -m unittest spec/verify/test_verify.py
       - name: Reference verifier agrees with every export vector
         run: python3 spec/verify/spacegoat_verify.py --self-test spec/vectors/export
+      # The release checker is standard-library Python too. Its regeneration test needs the cryptography package,
+      # which this job does not install: when the runner's python3 lacks it, that one test skips and says why.
+      - name: Release checker agrees with every update vector
+        run: python3 -m unittest -v spec/verify/test_update.py
 
   hub:
     name: Hub agent
