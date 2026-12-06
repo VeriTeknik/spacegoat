@@ -71,6 +71,10 @@ static uint64_t wall_ms(void) {
 
 /* ---- what is kept: the senders and whether the door is open ---- */
 
+/* 0: saved. -1: not saved, and the file kept is the old one. SAVE_NOT_PROVEN: the new file is in place, but its
+ * directory could not be synced (tried twice), so a power cut may still bring the old one back: that is not saved,
+ * and is never said to be; the change is in effect for this run. */
+#define SAVE_NOT_PROVEN 1
 static int save_file(const char *name, const char *text) {
   char fresh[32];
   size_t len = strlen(text);
@@ -90,10 +94,9 @@ static int save_file(const char *name, const char *text) {
     (void)unlinkat(state_fd, fresh, 0);
     return -1;
   }
-  /* Renamed, the new file is what is kept and what a restart reads: the change is made, and the program goes on with
-   * it. A directory that cannot be synced may lose the rename in a power cut; that is said, not undone. */
-  if (fsync(state_fd) != 0) fprintf(stderr, "sg-cards: %s was saved, but its directory could not be synced (%s)\n", name, strerror(errno));
-  return 0;
+  if (fsync(state_fd) == 0 || fsync(state_fd) == 0) return 0;
+  fprintf(stderr, "sg-cards: %s: the new file is in place, but its directory could not be synced (%s): not proven saved\n", name, strerror(errno));
+  return SAVE_NOT_PROVEN;
 }
 
 static int load_file(const char *name, char *out, size_t cap) {
@@ -384,7 +387,7 @@ int sg_net_turn(int display_present) {
   if (is_open && display_present) {
     if (listen_fd < 0 && open_door() != 0) {
       is_open = 0;
-      if (save_file("net", "off\n") != 0) fprintf(stderr, "sg-cards: the door's setting cannot be saved\n");
+      if (save_file("net", "off\n") < 0) fprintf(stderr, "sg-cards: the door's setting cannot be saved\n");
       fprintf(stderr, "sg-cards: cards from the network are closed: the port could not be opened\n");
     }
   } else if (listen_fd >= 0) {
@@ -438,7 +441,7 @@ void sg_net_state_line(char *out, size_t cap) {
 }
 
 int sg_net_command(const char *line, char *secret_line, size_t cap) {
-  int i;
+  int i, saved;
   if (cap) secret_line[0] = 0;
   if (state_fd < 0) {
     fprintf(stderr, "sg-cards: no state directory of its own: the door and the senders cannot change\n");
@@ -454,14 +457,16 @@ int sg_net_command(const char *line, char *secret_line, size_t cap) {
     }
     /* Kept: a setting that could not be written does not take effect, so that what is on the disk and what is done
      * are the same after a restart. */
-    if (save_file("net", want ? "on\n" : "off\n") != 0) {
+    saved = save_file("net", want ? "on\n" : "off\n");
+    if (saved < 0) {
       fprintf(stderr, "sg-cards: the door could not be %s: its setting cannot be saved\n", want ? "opened" : "closed");
       if (want && !is_open) close_door();
       return 0;
     }
     is_open = want;
     if (!want) close_door();
-    fprintf(stderr, "sg-cards: cards from the network are %s\n", is_open ? "open" : "closed");
+    if (saved == SAVE_NOT_PROVEN) fprintf(stderr, "sg-cards: the door is %s for this run; not proven saved\n", is_open ? "open" : "closed");
+    else fprintf(stderr, "sg-cards: cards from the network are %s\n", is_open ? "open" : "closed");
     return 1;
   }
   if (strcmp(line, "sender new") == 0) {
@@ -491,7 +496,8 @@ int sg_net_command(const char *line, char *secret_line, size_t cap) {
     }
     s->last_ms = wall_ms(); /* 0 when the time is not known yet: then nothing is taken, and the floor is laid when it is */
     if (s->last_ms == 0) floor_set = 0;
-    if (save_senders() != 0) {
+    saved = save_senders();
+    if (saved < 0) {
       fprintf(stderr, "sg-cards: no sender was added: the senders cannot be saved\n");
       sg_wipe(s, sizeof *s);
       return 0;
@@ -500,7 +506,8 @@ int sg_net_command(const char *line, char *secret_line, size_t cap) {
     snprintf(secret_line, cap, "secret %s %s", s->id, hex);
     sg_wipe(hex, sizeof hex);
     /* That a sender was made is said; its name and secret are not. */
-    fprintf(stderr, "sg-cards: a sender was added\n");
+    if (saved == SAVE_NOT_PROVEN) fprintf(stderr, "sg-cards: a sender is added for this run; not proven saved\n");
+    else fprintf(stderr, "sg-cards: a sender was added\n");
     return 1;
   }
   if (strncmp(line, "sender del ", 11) == 0 && sg_cardnet_sender_ok(line + 11)) {
@@ -508,14 +515,17 @@ int sg_net_command(const char *line, char *secret_line, size_t cap) {
       if (senders[i].id[0] && strcmp(senders[i].id, line + 11) == 0) {
         sender kept = senders[i];
         sg_wipe(&senders[i], sizeof senders[i]);
-        if (save_senders() != 0) {
+        saved = save_senders();
+        if (saved < 0) {
           fprintf(stderr, "sg-cards: the sender was not removed: the senders cannot be saved\n");
           senders[i] = kept; /* not removed from the disk: not removed */
           sg_wipe(&kept, sizeof kept);
           return 0;
         }
         sg_wipe(&kept, sizeof kept);
-        fprintf(stderr, "sg-cards: a sender was removed\n");
+        /* Gone for this run either way: a secret a person removed is not taken again by this program. */
+        if (saved == SAVE_NOT_PROVEN) fprintf(stderr, "sg-cards: a sender is removed for this run; not proven saved\n");
+        else fprintf(stderr, "sg-cards: a sender was removed\n");
         return 1;
       }
     }

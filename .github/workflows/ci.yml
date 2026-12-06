@@ -192,11 +192,14 @@ jobs:
         run: |
           set -eu
           cmake -S . -B build-drm -DSG_BACKEND=drm -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-drm -j"$(nproc)" --target sg-display sg-cards sg-card sg-setup
+          cmake --build build-drm -j"$(nproc)" --target sg-display sg-cards sg-card sg-setup fail_dirsync
       - name: The card service's network door, tried from outside
         # Needs a clock the system calls synchronised: the service believes no request otherwise, and the test says so.
         working-directory: boards/linux
         run: python3 tests/cards_net_test.py build-drm/sg-cards
+      - name: The card service never reports a change as saved when its directory cannot be synced
+        working-directory: boards/linux
+        run: python3 tests/cards_state_test.py build-drm/sg-cards build-drm/libfail_dirsync.so
       - name: The setup network's root script, with stand-ins for the tools it calls (in a container of its own)
         working-directory: boards/linux
         run: docker run --rm -v "$PWD":/src:ro debian:bookworm bash -c 'mkdir /w && cp -r /src/deploy /src/tests /w/ && bash /w/tests/setup_ap_test.sh /w/deploy/setup-ap'

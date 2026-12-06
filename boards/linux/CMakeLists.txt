@@ -164,4 +164,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(sg-cards sg_core)
   target_compile_options(sg-cards PRIVATE -Wall -Wextra -Werror -Wshadow)
   target_compile_definitions(sg-cards PRIVATE _GNU_SOURCE)
+  # For the tests only, not installed: every fsync of a directory fails (tests/cards_state_test.py).
+  add_library(fail_dirsync SHARED tests/fail_dirsync.c)
+  target_link_libraries(fail_dirsync ${CMAKE_DL_LIBS})
 endif()

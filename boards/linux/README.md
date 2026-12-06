@@ -148,7 +148,7 @@ sg-card --to 192.168.1.50 --sender k3m9x2pa --secret-file ~/.config/sg-card.secr
 - The installer sets up no firewall. The card service itself answers only addresses of a local network; if the device is on a network you do not trust, leave the door closed.
 - Anyone on the same network can slow cards from the network down without a secret (section 9.5 says how far that goes); nobody can read anything through the door.
 - The text of a card travels unencrypted and can be read on the network. The secret does not travel.
-- The card service keeps the senders' secrets and the setting in `/var/lib/spacegoat-cards` (its own user, mode 0700). The display never stores a secret; it shows it once.
+- The card service keeps the senders' secrets and the setting in `/var/lib/spacegoat-cards` (its own user, mode 0700). A change whose file was written but whose directory could not be synced holds for the running service and is not called saved: the journal says "not proven saved", and a power cut may bring the earlier state back. The display never stores a secret; it shows it once.
 - The menu's other item, "Reset device", asks the same question the hold used to ask directly.
 - Tried on a Raspberry Pi 3 from another machine, and on every change by `tests/cards_net_test.py`: a signed card is taken; a replayed one, a wrong secret, an unknown sender and anything that is not a request of section 9.5 get 401; the port is closed with no display connected; four silent connections do not keep a sender out.
 
