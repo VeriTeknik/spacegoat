@@ -193,3 +193,55 @@ A service cannot enforce this step; it is a duty of the device software, and the
 - One sound when a critical level gives way to `calm` or `decision_pending`. A change to `unknown` is not a recovery and makes no sound.
 - While the level stays critical, a short reminder every 10 minutes; after a time the hub could not be read, the 10 minutes start over. A touch on the screen silences the reminders until the level stops being critical. Nothing is sent to the service.
 - No sound for a pending decision, for unknown, for a hub that cannot be read, for a refusal, or before the company is confirmed.
+
+## 8. Screen flow
+
+Which screen stands for which state, and what an input means on it, is the same on every board.
+The core decides it (`sg_flow`); a board draws the screen it is given and does the one job it is handed.
+
+### 8.1 Inputs
+
+A board has at most four inputs, however it reads them (a touch panel, a keyboard, a single button):
+
+| Input | Meaning |
+|---|---|
+| primary | The safe choice of the screen, and where the focus starts. It never erases anything |
+| secondary | The other choice, when the screen has one |
+| tap | A touch or press on no button |
+| hold | Five seconds, on any screen but "stopped". On a board without a setup network it asks "reset this device?"; a board with one opens the setup screen instead (section 5) |
+
+An input belongs to the screen the board last drew.
+If the state changed before the input arrived (the name on the screen changed, a refusal came in), the input does nothing.
+
+### 8.2 Screens
+
+| Screen | When | Primary | Secondary | Tap |
+|---|---|---|---|---|
+| No network | Not paired, and no network | | | |
+| Pairing | Not paired: code, fingerprint, time left | | | |
+| Reading | Paired, no answer read yet | | | |
+| Company question | A name was read in the last 60 seconds and is not confirmed yet. Only the name is shown | "Not my company": asks to reset | "Correct" | |
+| Status | Confirmed, and an answer was read in the last 60 seconds | | | Silences reminders (7.6) |
+| Cannot be read | Paired, and nothing that was read may be shown: the last request failed and nothing is held, or what is held is older than 60 seconds; says why | | | |
+| Refused | Two 401s in a row | Pair again | | |
+| Update needed | The service answered in a newer version | | | |
+| Reset question | "Not my company", or a hold. It stands in front of every screen but "stopped" | Cancel | Erase everything, the key included, and start over | |
+| Stopped | Storage or the random generator failed. Nothing leaves this screen | | | |
+
+- Every way into the reset question is the primary input or a hold, and its "cancel" is the primary input: repeating the input that led there erases nothing.
+- The status keeps being read behind the reset question; "cancel" returns to whatever is true then.
+
+### 8.3 What is stored, and in which order
+
+- A value is stored before it counts. The pairing code is stored before it is shown or sent, the device id before the device asks for a status with it, the confirmation before the status is shown. When storing fails the device stops and says so; the one exception is erasing a pairing code that is already spent.
+- A confirmation belongs to the device id it was given for. A new pairing is asked about again: before a new device id is stored, any stored confirmation is erased, and the id is not stored if that fails. A confirmation left behind by a power cut can therefore never meet the id it names again.
+- "Pair again" erases the confirmation first and the device id second, so that a power cut in between leaves a pairing that is asked about again.
+- The device asks for one thing at a time. What a person asked for while a request was out waits for it, and is dropped if its screen changed in the meantime: an "erase" whose question was cancelled is not carried out later.
+
+### 8.4 Sounds, timing and a waiting board
+
+- Besides the sounds of section 7.6: one when a pairing code is ready, one when the device is paired (after its id is stored), one when the device stops.
+- The frame of a new critical alert flashes for 10 seconds, on and off every 400 ms, and goes when the level stops being critical. Items turn every 4 seconds.
+- While the board's clock cannot be set, it is tried again after 15 seconds, doubling up to 5 minutes, counted from the end of each attempt.
+- A board that waits inside a request (it cannot draw meanwhile) still takes a name or a status off its screen when its 60 seconds are over.
+
