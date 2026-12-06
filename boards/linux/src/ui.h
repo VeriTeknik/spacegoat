@@ -1,0 +1,40 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* The screens of the display device, drawn with LVGL from what the core's screen flow hands out. This layer decides
+ * nothing: which screen, which buttons, which name and whether a status may be shown all come in sg_flow_view. */
+#ifndef SG_UI_H
+#define SG_UI_H
+#include <stddef.h>
+#include <stdint.h>
+
+#include "lvgl.h"
+#include "sg/core.h"
+#include "sg_strings.h"
+
+typedef struct {
+  const sg_flow_view *view;
+  const char *fingerprint;
+  sg_lang lang;
+  uint64_t wall_unix;  /* for "for how long"; read only on the status screen */
+  int dev_mode;        /* a line that says stored secrets are not protected by hardware */
+  int focus_secondary; /* which button has the focus; the primary one unless the person moved it */
+  sg_text halt_text;   /* on the "stopped" screen: a text of the board's own in place of the reason; 0: none */
+} sg_ui_frame;
+
+/* `ttf` must stay valid for as long as the display does. Returns 0, or -1 when the font cannot be used. */
+int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len);
+/* Builds the screen again only when something on it changed. */
+void sg_ui_draw(const sg_ui_frame *frame);
+/* For tests: the name of the first thing on the screen that does not fit where it is; 0 when everything fits. */
+int sg_ui_overflowing(char *where, size_t cap);
+/* For tests: the text of the label of that name as it stands on the screen (after cutting); 0 when there is none. */
+int sg_ui_text_of(const char *name, char *out, size_t cap);
+/* For a touch screen: 1 when the point is on the primary button, 2 on the secondary, 0 elsewhere. */
+int sg_ui_button_at(int32_t x, int32_t y);
+
+/* The font, built into the program (third_party/fonts): no file to find on the device. */
+extern const unsigned char sg_font_ttf[];
+extern const size_t sg_font_ttf_len;
+
+/* A display that draws into memory: `rgb` receives width*height*3 bytes after every lv_refr_now. */
+lv_display_t *sg_backend_headless(int32_t width, int32_t height, uint8_t *rgb);
+#endif

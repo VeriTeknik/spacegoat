@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SpaceGoat display device on Linux. `-DSG_BACKEND=headless` (default: tests and screenshots, no window),
+# `sdl` (a window on a desktop, for development).
+cmake_minimum_required(VERSION 3.16)
+project(spacegoat_display C)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(SG_BACKEND "headless" CACHE STRING "headless or sdl")
+
+# LVGL, pinned to the commit of release v9.6.0. A local checkout can be given with -DSG_LVGL_DIR=...
+set(SG_LVGL_COMMIT 80ca777e37a2b176770726a02e07a6fb79ef0b39)
+set(LV_BUILD_CONF_PATH ${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h CACHE PATH "" FORCE)
+set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
+set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(CONFIG_LV_USE_THORVG OFF CACHE BOOL "" FORCE)
+if(SG_BACKEND STREQUAL "sdl")
+  add_compile_definitions(SG_BACKEND_SDL)
+endif()
+if(SG_LVGL_DIR)
+  add_subdirectory(${SG_LVGL_DIR} lvgl EXCLUDE_FROM_ALL)
+else()
+  include(FetchContent)
+  FetchContent_Declare(lvgl GIT_REPOSITORY https://github.com/lvgl/lvgl.git GIT_TAG ${SG_LVGL_COMMIT} GIT_SHALLOW FALSE)
+  FetchContent_MakeAvailable(lvgl)
+endif()
+
+set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+file(GLOB CORE_SRC CONFIGURE_DEPENDS ${ROOT}/core/src/*.c)
+add_library(sg_core STATIC ${CORE_SRC} ${ROOT}/core/third_party/monocypher/monocypher.c ${ROOT}/core/third_party/monocypher/monocypher-ed25519.c)
+target_include_directories(sg_core PUBLIC ${ROOT}/core/include PRIVATE ${ROOT}/core/third_party/monocypher)
+# The core's own warnings are the core's test build's business (core/Makefile); the vendored library has none.
+
+# The font is built into the program: a device has no source tree to read it from.
+set(SG_FONT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/IBMPlexSans.ttf)
+set(SG_FONT_C ${CMAKE_CURRENT_BINARY_DIR}/sg_font_ttf.c)
+add_custom_command(OUTPUT ${SG_FONT_C}
+  COMMAND ${CMAKE_COMMAND} -DIN=${SG_FONT} -DOUT=${SG_FONT_C} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+  DEPENDS ${SG_FONT} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
+add_library(sg_ui STATIC src/ui.c src/backend_headless.c ${SG_FONT_C} ${ROOT}/boards/common/sg_strings.c)
+target_include_directories(sg_ui PUBLIC src ${ROOT}/boards/common)
+target_link_libraries(sg_ui PUBLIC sg_core lvgl)
+target_compile_options(sg_ui PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+add_executable(shots tools/shots.c)
+target_link_libraries(shots sg_ui)
+target_compile_options(shots PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+find_package(CURL REQUIRED)
+find_package(Threads REQUIRED)
+add_library(sg_board STATIC src/store.c src/hub.c src/app.c)
+target_include_directories(sg_board PUBLIC src)
+target_compile_options(sg_board PRIVATE -Wall -Wextra -Werror -Wshadow)
+target_link_libraries(sg_board PUBLIC sg_core sg_ui CURL::libcurl Threads::Threads)
+
+add_executable(store_test tests/store_test.c)
+target_link_libraries(store_test sg_board)
+target_compile_options(store_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+add_executable(sg-display-headless src/main_headless.c)
+target_link_libraries(sg-display-headless sg_board)
+target_compile_options(sg-display-headless PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+if(SG_BACKEND STREQUAL "sdl")
+  find_package(SDL2 REQUIRED)
+  # LVGL's SDL driver includes <SDL2/SDL.h>: the directory above SDL's own.
+  get_target_property(SG_SDL_INC SDL2::SDL2 INTERFACE_INCLUDE_DIRECTORIES)
+  foreach(dir ${SG_SDL_INC})
+    target_include_directories(lvgl PUBLIC ${dir} ${dir}/..)
+  endforeach()
+  target_link_libraries(lvgl PUBLIC SDL2::SDL2)
+  add_executable(sg-display-sdl src/main_sdl.c)
+  target_link_libraries(sg-display-sdl sg_board SDL2::SDL2)
+  target_compile_options(sg-display-sdl PRIVATE -Wall -Wextra -Werror -Wshadow)
+endif()
