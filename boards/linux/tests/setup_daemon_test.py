@@ -32,15 +32,20 @@ if a[:2] == ["connection", "add"]:
     print("Connection '%s' (0000aaaa-0000-4000-8000-%012d) successfully added." % (a[a.index("con-name") + 1], n))
 if a[:4] == ["-t", "-f", "DEVICE,TYPE", "device"]:
     print("eth0:ethernet\nwlan0:wifi\nlo:loopback")
+elif a[:4] == ["-t", "-f", "DEVICE,STATE", "device"]:
+    # wlan1 is another radio that NetworkManager has; the setup's own is wlan0.
+    print("eth0:%s\nwlan0:%s\nwlan1:disconnected" % ("connected" if flag("cable") else "unavailable", "unavailable" if flag("radio-gone") else "disconnected"))
 elif a[:4] == ["-t", "-f", "TYPE,STATE", "device"]:
     print("ethernet:%s\nwifi:%s" % ("connected" if flag("cable") else "connecting (getting IP configuration)" if flag("cable-coming") else "unavailable",
                                     "connected" if flag("wifi") else "disconnected"))
 elif a[:5] == ["-t", "-f", "UUID,NAME", "connection", "show"]:
-    print("11111111-0000-4000-8000-000000000001:Wired\n" + ("22222222-0000-4000-8000-000000000002:spacegoat-wifi\n" if flag("kept") else ""), end="")
+    print("11111111-0000-4000-8000-000000000001:Wired\n" + ("22222222-0000-4000-8000-000000000002:spacegoat-wifi\n" if flag("kept") else "")
+          + "".join("3333333%d-0000-4000-8000-000000000003:spacegoat-wifi\n" % i for i in range(5) if flag("kept5")), end="")
 elif a[:2] == ["connection", "modify"]:
     sys.exit(10 if flag("modify-fail") else 0)
 elif a[:5] == ["-t", "-f", "TYPE,NAME", "connection", "show"]:
-    print("802-3-ethernet:Wired\n" + ("802-11-wireless:home\n" if flag("saved") else ""), end="")
+    print("802-3-ethernet:Wired\n" + ("802-11-wireless:home\n" if flag("saved") else "")
+          + ("802-11-wireless:spacegoat-setup\n" if flag("legacy-ap") else ""), end="")
 elif a[:6] == ["-t", "-f", "SSID", "device", "wifi", "list"]:
     print("Ev\nKafe\\:Misafir\n\nEv\n<script>")
 elif a[:5] == ["-t", "-f", "IP4.ADDRESS", "device", "show"]:
@@ -66,8 +71,12 @@ if a[:1] == ["start"]:
     if os.path.exists(req):
         with open(d + "/request.seen", "w") as f:
             f.write("%o\n%s" % (os.stat(req).st_mode & 0o777, open(req).read()))
-    if not os.path.exists(d + "/no-hook"):
-        open(ok, "w").write("wlan0")
+        with open(d + "/request.gid", "w") as f:
+            f.write("%d" % os.stat(req).st_gid)
+    if not os.path.exists(d + "/no-hook") and not os.path.exists(ok):
+        open(ok, "w").write("wlan1" if os.path.exists(d + "/other-radio") else "wlan0")
+elif a[:1] == ["stop"] and os.path.exists(d + "/stop-fails"):
+    sys.exit(1)  # the unit stays up, and so does its word
 elif a[:1] == ["stop"] and os.path.exists(ok):
     os.unlink(ok)
 sys.exit(0)
@@ -176,7 +185,8 @@ def calls(d):
 
 
 def start(binary, d, *flags):
-    for name in ("cable", "cable-coming", "wifi", "saved", "join-ok", "calls", "secrets", "kept", "modify-fail", "no-hook", "hook-ok", "unit-fails", "request.seen"):
+    for name in ("cable", "cable-coming", "wifi", "saved", "join-ok", "calls", "secrets", "kept", "modify-fail", "no-hook", "hook-ok", "unit-fails", "request.seen",
+                 "request.gid", "stop-fails", "other-radio", "radio-gone", "kept5", "legacy-ap"):
         try:
             os.unlink(d + "/" + name)
         except OSError:
@@ -223,6 +233,8 @@ def main():
         seen = open(d + "/request.seen").read() if os.path.exists(d + "/request.seen") else ""
         check("the access point's unit is started, with the name and the password in a file this user and its group read and nobody else",
               ["systemctl", "start", "spacegoat-setup-ap.service"] in calls(d) and seen == "640\nSpaceGoat-1a2B\n%s\n" % password)
+        gid = open(d + "/request.gid").read() if os.path.exists(d + "/request.gid") else ""
+        check("  and its group is this user's own, the group the access point's unit is given", gid == str(os.getgid()))
         check("no command line carries its password", not any(password in part for c in calls(d) for part in c))
         check("NetworkManager is not asked to open any access point", not any("ap" in c or "shared" in c for c in calls(d) if c[0] != "systemctl"))
 
@@ -315,7 +327,8 @@ def main():
                                (("wifi", "saved"), False, "on its saved WiFi: it does not ask"),
                                (("cable-coming",), False, "a cable that is getting its address: it does not ask"),
                                ((), True, "no cable and no saved WiFi, seen four times in a row: it asks the display"),
-                               (("saved",), False, "a saved WiFi that is not up yet is waited for (five minutes) before it asks")):
+                               (("saved",), False, "a saved WiFi that is not up yet is waited for (five minutes) before it asks"),
+                               (("legacy-ap",), True, "the access point profile an earlier version left is not a saved WiFi: it asks")):
         service = start(binary, d, *flags)
         try:
             until(lambda: os.path.exists(d + "/run/display.sock"))
@@ -353,6 +366,74 @@ def main():
         check("  and the form is not served any more, the unit is stopped and its request gone",
               until(lambda: not form_open()) and ["systemctl", "stop", "spacegoat-setup-ap.service"] in calls(d)
               and not os.path.exists(d + "/run/ap-request"))
+        display.close()
+    finally:
+        service.terminate()
+        service.wait()
+    # ---- the access point's unit would not stop: it is not opened again over it ----
+    service = start(binary, d, "cable")
+    try:
+        until(lambda: os.path.exists(d + "/run/display.sock"))
+        display = Display(d + "/run/display.sock")
+        display.say("open 0000")
+        check("opened", display.line("open ") is not None)
+        open(d + "/stop-fails", "w").close()
+        before = stops(d)
+        display.say("close")
+        check("closed at the device; the unit's stop failed and was tried again", display.line("closed") == "closed" and until(lambda: stops(d) >= before + 2))
+        display.say("open 0000")
+        check("a unit that is still up, with the password of the last opening, is not served over: unavailable",
+              display.line("unavailable", 15.0) == "unavailable" and not form_open())
+        display.close()
+    finally:
+        service.terminate()
+        service.wait()
+    # ---- the access point came up on another radio than the one NetworkManager joins with ----
+    service = start(binary, d, "cable", "other-radio")
+    try:
+        until(lambda: os.path.exists(d + "/run/display.sock"))
+        display = Display(d + "/run/display.sock")
+        display.say("open 0000")
+        check("an access point on another radio than the one that scans and joins is not served: unavailable",
+              display.line("unavailable", 15.0) == "unavailable" and not form_open())
+        display.close()
+    finally:
+        service.terminate()
+        service.wait()
+    # ---- the radio does not come back from the access point; more than four networks saved before ----
+    service = start(binary, d, "cable", "radio-gone")
+    try:
+        until(lambda: os.path.exists(d + "/run/display.sock"))
+        display = Display(d + "/run/display.sock")
+        display.say("open 0000")
+        told = display.line("open ")
+        token = ""
+        if told is not None:
+            page = http(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            token = page.split('name="token" value="')[1].split('"')[0] if 'name="token" value="' in page else ""
+        before = len(calls(d))
+        check("a form is taken", told is not None and post("token=%s&ssid=Ev&pass=dogruParola1" % token).startswith("HTTP/1.1 200 OK"))
+        display.kept = b""
+        told = display.line("open ", 45.0)
+        log = calls(d)[before:]
+        check("the setup's own radio did not come back: nothing is tried on it, and the form says it was not joined",
+              told is not None and told.split()[4] == "1" and not any(c[:2] == ["connection", "add"] for c in log))
+        display.close()
+    finally:
+        service.terminate()
+        service.wait()
+    service = start(binary, d, "cable", "kept5", "join-ok")
+    try:
+        until(lambda: os.path.exists(d + "/run/display.sock"))
+        display = Display(d + "/run/display.sock")
+        display.say("open 0000")
+        told = display.line("open ")
+        page = http(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n") if told else ""
+        token = page.split('name="token" value="')[1].split('"')[0] if 'name="token" value="' in page else ""
+        check("a form is taken", post("token=%s&ssid=Ev&pass=dogruParola1" % token).startswith("HTTP/1.1 200 OK"))
+        check("joined", (display.line("joined", 14.0) or "").startswith("joined"))
+        gone = [c[3] for c in calls(d) if c[:3] == ["connection", "delete", "uuid"]]
+        check("every one of five networks a previous setup saved goes, not the first four", all("3333333%d-0000-4000-8000-000000000003" % i in gone for i in range(5)))
         display.close()
     finally:
         service.terminate()
