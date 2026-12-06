@@ -37,7 +37,7 @@ Any development option, and `SG_SECURE_STORAGE` being off, puts an orange banner
 
 ## What it stores
 
-One NVS namespace: the 32-byte key seed, the device id, the pairing code, the network name and password, the language, and the device id for which the company was confirmed on the device. The setup network's password is never stored.
+One NVS namespace: the 32-byte key seed, the device id, the pairing code, the network name and password (one value, so that a power cut never leaves a name without its password), the language, and the device id for which the company was confirmed on the device. The setup network's password is never stored.
 The company's name and status are never stored: they are held in memory, for at most a minute after they were read.
 The WiFi driver's own storage is turned off, so the network password exists once.
 None of it is written to the console: the radio driver, which would print the network's name, is held to warnings.

@@ -9,7 +9,7 @@
 
 #define NAMESPACE "sg"
 
-static const char *const names[] = {"seed", "device_id", "code", "ssid", "wifi_pass", "lang", "confirmed"};
+static const char *const names[] = {"seed", "device_id", "code", "ssid", "wifi_pass", "lang", "confirmed", "wifi"};
 
 /* The project option promises encryption with the key held by the HMAC peripheral; ESP-IDF's options are what
  * provide it. The other key protection scheme keeps the keys in a flash partition that is plain text without flash

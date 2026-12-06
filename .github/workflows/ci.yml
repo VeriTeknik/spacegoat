@@ -103,6 +103,13 @@ jobs:
           /tmp/face_layout_test
           cc -Wall -Wextra -Werror -I main -I ../common -I ../../core/include -I ../../core/third_party/monocypher tests/status_line_width.c ../common/sg_status_view.c ../common/sg_strings.c ../../core/src/*.c ../../core/third_party/monocypher/monocypher.c ../../core/third_party/monocypher/monocypher-ed25519.c main/third_party/u8g2_fonts/sg_fonts.c -lm -o /tmp/status_line_width
           /tmp/status_line_width
+      - name: The saved network is one value that reads back as it was written
+        working-directory: boards/m5stack-cores3
+        shell: bash
+        run: |
+          set -eu
+          cc -Wall -Wextra -Werror -I main tests/wifi_pair_test.c main/wifi_pair.c -o /tmp/wifi_pair_test
+          /tmp/wifi_pair_test
       - name: Build
         working-directory: boards/m5stack-cores3
         shell: bash
