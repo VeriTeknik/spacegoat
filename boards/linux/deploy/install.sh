@@ -10,7 +10,11 @@
 set -eu
 here="$(cd "$(dirname "$0")/.." && pwd)"
 hub="${1:-}"
-# https://host[:port] and nothing else: this value is written into a file the device trusts.
+# https://host[:port] and nothing else: this value is written into a file the device trusts. One line: grep looks at
+# each line on its own, and a second line would be a second "hub =" in that file, which the device reads last.
+nl='
+'
+case "$hub" in *"$nl"*) hub="" ;; esac
 if ! printf '%s' "$hub" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$'; then
   echo "usage: sh deploy/install.sh https://host[:port] [--with-setup]" >&2
   exit 2
