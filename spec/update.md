@@ -34,7 +34,7 @@ A manifest is a JSON object with exactly these nine fields, all required, and no
 | `family` | `gosterge` (a display device) or `hub` |
 | `model` | `^[a-z0-9][a-z0-9-]{1,31}$`: the hardware and image recipe the release is built for (section 10) |
 | `version` | `^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`. For display only; it is never compared |
-| `counter` | An integer from 1 to 2^53 - 1. Every release has a greater counter than every release before it |
+| `counter` | An integer from 1 to 2^53 - 1. Counters belong to a family and model: every release of a family and model has a greater counter than every release of that family and model before it. Releases of different models may carry the same counter, as the vectors do |
 | `minSourceCounter` | An integer from 0 to `counter` - 1: the lowest confirmed counter a device may install this release from |
 | `securityFix` | `true` or `false` |
 | `chipSecurityVersion` | An integer from 0 to 15 when `family` is `gosterge` and `artifact.format` is `esp-app`; `null` otherwise |
@@ -161,7 +161,7 @@ When the running image's counter is lower, `confirmed` stays: a lower image reac
 1. writes the file to the slot that is not running;
 2. stores `trying` as the manifest's counter, in one write with the switch evidence of its format: for `esp-app`, the highest ESP-IDF OTA data sequence number as it is before the switch; for `rauc-bundle`, nothing, but any existing `switchedTo` marker is removed before `trying` is stored;
 3. sets the new slot as the boot target for one trial start;
-4. for `rauc-bundle` only: right after the platform call that changes the boot target returns success, writes the marker `switchedTo: <slot> <counter>`, with the slot and the counter of `trying`, to the data partition atomically (a temporary file, fsync, rename);
+4. for `rauc-bundle` only: right after the platform call that changes the boot target returns success, writes the marker `switchedTo: <slot> <counter>`, with the slot and the counter of `trying`, to the data partition atomically (a temporary file, fsync, rename, then an fsync of the directory that holds the marker, so that the rename itself survives a power cut);
 5. starts again.
 
 `trying` is stored before the boot target changes, so a power cut between the two leaves a stored `trying` whose image was never made the boot target.
@@ -229,7 +229,8 @@ A device that sees a hint asks the release endpoint (section 7) at its next free
 - `lastFailed` is empty or less than the hint's counter.
 
 It never installs on the hint alone: what it installs is decided by section 4 on the envelope the release endpoint returns.
-After a request for a hint that did not end in an installation, the device does not ask again for the same counter for 60 minutes; a hint with a different counter is asked about at once.
+A device runs one update attempt at a time: an attempt begins with the request to the release endpoint and ends when the device starts the installed image (section 5, installing, step 5) or when it stops without installing (a result of section 4 other than `ok`, a file that failed, or an abandoned download). A hint seen while an attempt runs starts nothing; when the attempt ends, the device judges the latest hint it has seen by the rules above.
+After an attempt for a hint that did not end in an installation, the device does not ask again for the same counter for 60 minutes; a hint with a different counter is asked about as soon as no attempt is running.
 
 A hub has no status request: the hub service puts the same field, under the same rules, in the `200` body of its answer to an ingest request ([`protocol.md`](protocol.md) section 10), beside `accepted`, `duplicates` and `lastSeq`.
 A hub takes "the next free turn" to mean after the ingest request in progress has been answered.
@@ -322,7 +323,7 @@ The body is a JSON object of at most 512 bytes with exactly these seven fields:
 
 A device sends a report after the first status answer it reads after starting, and again whenever one of the seven values changes.
 For a hub, the first status answer is the first `200` of [`protocol.md`](protocol.md) section 10 that confirms events or answers a heartbeat.
-A report that did not get `204` is sent again at a later free turn, waiting as in section 7.
+A device has at most one report out at a time, and a report always carries the seven values as they are when it is sent: a report that did not get `204` is not sent again as it was, but built afresh from the current values at a later free turn, waiting as in section 7.
 
 | Answer | Meaning |
 |---|---|
@@ -333,6 +334,7 @@ A report that did not get `204` is sent again at a later free turn, waiting as i
 | `429`, `503`, anything else | Not now |
 
 The hub service records the report and shows it.
+It keeps the report with the latest signed timestamp ([`protocol.md`](protocol.md) section 5) for each device: a report whose timestamp is earlier than that of the report it holds is answered `204` and not recorded, so a request delayed in the network never replaces newer values.
 It is the device's own claim, and the hub service trusts it for nothing but display, the statistics of a staged rollout, and the choice of which of the device's own signed releases to offer and hint (sections 6 and 7).
 A device that reports falsely there can only withhold updates from itself: whatever it is offered, it still judges by section 4.
 
