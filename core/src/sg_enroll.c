@@ -107,20 +107,6 @@ static int json_field(const char *body, size_t body_len, const char *key, char *
   return 0;
 }
 
-/* A UUID as the hub writes it: lower-case hex, hyphens at 8, 13, 18 and 23. */
-static int is_uuid(const char *s) {
-  size_t i;
-  for (i = 0; i < 36; i++) {
-    char ch = s[i];
-    if (i == 8 || i == 13 || i == 18 || i == 23) {
-      if (ch != '-') return 0;
-    } else if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) {
-      return 0;
-    }
-  }
-  return s[36] == 0;
-}
-
 /* ---- time ---- */
 
 static int two(const char *s, unsigned *out) {
@@ -160,7 +146,7 @@ uint64_t sg_parse_utc(const char *iso) {
 void sg_enroll_init(sg_enroll *e, const char *stored_code, const char *stored_device_id) {
   memset(e, 0, sizeof *e);
   e->view = SG_VIEW_STARTING;
-  if (stored_device_id && strlen(stored_device_id) == 36 && is_uuid(stored_device_id)) {
+  if (stored_device_id && sg_is_device_id(stored_device_id)) {
     memcpy(e->device_id, stored_device_id, 37);
     e->view = SG_VIEW_PAIRED;
     return;
@@ -243,7 +229,7 @@ sg_enroll_change sg_enroll_on_reply(sg_enroll *e, const sg_enroll_reply *reply, 
     return SG_ENROLL_KEEP;
   }
   if (reply->http_status == 200 && text_is(status, "enrolled") &&
-      json_field(reply->body, reply->body_len, "deviceId", text, sizeof text) && strlen(text) == 36 && is_uuid(text)) {
+      json_field(reply->body, reply->body_len, "deviceId", text, sizeof text) && sg_is_device_id(text)) {
     memcpy(e->device_id, text, 37);
     sg_wipe(e->code, sizeof e->code);
     e->view = SG_VIEW_PAIRED;

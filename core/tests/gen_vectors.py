@@ -19,7 +19,7 @@ def main() -> None:
              f"static const char SG_VECTOR_PUBLIC_KEY[] = {c_string(vectors['publicKey'])};",
              f"static const char SG_VECTOR_KEY_ID[] = {c_string(vectors['keyId'])};",
              "static const sg_request_vector SG_REQUEST_VECTORS[] = {"]
-    for name in ("machineDevice", "machineDeviceEnroll"):
+    for name in ("machineDevice", "machineDeviceEnroll", "machineDeviceStatus"):
         entry = vectors[name]
         fields = [name, entry["principal"], entry["method"], entry["path"], entry["timestamp"], entry["bodyHex"],
                   entry["messageHex"], entry["signature"]]

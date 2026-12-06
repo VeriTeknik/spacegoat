@@ -18,4 +18,6 @@ void test_encode(void);
 void test_identity(void);
 void test_pairing(void);
 void test_enroll(void);
+void test_status_parse(void);
+void test_status(void);
 #endif

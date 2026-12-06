@@ -6,7 +6,8 @@ The contract is [`spec/device.md`](../../spec/device.md).
 
 > **Status: development.**
 > It makes its key, joins a network through its setup network, asks to be paired and shows the code and the fingerprint.
-> It does not read a status yet, and it does not show which company it was paired with.
+> Once paired it asks the person to confirm the company on the device, then reads the company's status and shows it.
+> It has run against a test service only.
 > **Do not hand a device with this firmware to anyone:** see "Known limits".
 
 ## Build
@@ -35,7 +36,8 @@ Any development option, and `SG_SECURE_STORAGE` being off, puts an orange banner
 
 ## What it stores
 
-One NVS namespace: the 32-byte key seed, the device id, the pairing code, the network name and password, and the language. The setup network's password is never stored.
+One NVS namespace: the 32-byte key seed, the device id, the pairing code, the network name and password, the language, and the device id for which the company was confirmed on the device. The setup network's password is never stored.
+The company's name and status are never stored: they are held in memory, for at most a minute after they were read.
 The WiFi driver's own storage is turned off, so the network password exists once.
 None of it is written to the console: the radio driver, which would print the network's name, is held to warnings.
 
@@ -61,8 +63,15 @@ In particular, where the HMAC key's randomness comes from when ESP-IDF generates
 | No saved network, or the saved one is not found at start | The setup network: its name, password and a QR code; a reset button |
 | Joined, not paired | The pairing code (two groups of four), the whole fingerprint, the time left |
 | The hub service is busy, unreachable, not offering pairing, or refuses | The code and fingerprint stay; a line says which, and that it will be tried again |
-| Paired | "Paired" |
+| Paired, company not confirmed yet | "This device was paired with", the company's name in full, the fingerprint, "Correct" and "Not my company". Nothing else of the company |
+| Paired and confirmed | The company's name, a face and a colour for the level, one headline line. When critical: the unreachable services in turn (kind, name, for how long), "+N more", a frame that flashes for 10 seconds |
+| The hub cannot be read for a minute | A grey face with closed eyes, "Hub unreachable" and why. No status |
+| Refused (two 401s) | "Connection refused" and "Pair again". No status |
+| The hub answers in a newer version | "Update needed". No status |
 
+"Not my company" leads to the reset confirmation.
+"Pair again" keeps the device key, forgets the pairing and shows a new code.
+A touch on the status screen silences the reminder sound of the current outage; it sends nothing.
 Holding the screen for 5 seconds opens the setup network again.
 Reset is a button on that screen, with a second confirmation whose "erase" button is on the other side of the screen: it erases the whole NVS partition and restarts as a new device with a new key.
 If the erase fails the device says so and does not restart.
@@ -70,7 +79,12 @@ If the erase fails the device says so and does not restart.
 ## Known limits
 
 - Storage is not encrypted on the development board (see above).
-- The device does not yet show the company it was paired with. Someone who sees the code on the screen can pair the device with their own company, and the device would not show it.
+- The status of version 1 carries no list of all services, no quiet hours and no volume: the screen shows a count when all is calm, the sounds have one volume, and a critical headline at night sounds until someone touches the screen.
+- The alerts are tones. Spoken phrases are not here yet.
+- The screen fonts hold Latin letters, Turkish included. Any other character in a company or service name is shown as `?`.
+- The four status colours are placeholders until the panel's palette is fixed; they are in one place in `ui.cpp`.
+- How long a service has been unreachable is counted on the device's clock, which comes from the network.
+- While a request to the hub is under way (up to 10 seconds a read) the screen does not react to a touch.
 - The clock comes from SNTP only: on a network that blocks outbound UDP 123 the device never reaches the hub service and says "The clock could not be set".
 - The setup network's password is on the screen, a new one each time setup opens. Someone who can see the screen and is in range during the 15 minutes can make the device join a network of their choosing. The device still talks only to its hub service, over verified TLS, and pairing still needs the fingerprint to be confirmed.
 - A 401 does not say why: a revoked key and a wrong clock look the same.
