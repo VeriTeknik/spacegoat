@@ -1,0 +1,83 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+#include "sg_strings.h"
+
+/* No long dashes; the polite form in Turkish. A text added to the enum and not to a table is a build error below. */
+static const char *const tr[] = {
+  [SG_T_DEV_MODE] = "Geliştirme kipi: saklama şifresiz",
+  [SG_T_STARTING] = "Başlatılıyor",
+  [SG_T_JOINING] = "Ağa bağlanılıyor",
+  [SG_T_NO_NETWORK] = "Ağ bulunamadı",
+  [SG_T_NO_NETWORK_HINT] = "Kayıtlı ağ yeniden deneniyor.",
+  [SG_T_NO_CLOCK] = "Saat eşitlenemedi. Ağınız zaman sunucusuna (NTP) izin veriyor mu?",
+  [SG_T_PAIR_TITLE] = "Cihazı bağlayın",
+  [SG_T_PAIR_STEP1] = "1. Bu kodu panele yazın:",
+  [SG_T_PAIR_STEP2] = "2. Paneldeki parmak izi aşağıdakiyle aynıysa onaylayın.",
+  [SG_T_PAIR_FINGERPRINT] = "Parmak izi",
+  [SG_T_PAIR_REMAINING] = "Kalan süre",
+  [SG_T_PAIR_WAITING] = "Sunucuya bağlanılıyor",
+  [SG_T_PAIRED_TITLE] = "Bağlandı",
+  [SG_T_PAIRED_BODY] = "Bu cihaz şirketinize bağlandı. Durum ekranı bir sonraki sürümde gelecek.",
+  [SG_T_NOT_OPEN] = "Hizmet henüz açık değil. Yeniden denenecek.",
+  [SG_T_BUSY] = "Sunucu meşgul. Yeniden denenecek.",
+  [SG_T_UNREACHABLE] = "Sunucuya ulaşılamıyor. Yeniden denenecek.",
+  [SG_T_TLS] = "Sunucunun sertifikası doğrulanamadı. Bağlantı kurulmadı.",
+  [SG_T_REFUSED] = "Sunucu bu cihazı kabul etmedi. Yeniden denenecek.",
+  [SG_T_UNEXPECTED] = "Sunucu beklenmeyen bir cevap verdi. Yeniden denenecek.",
+  [SG_T_SETUP_TITLE] = "Ağ kurulumu",
+  [SG_T_SETUP_STEP] = "Telefonunuzla bu ağa bağlanın; form kendiliğinden açılır.",
+  [SG_T_SETUP_NETWORK] = "Ağ",
+  [SG_T_SETUP_PASSWORD] = "Parola",
+  [SG_T_SETUP_FAILED] = "Ağa bağlanılamadı. Parolayı kontrol edip yeniden deneyin.",
+  [SG_T_SETUP_TRYING] = "Verdiğiniz ağ deneniyor",
+  [SG_T_RESET_BUTTON] = "Cihazı sıfırla",
+  [SG_T_RESET_TITLE] = "Cihaz sıfırlansın mı?",
+  [SG_T_RESET_BODY] = "Anahtar, eşleşme ve ağ bilgileri silinir. Cihaz yeni bir cihaz olarak başlar; bu geri alınamaz.",
+  [SG_T_RESET_YES] = "Evet, sil",
+  [SG_T_RESET_NO] = "Vazgeç",
+  [SG_T_RNG_FAULT] = "Donanım arızası: rastgele sayı üreteci çalışmıyor.",
+  [SG_T_STORAGE_FAULT] = "Donanım arızası: saklama alanı okunamadı ya da yazılamadı.",
+  [SG_T_RADIO_FAULT] = "Donanım arızası: kablosuz ağ başlatılamadı. Cihazı yeniden başlatın.",
+};
+static const char *const en[] = {
+  [SG_T_DEV_MODE] = "Development mode: storage not encrypted",
+  [SG_T_STARTING] = "Starting",
+  [SG_T_JOINING] = "Joining the network",
+  [SG_T_NO_NETWORK] = "Network not found",
+  [SG_T_NO_NETWORK_HINT] = "Trying the saved network again.",
+  [SG_T_NO_CLOCK] = "The clock could not be set. Does your network allow the time service (NTP)?",
+  [SG_T_PAIR_TITLE] = "Pair this device",
+  [SG_T_PAIR_STEP1] = "1. Type this code into the panel:",
+  [SG_T_PAIR_STEP2] = "2. Confirm if the fingerprint in the panel is the one below.",
+  [SG_T_PAIR_FINGERPRINT] = "Fingerprint",
+  [SG_T_PAIR_REMAINING] = "Time left",
+  [SG_T_PAIR_WAITING] = "Contacting the server",
+  [SG_T_PAIRED_TITLE] = "Paired",
+  [SG_T_PAIRED_BODY] = "This device is paired with your company. The status screen comes in the next version.",
+  [SG_T_NOT_OPEN] = "The service is not open yet. It will be tried again.",
+  [SG_T_BUSY] = "The server is busy. It will be tried again.",
+  [SG_T_UNREACHABLE] = "The server cannot be reached. It will be tried again.",
+  [SG_T_TLS] = "The server's certificate could not be verified. No connection was made.",
+  [SG_T_REFUSED] = "The server did not accept this device. It will be tried again.",
+  [SG_T_UNEXPECTED] = "The server gave an unexpected answer. It will be tried again.",
+  [SG_T_SETUP_TITLE] = "Network setup",
+  [SG_T_SETUP_STEP] = "Join this network with your phone; the form opens by itself.",
+  [SG_T_SETUP_NETWORK] = "Network",
+  [SG_T_SETUP_PASSWORD] = "Password",
+  [SG_T_SETUP_FAILED] = "Could not join the network. Check the password and try again.",
+  [SG_T_SETUP_TRYING] = "Trying the network you entered",
+  [SG_T_RESET_BUTTON] = "Reset device",
+  [SG_T_RESET_TITLE] = "Reset this device?",
+  [SG_T_RESET_BODY] = "The key, the pairing and the network settings are erased. It starts as a new device; this cannot be undone.",
+  [SG_T_RESET_YES] = "Yes, erase",
+  [SG_T_RESET_NO] = "Cancel",
+  [SG_T_RNG_FAULT] = "Hardware fault: the random number generator is not working.",
+  [SG_T_STORAGE_FAULT] = "Hardware fault: storage could not be read or written.",
+  [SG_T_RADIO_FAULT] = "Hardware fault: the wireless network could not be started. Restart the device.",
+};
+_Static_assert(sizeof tr / sizeof tr[0] == SG_T_COUNT, "a Turkish text is missing");
+_Static_assert(sizeof en / sizeof en[0] == SG_T_COUNT, "an English text is missing");
+
+const char *sg_text_of(sg_lang lang, sg_text id) {
+  const char *text = (lang == SG_LANG_EN ? en : tr)[id];
+  return text ? text : "";
+}
