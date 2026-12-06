@@ -8,6 +8,7 @@ Licence: Apache-2.0 ([`LICENSE`](LICENSE)), so that anyone may build a compatibl
 | [`protocol.md`](protocol.md) | What a hub sends, how it signs it, what the service answers |
 | [`vectors/signing.json`](vectors/signing.json) | Canonical JSON cases, signed events, a signed request and a personal-data commitment |
 | [`update.md`](update.md) | How a device learns of a software release, the signed release manifest, the checks and result codes, the device's counters, and its release, artifact and report endpoints |
+| [`vectors/update.json`](vectors/update.json) | Signed release envelopes, verification cases with the expected result code, and file checks; built by [`vectors/gen_update.py`](vectors/gen_update.py) |
 | [`export.md`](export.md) | The evidence export: a file an auditor can check without SpaceGoat's software, and the checks a verifier runs |
 | [`vectors/export/`](vectors/export/) | Ten export files, four valid (one plain, one with redacted personal data, one with a declared gap, one with a reset) and six each broken in one way, and the expected result for each in `expected.json` |
 | [`verify/spacegoat_verify.py`](verify/spacegoat_verify.py) | A reference verifier for exports in one file of standard-library Python, written from these documents alone; see [`verify/README.md`](verify/README.md) |
@@ -37,3 +38,13 @@ The addresses in the vectors are documentation ranges (`192.0.2.0/24`, and hardw
 The vectors of `update.md` sign release manifests with the two published test keys above: `vector-key-1` stands for the release key `test-release-primary` and `vector-key-2` for `test-release-backup`.
 A **third published test key**, whose 32 private bytes are 64, 65, 66, ... 95, signs the manifests a device must refuse because it does not embed the signer's key.
 Never register any of the three anywhere real.
+
+`update.json` holds:
+
+- `keys`: the two public keys a test build embeds, by key id.
+- `unknownSigner`: the public key of the third test key, which no device embeds.
+- `envelopes`: named envelopes, each as `envelopeText`; the bytes a device receives are the UTF-8 encoding of that text, so the malformed ones (a duplicate key, a float, a byte order mark) carry their defect byte for byte.
+- `cases`: an envelope by name, a device (`family`, `model`, `confirmed`, `trying`, `lastFailed`, `null` when empty) and the result of section 4 of `update.md`.
+- `artifacts`: the bytes received for a named envelope's file, and whether the file checks of section 4 give `ok` or `bad_artifact`.
+
+`python3 vectors/gen_update.py > vectors/update.json` rebuilds the file byte for byte; it needs the `cryptography` package, which no device and no checker uses.

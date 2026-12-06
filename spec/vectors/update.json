@@ -1,0 +1,1099 @@
+{
+  "_comment": "Test vectors for spec/update.md. Release manifests are signed with PUBLISHED TEST KEYS (see spec/README.md); never register them anywhere real. An envelope's bytes are the UTF-8 encoding of its envelopeText. A case judges the envelope it names, on a device whose family, model and counters are given (trying and lastFailed null when empty), embedding exactly the two keys of keys; expect is the result of update.md section 4. unknownSigner is a key no device embeds. Each artifact is the file received for the manifest it names; expect is the result of the file checks of section 4. Built by gen_update.py.",
+  "keys": {
+    "test-release-primary": "ed25519:A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+    "test-release-backup": "ed25519:Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+  },
+  "unknownSigner": "ed25519:JUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0",
+  "envelopes": [
+    {
+      "name": "primary-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\"}",
+      "note": "Counter 12, signed with test-release-primary."
+    },
+    {
+      "name": "backup-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-backup:GV4QqemFCb_eLBM9QfClPDTww4zs2bP_0tilBRC4tAjhaQLf8qQXwPlCfAEwA-KRsXUmzILWZ1q9AnyQ8A0_Bw\"}",
+      "note": "The same manifest, signed with test-release-backup."
+    },
+    {
+      "name": "unknown-signer-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-other:fWQLle9zEnfPQjnaziKgNC0WpkB-2_oT71eRMbWRa6F4PT-Xd8pxOdW8x7Kgft8gllm9MEmqxRbUTOfAhBKlAQ\"}",
+      "note": "Signed with the third published key under an id the device does not embed."
+    },
+    {
+      "name": "known-id-wrong-key-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:fWQLle9zEnfPQjnaziKgNC0WpkB-2_oT71eRMbWRa6F4PT-Xd8pxOdW8x7Kgft8gllm9MEmqxRbUTOfAhBKlAQ\"}",
+      "note": "Signed with the third published key, but labelled test-release-primary."
+    },
+    {
+      "name": "prefix-key-id-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary-2:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\"}",
+      "note": "Signed with the primary key under an id that only starts with the primary's id."
+    },
+    {
+      "name": "production-key-id-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\"}",
+      "note": "Signed with the primary key under the production id, which a test build does not embed."
+    },
+    {
+      "name": "flipped-manifest-byte-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce504409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\"}",
+      "note": "primary-12 with one hex digit of artifact.sha256 changed after signing; still well formed."
+    },
+    {
+      "name": "high-s-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOhiXw4dMLTATjKH3LPbc03ZAv_y8UdLAJGnWyxyrQNtFw\"}",
+      "note": "primary-12 with S replaced by S + L."
+    },
+    {
+      "name": "primary-12-unsorted-spaced",
+      "envelopeText": "{ \"signature\" : \"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\",\n  \"manifest\" : {\n \"family\": \"gosterge\",\n \"model\": \"cores3\",\n \"version\": \"1.4.0\",\n \"counter\": 12,\n \"minSourceCounter\": 0,\n \"securityFix\": false,\n \"chipSecurityVersion\": 0,\n \"artifact\": {\n  \"sha256\": \"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\n  \"size\": 64,\n  \"format\": \"esp-app\"\n },\n \"publishedAt\": \"2026-12-01T09:00:00.000Z\"\n} }\n",
+      "note": "primary-12 with keys out of order and whitespace; the device rebuilds the canonical form."
+    },
+    {
+      "name": "primary-12-escaped",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"\\u0067osterge\",\"minSourceCounter\":0,\"m\\u006fdel\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\"}",
+      "note": "primary-12 with an escape in one key and one value; compared after decoding."
+    },
+    {
+      "name": "primary-12-padded-2048",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\"}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            ",
+      "note": "primary-12 followed by spaces to exactly 2048 bytes."
+    },
+    {
+      "name": "primary-12-padded-2049",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\"}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             ",
+      "note": "primary-12 followed by spaces to 2049 bytes."
+    },
+    {
+      "name": "primary-13",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":13,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:1Wofb9tuwinRSf4ScxyIMJq26EivIsg5lWknl77PMdB2iaOkF80WBklson3iqWxPaxoMwCqDrSqHjLtIEcNmAg\"}",
+      "note": "Counter 13."
+    },
+    {
+      "name": "primary-14",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":14,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:zlbT8GNbGgoV8tla1wKU3BxfAYFpK4vc43-HEnZFPZEE6dNDb8IoJqwLMMOu7xsgIrTlGEWIkDiVuNKcJKslCg\"}",
+      "note": "Counter 14."
+    },
+    {
+      "name": "primary-20-min-15",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":20,\"family\":\"gosterge\",\"minSourceCounter\":15,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:pvmT-pVB8A2t41wuvom23WHWjQr0ZPSmOBTaF8f9D62FXmlcZompmgNo9s-a0tTJMdYpZxEmM6STe55Rowv_AA\"}",
+      "note": "Counter 20, minSourceCounter 15."
+    },
+    {
+      "name": "primary-30-low-version",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":30,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"0.0.1\"},\"signature\":\"ed25519:test-release-primary:CEvldw9vkKHw6lvacnzXuU1LU-aKo57H44LgEATc4_XBs8Ru-VUiYL4JYIdDn47NtadX4I3xaMdSxXJHJtR_BQ\"}",
+      "note": "Counter 30 with version 0.0.1: the version is never compared."
+    },
+    {
+      "name": "primary-rauc-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"rauc-bundle\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":null,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"rpi-display\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:TubEEnP953VDMRB7agad83D7HAMercjvNibVpiUF2cmt521MH5DCqlopp-a7fDjmoaYOUoV-ZE9yU4V65PclBA\"}",
+      "note": "A rauc-bundle release for model rpi-display, chipSecurityVersion null."
+    },
+    {
+      "name": "primary-hub-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"rauc-bundle\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":null,\"counter\":12,\"family\":\"hub\",\"minSourceCounter\":0,\"model\":\"rpi-hub\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:qXEokx_FSDlZejaK5HgVYQbpbaNkVZUdnq9FMrUE8CoHIKUlsQecnpOisr7cPWgOVJsRTa0iUEc5FtRqFXOfAA\"}",
+      "note": "A hub release for model rpi-hub."
+    },
+    {
+      "name": "primary-max-counter",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":4294967295},\"chipSecurityVersion\":15,\"counter\":9007199254740991,\"family\":\"gosterge\",\"minSourceCounter\":9007199254740990,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":true,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:iK0ZtvT7a8tzMw2rEqdL1665KWRIYBzt_B3vaFYGZymPlz5_PTBPSNAkmzvQmq9mox-r3OYTFzPbH_mRbD56BQ\"}",
+      "note": "Every bound at its greatest allowed value."
+    },
+    {
+      "name": "extra-field",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"channel\":\"stable\",\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:sUVFhY4kbMx-eaRT9U6WezMkzUwTFHpmCKEbZAGVx2fuRss4ruNKferRKkLl-cU8-laTnEkGP-VmbuEXR-v0BQ\"}",
+      "note": "A tenth manifest field, inside the signature."
+    },
+    {
+      "name": "artifact-extra-field",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64,\"url\":\"https://downloads.example/a\"},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:rNyakTgdUuOjgRscPxPhtlFvDXEYx-gqQrNFonNC9gDBJlXHdulA4TBmMQdnAOnpZzWC-dBl7PqhgCUWoi-xCg\"}",
+      "note": "A fourth artifact field, inside the signature."
+    },
+    {
+      "name": "missing-field",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:TI9k0ugkwo9VfzTNOkfF4BFoCLm9e1HzXpfVFjCL0DMxMUUB312GiQze24vohq2lzuUfGnOMjoBVp-sLB0g5DA\"}",
+      "note": "securityFix left out, inside the signature."
+    },
+    {
+      "name": "float-counter",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12.0,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\"}",
+      "note": "counter written 12.0; the signature is for the integer 12."
+    },
+    {
+      "name": "duplicate-key",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\"}",
+      "note": "counter twice with the same value: any parser that keeps one of them verifies the signature."
+    },
+    {
+      "name": "negative-zero",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":-0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\"}",
+      "note": "minSourceCounter written -0."
+    },
+    {
+      "name": "trailing-value",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\"} {}",
+      "note": "A second JSON value after the envelope."
+    },
+    {
+      "name": "byte-order-mark",
+      "envelopeText": "\ufeff{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\"}",
+      "note": "primary-12 preceded by a UTF-8 byte order mark."
+    },
+    {
+      "name": "not-an-object",
+      "envelopeText": "[{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\"}]",
+      "note": "The envelope inside an array."
+    },
+    {
+      "name": "lone-surrogate",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\\ud800\"},\"signature\":\"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\"}",
+      "note": "A lone surrogate escape in version."
+    },
+    {
+      "name": "noncanonical-signature",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBx\"}",
+      "note": "The valid signature of primary-12, its last character with a nonzero unused bit."
+    },
+    {
+      "name": "padded-signature",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw==\"}",
+      "note": "The valid signature of primary-12 with base64 padding."
+    },
+    {
+      "name": "bad-key-id-grammar",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:Test-Release-Primary:gEFR5nDGtBTrddOFyxCTheYOM__FR-IuAdD0bG8jZOh1ixjAFVGu9lvq5BD9eW7EAv_y8UdLAJGnWyxyrQNtBw\"}",
+      "note": "A key id with capital letters, outside the grammar."
+    },
+    {
+      "name": "chip-version-on-rauc",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"rauc-bundle\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"rpi-display\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:wBrju6iy0VHsqkx1VY9EW-dMHLss0SnUc_y7gI-hX44HcGwXVKfkGgxMpeR5YgAkg3TuqXud9Mb1VWf_HvZpBg\"}",
+      "note": "A rauc-bundle release with chipSecurityVersion 0."
+    },
+    {
+      "name": "chip-version-null-on-esp-app",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":null,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:HInCmQ8Sedque9mf86HB0gMiIvo4jhJP57RJU2NW5lDnmyUrrfWgxVEcH8m-exde6rBsk8Hg0k3EJMlqnpRxBg\"}",
+      "note": "An esp-app display release with chipSecurityVersion null."
+    },
+    {
+      "name": "chip-version-16",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":16,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:kc-GGLNxHjg25DZ_jCwr2wVp7xpSWy6M7-Xr7I-YN4AaKBsHJzymSBzZuEMgjCH9CPEkOYAlRDS21GfemMWDBw\"}",
+      "note": "chipSecurityVersion 16, above 15."
+    },
+    {
+      "name": "min-source-equals-counter",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":12,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:OCKDjEvvmxcHDDUsxiBXvcg38JXsr85RoNivfvvbmUGsq9-6pLmwpqOkgWIgUXTZmh3FQRCXOAE4uS6qJEynBQ\"}",
+      "note": "minSourceCounter equal to counter."
+    },
+    {
+      "name": "counter-zero",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":0,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:gr-HTf_PMImtZeofGVgcpWZWM9gSK6nfUNgBVxD0XSODtcL0mBA4JYbDEpFTKbuVP3uhE-Pm6nAzEC6PtjYoBw\"}",
+      "note": "counter 0."
+    },
+    {
+      "name": "counter-beyond-max",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":9007199254740992,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:OROBRJyTGNTWUTgd9HE-3zGY8sq3daWZE_K4z2ryOAPan3R7mSSGFn_D1jN1qUD7GR0jKiTW2CJisimhB0SEAg\"}",
+      "note": "counter 2^53."
+    },
+    {
+      "name": "size-zero",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":0},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:m_nSjxkmGtqeNdQ4qyXk_cDdD3Jt0WReb-zJtihIvi234OyiYgdRJukhA9BBDCDOAKPT0KOIFqbyCLecrljlBw\"}",
+      "note": "artifact.size 0."
+    },
+    {
+      "name": "size-beyond-max",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":4294967296},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:K3P79yFm2UDLNPH7RGxVtX4PZCF5uTrMOVTucj7sSteJI06G3FF1x2yuw7nmcsrOzIMAb2vuDDuloESLo-42Bw\"}",
+      "note": "artifact.size 4294967296."
+    },
+    {
+      "name": "uppercase-sha256",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"CC7321CCE5E4409BD8077D58422E1214969059BBD40B4EEB0DE0A642F40F7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:1F5jbIFUbF5TXpIbpO7GoyzHrdQRikiyYw2fl6VEacHUEUQtK0UTOU4xSTUgZa5GEf4q7Us8TLfQR-Z3hIGYDA\"}",
+      "note": "artifact.sha256 in capital hex."
+    },
+    {
+      "name": "unknown-format",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"tar\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:l_vefoX2WH155HRxCwCmnAxVbiQM1jcQAC8vKDEuhQSK1R5FiVIL6y5mUzm75fRtmSndFjEot-MNgsv8C4jmAA\"}",
+      "note": "artifact.format not one of the two."
+    },
+    {
+      "name": "unknown-family",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"sensor\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:xoNyVkO542cESSAHXT8AG5oezrm5X0Wn8AL5elcNVdZpLWYpM9oW26_Em1VF7cSkeo-ymCYAgrHlPmM_o2jeCw\"}",
+      "note": "family not one of the two."
+    },
+    {
+      "name": "model-one-char",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"c\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:5RPeihwQ-AG7grA6kPj52JgeXIPvjnp3AHDJlA8sr0t9112VcdVBwd8WgfNw-KhAO27CWXAgX4Z8uqh382hcBg\"}",
+      "note": "model of one character."
+    },
+    {
+      "name": "version-five-digits",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.10000.0\"},\"signature\":\"ed25519:test-release-primary:OojK4UyxASHbacGMWlnhZI7J8nrkgZnrL7JUWVvbLCj2FMtXgwjs19Gu53jvhGzlEHG-QPF_59h1FNGsOl8UAw\"}",
+      "note": "version with a five-digit part."
+    },
+    {
+      "name": "counter-as-string",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":\"12\",\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:RsuFx5GZntDs4ogWgMMM8U1PYpLmeWmep-XXR2-b4Jkfi1kDSq-Xs5ndnoqE5-_VzCVp2jQ_I882dYgI3li-Ag\"}",
+      "note": "counter as a string."
+    },
+    {
+      "name": "security-fix-as-integer",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":0,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:uesuLpSHKPbSSgZ1VNVQwS6N433wEM1qio0j8S9LQr6GnB42Hdo8sqKrMIBc6ujY7s2re4_eODP_t2SxYIuQAw\"}",
+      "note": "securityFix as 0, not a boolean."
+    },
+    {
+      "name": "published-at-no-millis",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:UUvQkRD76PWauZBZgQGxf-oI1ogmzpGpZ0SLswrKRrlS89syldUam30FMkTWOAdtrCPYAGifBfCkEL56xLmXBA\"}",
+      "note": "publishedAt without milliseconds."
+    },
+    {
+      "name": "published-at-day-not-in-calendar",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-02-29T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:W0HDFce2oXkC6arigjhwzhqFfNDhskUztL9QSyCYY7EP-KVkn5nGoDUPg9FwKvdR9i_XUf0Ixm5eNU_IB3eXCg\"}",
+      "note": "publishedAt on 29 February of a year that is not a leap year."
+    },
+    {
+      "name": "published-at-hour-24",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T24:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:TS4OSqi0Ul-s0VHbQ3FeudrzxYA1-e_0JklWiDJmsSjCr6_huDcFMiJbdCen687DZTs9z6HdxPHELMiyd5WLBA\"}",
+      "note": "publishedAt at hour 24."
+    },
+    {
+      "name": "published-at-offset",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000+00:00\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:JYt6oLG4_g6qIPZWKVi2uiAZpE9VUVSMGCd-uTQsNCKpqucCJJ-op_8H2uDiWGdG4XVd2k5O4qwyI39O8BGLDA\"}",
+      "note": "publishedAt with an offset instead of Z."
+    }
+  ],
+  "cases": [
+    {
+      "name": "primary-ok",
+      "envelope": "primary-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "backup-ok",
+      "envelope": "backup-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "unknown-signer",
+      "envelope": "unknown-signer-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "unknown_key"
+    },
+    {
+      "name": "known-id-wrong-key",
+      "envelope": "known-id-wrong-key-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "bad_signature"
+    },
+    {
+      "name": "flipped-manifest-byte",
+      "envelope": "flipped-manifest-byte-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "bad_signature"
+    },
+    {
+      "name": "extra-field",
+      "envelope": "extra-field",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "float-counter",
+      "envelope": "float-counter",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "duplicate-key",
+      "envelope": "duplicate-key",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "noncanonical-signature",
+      "envelope": "noncanonical-signature",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "chip-version-on-rauc",
+      "envelope": "chip-version-on-rauc",
+      "device": {
+        "family": "gosterge",
+        "model": "rpi-display",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "other-family",
+      "envelope": "primary-12",
+      "device": {
+        "family": "hub",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "wrong_family"
+    },
+    {
+      "name": "other-model",
+      "envelope": "primary-12",
+      "device": {
+        "family": "gosterge",
+        "model": "rpi-display",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "wrong_model"
+    },
+    {
+      "name": "equal-counter",
+      "envelope": "primary-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 12,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "not_newer"
+    },
+    {
+      "name": "older-counter",
+      "envelope": "primary-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 13,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "not_newer"
+    },
+    {
+      "name": "last-failed",
+      "envelope": "primary-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": 12
+      },
+      "expect": "failed_before"
+    },
+    {
+      "name": "newer-than-failed",
+      "envelope": "primary-13",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": 12
+      },
+      "expect": "ok",
+      "note": "lastFailed is not cleared by the check; it clears when release 13 is confirmed (update.md section 5, confirming, step 3), leaving confirmed 13, trying empty, lastFailed empty."
+    },
+    {
+      "name": "below-min-source",
+      "envelope": "primary-20-min-15",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 14,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "needs_intermediate"
+    },
+    {
+      "name": "trying-refuses",
+      "envelope": "primary-13",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": 12,
+        "lastFailed": null
+      },
+      "expect": "busy"
+    },
+    {
+      "name": "malformed-before-busy",
+      "envelope": "extra-field",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": 12,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "busy-before-unknown-key",
+      "envelope": "unknown-signer-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": 12,
+        "lastFailed": null
+      },
+      "expect": "busy"
+    },
+    {
+      "name": "busy-before-signature",
+      "envelope": "flipped-manifest-byte-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": 12,
+        "lastFailed": null
+      },
+      "expect": "busy"
+    },
+    {
+      "name": "unknown-key-before-family",
+      "envelope": "unknown-signer-12",
+      "device": {
+        "family": "hub",
+        "model": "rpi-hub",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "unknown_key"
+    },
+    {
+      "name": "signature-before-family",
+      "envelope": "known-id-wrong-key-12",
+      "device": {
+        "family": "hub",
+        "model": "rpi-hub",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "bad_signature"
+    },
+    {
+      "name": "family-before-model",
+      "envelope": "primary-12",
+      "device": {
+        "family": "hub",
+        "model": "rpi-hub",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "wrong_family"
+    },
+    {
+      "name": "model-before-counter",
+      "envelope": "primary-12",
+      "device": {
+        "family": "gosterge",
+        "model": "rpi-display",
+        "confirmed": 20,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "wrong_model"
+    },
+    {
+      "name": "not-newer-before-failed",
+      "envelope": "primary-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 12,
+        "trying": null,
+        "lastFailed": 12
+      },
+      "expect": "not_newer"
+    },
+    {
+      "name": "failed-before-intermediate",
+      "envelope": "primary-20-min-15",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 14,
+        "trying": null,
+        "lastFailed": 20
+      },
+      "expect": "failed_before"
+    },
+    {
+      "name": "prefix-key-id",
+      "envelope": "prefix-key-id-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "unknown_key"
+    },
+    {
+      "name": "production-key-id-on-test-build",
+      "envelope": "production-key-id-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "unknown_key"
+    },
+    {
+      "name": "bad-key-id-grammar",
+      "envelope": "bad-key-id-grammar",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "padded-signature",
+      "envelope": "padded-signature",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "high-s",
+      "envelope": "high-s-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "bad_signature"
+    },
+    {
+      "name": "unsorted-spaced-envelope-ok",
+      "envelope": "primary-12-unsorted-spaced",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "escaped-names-ok",
+      "envelope": "primary-12-escaped",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "padded-to-2048-ok",
+      "envelope": "primary-12-padded-2048",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "padded-to-2049",
+      "envelope": "primary-12-padded-2049",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "trailing-value",
+      "envelope": "trailing-value",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "byte-order-mark",
+      "envelope": "byte-order-mark",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "not-an-object",
+      "envelope": "not-an-object",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "negative-zero",
+      "envelope": "negative-zero",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "lone-surrogate",
+      "envelope": "lone-surrogate",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "artifact-extra-field",
+      "envelope": "artifact-extra-field",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "missing-field",
+      "envelope": "missing-field",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "chip-version-null-on-esp-app",
+      "envelope": "chip-version-null-on-esp-app",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "chip-version-16",
+      "envelope": "chip-version-16",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "min-source-equals-counter",
+      "envelope": "min-source-equals-counter",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "counter-zero",
+      "envelope": "counter-zero",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "counter-beyond-max",
+      "envelope": "counter-beyond-max",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "size-zero",
+      "envelope": "size-zero",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "size-beyond-max",
+      "envelope": "size-beyond-max",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "uppercase-sha256",
+      "envelope": "uppercase-sha256",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "unknown-format",
+      "envelope": "unknown-format",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "unknown-family",
+      "envelope": "unknown-family",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "model-one-char",
+      "envelope": "model-one-char",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "version-five-digits",
+      "envelope": "version-five-digits",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "counter-as-string",
+      "envelope": "counter-as-string",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "security-fix-as-integer",
+      "envelope": "security-fix-as-integer",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "published-at-no-millis",
+      "envelope": "published-at-no-millis",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "published-at-day-not-in-calendar",
+      "envelope": "published-at-day-not-in-calendar",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "published-at-hour-24",
+      "envelope": "published-at-hour-24",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "published-at-offset",
+      "envelope": "published-at-offset",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "max-bounds-ok",
+      "envelope": "primary-max-counter",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 9007199254740990,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "confirmed-equals-min-source-ok",
+      "envelope": "primary-20-min-15",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 15,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "version-not-compared-ok",
+      "envelope": "primary-30-low-version",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 12,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "rauc-ok",
+      "envelope": "primary-rauc-12",
+      "device": {
+        "family": "gosterge",
+        "model": "rpi-display",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "hub-ok",
+      "envelope": "primary-hub-12",
+      "device": {
+        "family": "hub",
+        "model": "rpi-hub",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "rolled-back-older-than-confirmed",
+      "envelope": "primary-14",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 13,
+        "trying": null,
+        "lastFailed": 12
+      },
+      "expect": "ok",
+      "note": "A lastFailed below confirmed does not block a newer release."
+    }
+  ],
+  "artifacts": [
+    {
+      "name": "exact",
+      "manifestName": "primary-12",
+      "bytesHex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "expect": "ok"
+    },
+    {
+      "name": "one-byte-longer",
+      "manifestName": "primary-12",
+      "bytesHex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "expect": "bad_artifact"
+    },
+    {
+      "name": "one-byte-shorter",
+      "manifestName": "primary-12",
+      "bytesHex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "expect": "bad_artifact"
+    },
+    {
+      "name": "same-size-other-bytes",
+      "manifestName": "primary-12",
+      "bytesHex": "5b5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "expect": "bad_artifact"
+    }
+  ]
+}
