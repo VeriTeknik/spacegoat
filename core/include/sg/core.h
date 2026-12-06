@@ -1,0 +1,164 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * The portable core of a SpaceGoat display device. Plain C99: no platform headers, no dynamic memory, no I/O.
+ * The network, the clock, randomness, storage and the screen are the board's; the core decides.
+ * The contract it implements is spec/device.md.
+ */
+#ifndef SG_CORE_H
+#define SG_CORE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- hashing and encoding ---- */
+
+void sg_sha256(const uint8_t *data, size_t len, uint8_t out[32]);
+/* Lower case; writes 2 * len + 1 bytes. */
+void sg_hex(char *out, const uint8_t *in, size_t len);
+/* RFC 4648 base64url without padding, NUL-terminated; returns the length without the NUL. */
+size_t sg_b64url(char *out, const uint8_t *in, size_t len);
+/* Zeroes memory in a way the compiler may not remove. */
+void sg_wipe(void *p, size_t len);
+
+/* ---- identity and request signature ---- */
+
+/* Holds the private key: keep one, for as long as it is needed, and call sg_identity_wipe before it goes away. */
+typedef struct {
+  uint8_t secret_key[64];
+  uint8_t public_key[32];
+} sg_identity;
+
+/* The key id header value. A label: the hub service stores it and decides nothing by it. */
+#define SG_KEY_ID "device-key-1"
+/* The longest request message the core builds or signs, in bytes. */
+#define SG_REQUEST_MESSAGE_MAX 512
+
+/* The Ed25519 key of a 32-byte seed. The seed is wiped by the call: keep it in storage, not in memory. */
+void sg_identity_from_seed(sg_identity *id, uint8_t seed[32]);
+void sg_identity_wipe(sg_identity *id);
+/* "ed25519:<base64url(32 bytes)>", 51 characters and a NUL. */
+void sg_public_key_string(const sg_identity *id, char out[52]);
+
+/*
+ * The message a request signature covers (spec/device.md, "Request signature"):
+ *   "vt-machine/v1\n" principal "\n" METHOD " " path "\n" timestamp "\n" sha256hex(body)
+ * `path` is the path with its query string. `timestamp` is ten decimal digits (Unix seconds).
+ * Returns the length written, or 0 when it does not fit in `cap` or a field could break the line structure
+ * (a control character or space where none belongs). Nothing is truncated.
+ */
+size_t sg_request_message(const char *principal, const char *method, const char *path, const char *timestamp,
+                          const uint8_t *body, size_t body_len, char *out, size_t cap);
+/* The signature header value: base64url of the 64-byte signature, 86 characters and a NUL. Returns 0, or -1 (and an
+ * empty string) when the message cannot be built. */
+int sg_sign_request(const sg_identity *id, const char *principal, const char *method, const char *path,
+                    const char *timestamp, const uint8_t *body, size_t body_len, char sig_out[87]);
+
+/* ---- pairing code and key fingerprint ---- */
+
+#define SG_CODE_LEN 8
+/* No look-alikes: no I/1, O/0, S/5, B/8, Z/2. */
+#define SG_CODE_ALPHABET "ACDEFGHJKLMNPQRTUVWXY34679"
+#define SG_FINGERPRINT_LEN 19
+/* How many random bytes a code may throw away before the source is taken to be broken. */
+#define SG_CODE_MAX_DISCARDS 64
+
+/*
+ * A pairing code from the board's random source. `next_byte` must return uniformly random bytes (a hardware
+ * generator with its entropy source running). Bytes 234..255 are discarded so that every character is equally
+ * likely; the rest pick `byte mod 26`. The code is a secret until it is claimed: do not log it.
+ * Returns 0, or -1 with an empty code when the source keeps returning discarded values (a dead generator). A source
+ * stuck on an accepted value cannot be told from a random one here: the board checks its generator's health.
+ */
+int sg_pairing_code(uint8_t (*next_byte)(void *ctx), void *ctx, char out[SG_CODE_LEN + 1]);
+/* Exactly SG_CODE_LEN characters of the alphabet. */
+int sg_is_pairing_code(const char *s);
+/*
+ * "XXXX XXXX XXXX XXXX": the first 16 hex digits (64 bits) of SHA-256 over the 32 key bytes, upper case.
+ * Show all of it, always: the person pairing the device compares it with what the panel shows.
+ */
+void sg_fingerprint(const uint8_t public_key[32], char out[SG_FINGERPRINT_LEN + 1]);
+
+/* ---- enrollment: asking to be paired ---- */
+
+/* The longest answer body the core reads. A longer one is an unexpected answer. */
+#define SG_ENROLL_BODY_MAX 512
+#define SG_ENROLL_POLL_S 10u
+#define SG_ENROLL_BACKOFF_MAX_S 300u
+
+typedef enum { SG_TRANSPORT_OK = 0, SG_TRANSPORT_NETWORK, SG_TRANSPORT_TLS } sg_transport;
+
+/* What the board does next. */
+typedef enum {
+  SG_ENROLL_NEED_CODE,  /* make a code (sg_pairing_code), store it, call sg_enroll_set_code */
+  SG_ENROLL_NEED_CLOCK, /* (re)synchronise the clock, then call sg_enroll_clock_synced. The core does not pace this:
+                           a board whose time service does not answer backs off its own retries */
+  SG_ENROLL_WAIT,       /* nothing yet */
+  SG_ENROLL_POLL,       /* send the request, then call sg_enroll_on_reply */
+  SG_ENROLL_DONE        /* paired: device_id is set */
+} sg_enroll_action;
+
+/* What the screen says. */
+typedef enum {
+  SG_VIEW_STARTING,
+  SG_VIEW_PAIRING,     /* code and fingerprint; the hub holds the request */
+  SG_VIEW_PAIRED,
+  SG_VIEW_NO_CLOCK,    /* the clock is not known yet */
+  SG_VIEW_NOT_OPEN,    /* 404: the hub does not offer this yet */
+  SG_VIEW_BUSY,        /* 429, 503 */
+  SG_VIEW_UNREACHABLE, /* no network path to the hub */
+  SG_VIEW_TLS,         /* the hub's certificate did not verify */
+  SG_VIEW_REFUSED,     /* 401 twice: the hub does not say why */
+  SG_VIEW_UNEXPECTED   /* any other answer */
+} sg_enroll_view;
+
+/* What sg_enroll_on_reply asks the board to store. */
+typedef enum {
+  SG_ENROLL_KEEP,     /* nothing to store */
+  SG_ENROLL_PAIRED,   /* store device_id, erase the stored code */
+  SG_ENROLL_NEW_CODE  /* erase the stored code: the next action is SG_ENROLL_NEED_CODE */
+} sg_enroll_change;
+
+typedef struct {
+  char code[SG_CODE_LEN + 1]; /* empty: none */
+  char device_id[37];         /* empty: not paired */
+  sg_enroll_view view;
+  uint64_t expires_unix;      /* when the hub drops the pending request; 0: unknown */
+  /* internal */
+  uint64_t next_at;
+  uint32_t backoff_s;
+  uint8_t unauthorized; /* 401s since the hub last accepted a request */
+  uint8_t conflicts;    /* 409s since the hub last accepted a request */
+  uint8_t resync;
+} sg_enroll;
+
+typedef struct {
+  sg_transport transport;
+  int http_status;
+  const char *body; /* may be NULL when body_len is 0; need not be NUL-terminated */
+  size_t body_len;  /* the length received; more than SG_ENROLL_BODY_MAX is never parsed */
+} sg_enroll_reply;
+
+/* `stored_code` and `stored_device_id` are what storage holds, or NULL. Anything malformed is ignored. */
+void sg_enroll_init(sg_enroll *e, const char *stored_code, const char *stored_device_id);
+/* `now_s` is a monotonic clock in seconds (uptime), not the wall clock. `clock_known`: the wall clock is set. */
+sg_enroll_action sg_enroll_next(sg_enroll *e, uint64_t now_s, int clock_known);
+/* 0, or -1 when `code` is not a pairing code. */
+int sg_enroll_set_code(sg_enroll *e, const char *code);
+/* Call only after the clock was really set again: it lets the next request go out. */
+void sg_enroll_clock_synced(sg_enroll *e);
+/* `jitter` is a random number; it only ever lengthens a back-off, by at most a quarter. */
+sg_enroll_change sg_enroll_on_reply(sg_enroll *e, const sg_enroll_reply *reply, uint64_t now_s, uint32_t jitter);
+/* The request body: {"code":"...","publicKey":"..."}. Returns its length, or 0 when an input is malformed or it
+ * does not fit. */
+size_t sg_enroll_body(const char *public_key, const char *code, char *out, size_t cap);
+/* "YYYY-MM-DDTHH:MM:SS[.fff]Z" to Unix seconds; 0 for anything else. */
+uint64_t sg_parse_utc(const char *iso);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

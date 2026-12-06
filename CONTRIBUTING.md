@@ -13,7 +13,7 @@ This page will be updated when it is.
 
 ## Principles a change must respect
 
-- A device connects outbound only and accepts no inbound connection.
+- A device connects outbound only and accepts no inbound connection. The one exception is the setup network of a display device, within the bounds of `spec/device.md` section 5; a change that widens those bounds will not be accepted.
 - Detection only. No change that adds deauthentication, containment, jamming, password cracking or capture of third-party traffic content will be accepted.
 - The hub listens first. Active probing of a network is added only with an explicit, reviewed design, because industrial equipment can fail under a scan.
 - Personal data (hardware addresses, device names, IP addresses) is kept apart from other attributes so that it can be redacted.
