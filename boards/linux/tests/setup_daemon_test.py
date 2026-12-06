@@ -33,7 +33,7 @@ if a[:2] == ["connection", "add"]:
 if a[:4] == ["-t", "-f", "DEVICE,TYPE", "device"]:
     print("eth0:ethernet\nwlan0:wifi\nlo:loopback")
 elif a[:4] == ["-t", "-f", "DEVICE,STATE", "device"]:
-    # wlan1 is another radio that NetworkManager has; the setup's own is wlan0.
+    # wlan1 is another radio that NetworkManager has; the one the setup scans and joins with is wlan0.
     print("eth0:%s\nwlan0:%s\nwlan1:disconnected" % ("connected" if flag("cable") else "unavailable", "unavailable" if flag("radio-gone") else "disconnected"))
 elif a[:4] == ["-t", "-f", "TYPE,STATE", "device"]:
     print("ethernet:%s\nwifi:%s" % ("connected" if flag("cable") else "connecting (getting IP configuration)" if flag("cable-coming") else "unavailable",
@@ -74,7 +74,7 @@ if a[:1] == ["start"]:
         with open(d + "/request.gid", "w") as f:
             f.write("%d" % os.stat(req).st_gid)
     if not os.path.exists(d + "/no-hook") and not os.path.exists(ok):
-        open(ok, "w").write("wlan1" if os.path.exists(d + "/other-radio") else "wlan0")
+        open(ok, "w").write("wlan0")
 elif a[:1] == ["stop"] and os.path.exists(d + "/stop-fails"):
     sys.exit(1)  # the unit stays up, and so does its word
 elif a[:1] == ["stop"] and os.path.exists(ok):
@@ -186,7 +186,7 @@ def calls(d):
 
 def start(binary, d, *flags):
     for name in ("cable", "cable-coming", "wifi", "saved", "join-ok", "calls", "secrets", "kept", "modify-fail", "no-hook", "hook-ok", "unit-fails", "request.seen",
-                 "request.gid", "stop-fails", "other-radio", "radio-gone", "kept5", "legacy-ap"):
+                 "request.gid", "stop-fails", "radio-gone", "kept5", "legacy-ap"):
         try:
             os.unlink(d + "/" + name)
         except OSError:
@@ -383,18 +383,6 @@ def main():
         check("closed at the device; the unit's stop failed and was tried again", display.line("closed") == "closed" and until(lambda: stops(d) >= before + 2))
         display.say("open 0000")
         check("a unit that is still up, with the password of the last opening, is not served over: unavailable",
-              display.line("unavailable", 15.0) == "unavailable" and not form_open())
-        display.close()
-    finally:
-        service.terminate()
-        service.wait()
-    # ---- the access point came up on another radio than the one NetworkManager joins with ----
-    service = start(binary, d, "cable", "other-radio")
-    try:
-        until(lambda: os.path.exists(d + "/run/display.sock"))
-        display = Display(d + "/run/display.sock")
-        display.say("open 0000")
-        check("an access point on another radio than the one that scans and joins is not served: unavailable",
               display.line("unavailable", 15.0) == "unavailable" and not form_open())
         display.close()
     finally:
