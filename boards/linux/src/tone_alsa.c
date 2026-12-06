@@ -29,10 +29,11 @@ static unsigned waiting; /* bits not yet played */
 static uint64_t asked_ms[TONES]; /* when each of them was asked for */
 #define STALE_MS 5000u /* a sound that could not be made in time is not made later: a "critical" minutes late is a lie */
 
-/* A clock that does not jump when the wall clock is set. */
+/* A clock that does not jump when the wall clock is set, and that goes on while the machine is suspended: a sound
+ * asked for before a suspend is minutes old after it, and is not made. */
 static uint64_t mono_ms(void) {
   struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
+  clock_gettime(CLOCK_BOOTTIME, &ts);
   return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 static char device[64] = "default";
