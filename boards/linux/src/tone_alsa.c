@@ -2,13 +2,11 @@
 #include "tone_alsa.h"
 
 #include <alsa/asoundlib.h>
-#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <time.h>
-#include <unistd.h>
 
 #include "sg/core.h"
 
@@ -40,18 +38,13 @@ static uint64_t mono_ms(void) {
 static char device[64] = "default";
 static int started;
 
-/* All of `n` frames, from where the last write stopped, before `until`. A device that takes them slowly or stalls is
- * waited for at most until then: -1, and the rest of the sound is not made. */
+/* All of `n` frames, from where the last write stopped. Before each write the sound's time is looked at: a device
+ * that stalled is not given the rest of a sound whose five seconds are over. -1, and the rest is not made. */
 static int write_all(snd_pcm_t *pcm, const int16_t *s, size_t n, uint64_t until) {
   while (n) {
-    uint64_t now = mono_ms();
     snd_pcm_sframes_t w;
-    if (now >= until) return -1;
+    if (mono_ms() >= until) return -1;
     w = snd_pcm_writei(pcm, s, n);
-    if (w == -EAGAIN) {
-      (void)snd_pcm_wait(pcm, until - now < 100 ? (int)(until - now) : 100);
-      continue;
-    }
     if (w < 0) {
       if (snd_pcm_recover(pcm, (int)w, 1) < 0) return -1;
       continue;
@@ -107,9 +100,10 @@ static void *sound(void *arg) {
     pthread_mutex_unlock(&lock);
     if (!bits) continue;
     /* Opened for each sound and closed after it: the output is not held while the device is quiet. An output that is
-     * busy is not waited for, and nothing on it is waited for past a sound's five seconds: the device is never put
-     * into blocking mode. */
+     * busy is not waited for; once it is had, it is written to as it takes the samples (blocking: a short sound is
+     * only started by the drain), and each note looks at its sound's time first. */
     if (snd_pcm_open(&pcm, device, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) < 0) continue;
+    snd_pcm_nonblock(pcm, 0);
     if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16, SND_PCM_ACCESS_RW_INTERLEAVED, 1, RATE, 1, 200000) < 0) {
       snd_pcm_close(pcm);
       continue;
@@ -131,9 +125,9 @@ static void *sound(void *arg) {
         if (b < TONES && (bits & order[k].bit)) play(pcm, order[k].notes, order[k].count, until[b]);
       }
     }
-    /* What was written is played out, but not past the last sound's time: closing drops what is left. */
-    if (snd_pcm_drain(pcm) == -EAGAIN)
-      while (snd_pcm_state(pcm) == SND_PCM_STATE_DRAINING && mono_ms() < last) usleep(10000);
+    /* What was written is played out; when every sound's time is already over, it is dropped instead. */
+    if (mono_ms() < last) snd_pcm_drain(pcm);
+    else snd_pcm_drop(pcm);
     snd_pcm_close(pcm);
   }
   return NULL;
