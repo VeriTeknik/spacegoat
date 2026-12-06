@@ -173,6 +173,7 @@ static void test_bounds_four_byte_letters(void) {
   static char views[4096], eyebrow[200], line[260], more[400], value[40], label[60], name[80], node[60];
   char figures[600], bodies[1200], nodes[800];
   unsigned i;
+  int n;
   rep(eyebrow, FOUR, SG_VIEW_EYEBROW_POINTS);
   line[0] = 0;
   strcat(line, "*");
@@ -205,11 +206,13 @@ static void test_bounds_four_byte_letters(void) {
     strcat(nodes, node);
     strcat(nodes, "\",\"count\":999,\"tone\":\"attention\"}");
   }
-  snprintf(views, sizeof views,
+  /* The return value is checked (not only for GCC's -Wformat-truncation): a body cut short here would test nothing. */
+  n = snprintf(views, sizeof views,
            "{\"id\":\"hub-a\",\"eyebrow\":\"%s\",\"line\":\"%s\",\"more\":\"%s\",\"figures\":[%s],"
            "\"shape\":{\"kind\":\"bodies\",\"bodies\":[%s]},\"tone\":\"critical\"},"
            "{\"id\":\"hub-b\",\"eyebrow\":\"%s\",\"line\":\"%s\",\"shape\":{\"kind\":\"constellation\",\"nodes\":[%s]},\"tone\":\"calm\"}",
            eyebrow, line, more, figures, bodies, eyebrow, line, nodes);
+  CHECK(n > 0 && (size_t)n < sizeof views);
   CHECK_INT(parse(views_body(HEAD, views)), SG_HUBVIEWS_OK);
   CHECK(strlen(body) <= SG_HUBVIEWS_BODY_MAX);
   CHECK_INT(out.n, 2);
