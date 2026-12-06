@@ -452,6 +452,9 @@ typedef struct {
  *   flow keeps no pointer to them, and the board wipes its buffers afterwards.
  * - The tick given to sg_flow_done carries the time the job finished, not the time it was handed out: waits and
  *   back-offs are counted from it.
+ * - Every job ends, and sg_flow_done is called once for it: the flow has no time limit of its own, and a job that
+ *   never ends stops it. A board bounds what it waits on (a request gives up and is told as failed); what it shows
+ *   ages without the flow (sg_flow_shown_until).
  * - After SG_JOB_WIPE_ALL succeeded the board restarts; the flow gives nothing more.
  * - sg_flow_code and sg_flow_device_id do not change while a job is out: a worker may read what it was given.
  * - A step takes one input. A board that can see two between steps hands them over one step each, and a hold
