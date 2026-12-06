@@ -722,7 +722,8 @@ void sg_app_start(const sg_app_config *config) {
     return;
   }
   if (sg_store_open(config->state_dir, config->create_state_dir) != 0) {
-    fprintf(stderr, "sg: the state directory cannot be used (it must belong to this user alone)\n");
+    fprintf(stderr, "sg: the state directory cannot be used (it must belong to this user alone, and no other display "
+                    "program may be using it)\n");
     return;
   }
   if (load_identity(&app.fatal) != 0) return;
