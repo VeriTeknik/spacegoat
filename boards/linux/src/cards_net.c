@@ -151,6 +151,8 @@ static void load_senders(void) {
         if (hi < 0 || lo < 0) ok = 0;
         else s.secret[i] = (uint8_t)(hi * 16 + lo);
       }
+      /* An id already taken is not a second sender: the first line of it stands, as removing it removes one. */
+      for (i = 0; ok && i < slot; i++) if (strcmp(senders[i].id, s.id) == 0) ok = 0;
       if (ok && sg_cardnet_sender_ok(s.id)) senders[slot++] = s;
       sg_wipe(&s, sizeof s);
     }
@@ -462,6 +464,14 @@ int sg_net_command(const char *line, char *secret_line, size_t cap) {
       s->id[i] = alphabet[random[i] % 36];
     }
     s->id[SG_CARDNET_SENDER_LEN] = 0;
+    /* An id another sender has is not given twice (one in 36^8 per sender, but then a request would be checked
+     * against one secret and a removal take the other): nothing is made, and the person may ask again. */
+    for (i = 0; i < SG_NET_SENDERS; i++) {
+      if (&senders[i] != s && strcmp(senders[i].id, s->id) == 0) {
+        sg_wipe(s, sizeof *s);
+        return 0;
+      }
+    }
     s->last_ms = wall_ms(); /* 0 when the time is not known yet: then nothing is taken, and the floor is laid when it is */
     if (s->last_ms == 0) floor_set = 0;
     if (save_senders() != 0) {

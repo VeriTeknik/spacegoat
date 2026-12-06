@@ -188,6 +188,9 @@ def main():
     # A door a person left open before the service stopped.
     with open(os.open(os.path.join(state, "net"), os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
         f.write("on\n")
+    # The same sender twice in the kept file (written by hand, or by an older program): it is one sender.
+    with open(os.open(os.path.join(state, "senders"), os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
+        f.write("dupdup00 %s\ndupdup00 %s\n" % ("11" * 16, "22" * 16))
     service = subprocess.Popen([binary, run, pwd.getpwuid(os.getuid()).pw_name, state])
     try:
         check("the display's socket appears", until(lambda: os.path.exists(os.path.join(run, "display.sock"))))
@@ -196,7 +199,9 @@ def main():
 
         display = Display(os.path.join(run, "display.sock"))
         # The port opens in the turn after the display came: it may first be told "off", then "on" once it is.
-        check("the display is told the door is open", (display.line("state on") or "").startswith("state on"))
+        told = display.line("state on") or ""
+        check("the display is told the door is open", told.startswith("state on"))
+        check("a sender kept twice is listed once (%s)" % told, told.split().count("dupdup00") == 1)
         check("with a display connected the port is open", until(door_is_open))
 
         # From a sender on this machine: a card of the second format goes to the display as it was sent, and the
