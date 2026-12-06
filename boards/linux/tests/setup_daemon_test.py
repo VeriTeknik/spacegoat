@@ -256,8 +256,11 @@ def main():
         check("the display is told the network is being tried", display.line("trying") == "trying")
         display.kept = b""
         told = display.line("open ", 12.0)
-        check("it could not be joined: the setup network is open again, with the same password, and says so",
-              told is not None and told.split()[2] == password and told.split()[4] == "1")
+        check("it could not be joined: the setup network is open again, with a new password, and says so",
+              told is not None and told.split()[2] != password and len(told.split()[2]) == 12 and told.split()[4] == "1")
+        old_password, password = password, told.split()[2] if told is not None else password
+        seen = open(d + "/request.seen").read() if os.path.exists(d + "/request.seen") else ""
+        check("  and the access point's unit was given the new one, not the one before", seen.endswith("\n%s\n" % password) and old_password not in seen)
         log = calls(d)
         check("the network was tried by its name, with its password in a file",
               any(c[:2] == ["connection", "add"] and "spacegoat-wifi-new" in c and "Ev Agi" in c for c in log)
@@ -265,6 +268,9 @@ def main():
         check("no command line carries the WiFi password", not any(wifi_pass in part for c in log for part in c))
         ups = [i for i, c in enumerate(log) if "up" in c and "uuid" in c]
         tried = log[ups[0]][log[ups[0]].index("uuid") + 1] if ups else ""
+        check("a name that was not among the networks seen nearby is joined as a hidden network",
+              any(c[:2] == ["connection", "add"] and "Ev Agi" in c and c[c.index("802-11-wireless.hidden") + 1] == "yes"
+                  for c in log if "802-11-wireless.hidden" in c))
         check("the try is not a network the device would join by itself",
               any(c[:2] == ["connection", "add"] and "spacegoat-wifi-new" in c and c[c.index("autoconnect") + 1] == "no" for c in log))
         check("nothing of a network that could not be joined is kept: the try is deleted, by its own id and nothing else",
@@ -421,6 +427,8 @@ def main():
         token = page.split('name="token" value="')[1].split('"')[0] if 'name="token" value="' in page else ""
         check("a form is taken", post("token=%s&ssid=Ev&pass=dogruParola1" % token).startswith("HTTP/1.1 200 OK"))
         check("joined", (display.line("joined", 14.0) or "").startswith("joined"))
+        check("a name that was among the networks seen nearby is not joined as a hidden one",
+              any(c[:2] == ["connection", "add"] and "Ev" in c for c in calls(d)) and not any(c[:2] == ["connection", "add"] and "802-11-wireless.hidden" in c for c in calls(d)))
         gone = [c[3] for c in calls(d) if c[:3] == ["connection", "delete", "uuid"]]
         check("every one of five networks a previous setup saved goes, not the first four", all("3333333%d-0000-4000-8000-000000000003" % i in gone for i in range(5)))
         display.close()

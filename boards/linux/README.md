@@ -257,11 +257,11 @@ On a Raspberry Pi restart the machine once after the first install: see "The wir
 
 1. At the device, hold for five seconds and choose "WiFi setup". (A device that starts with no cable and no saved WiFi opens it by itself, once, after it has seen for half a minute that it is on no network; a saved WiFi, from an earlier setup or from Raspberry Pi Imager, is waited for five minutes first.)
 2. The screen shows the network's name, its password and a QR code. Join it with a phone: the form opens by itself, or at `http://10.97.83.1/`.
-3. Enter the network's name and password. The device leaves its setup network and tries yours; its screen says how that went, and names the network it joined. If it could not join, nothing is saved, what was saved before is as it was, the setup network comes back and the form says so.
+3. Enter the network's name and password. The device leaves its setup network and tries yours; its screen says how that went, and names the network it joined. If it could not join, nothing is saved, what was saved before is as it was, and the setup network comes back with a new password on the screen (join it again with the new one) and the form says so.
 
 - It closes after fifteen minutes, when you choose "Cancel", when the network was joined, or when the display program stops (while a network is being tried, up to about two minutes, that is noticed only afterwards; the setup network is not reopened without a display).
 - While it is open the device asks the hub service nothing and shows no status, cable or no cable. The radio is taken from NetworkManager for that time, so the WiFi the device was on is dropped, and comes back by itself afterwards.
-- The setup network has the same name each time and a new password each time. A phone that joined it once remembers the old password: forget the network on the phone before joining again, or the phone says it cannot join.
+- The setup network has the same name each time and a new password each time it opens, also when it comes back after a network that could not be joined. A phone that joined it once remembers the old password: forget the network on the phone before joining again, or the phone says it cannot join.
 
 **Who does what.**
 

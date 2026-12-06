@@ -371,6 +371,11 @@ static int wait_for_radio(void) {
   }
 }
 
+static int random_text(char *out, size_t len, const char *alphabet, unsigned usable);
+/* The setup network's password: a new one each time it opens, never one an earlier opening showed. 31 characters,
+ * none that is taken for another on a screen; 248 is the largest multiple of 31 in a byte. */
+static int new_password(void) { return random_text(state.password, SG_SETUP_AP_PASS_LEN, "abcdefghjkmnpqrstuvwxyz23456789", 248); }
+
 static int random_text(char *out, size_t len, const char *alphabet, unsigned usable) {
   size_t i;
   size_t count = strlen(alphabet);
@@ -402,8 +407,7 @@ static void open_setup(const char *suffix) {
   auto_done = 1;
   wipe(&state, sizeof state);
   snprintf(state.name, sizeof state.name, "SpaceGoat-%.4s", suffix);
-  /* 31 characters, none that is taken for another on a screen; 248 is the largest multiple of 31 in a byte. */
-  if (find_wifi() != 0 || random_text(state.password, SG_SETUP_AP_PASS_LEN, "abcdefghjkmnpqrstuvwxyz23456789", 248) != 0 ||
+  if (find_wifi() != 0 || new_password() != 0 ||
       random_text(token, SG_SETUP_TOKEN_LEN, "0123456789abcdef", 256) != 0) {
     fprintf(stderr, "sg-setup: NetworkManager names no wireless device (or could not be asked): nothing was opened\n");
     close_setup(SG_SETUP_UNAVAILABLE);
@@ -518,11 +522,12 @@ static void join(void) {
   }
   wipe(&pending, sizeof pending);
   have_pending = 0;
-  /* Nothing of a network that could not be joined is kept. The setup network opens again, with the same password
-   * and what is left of its time, and its form says so; but only if there is still a screen to show it on. */
+  /* Nothing of a network that could not be joined is kept. The setup network opens again, with a new password (as
+   * every opening has) and what is left of its time, and its form says so; but only if there is still a screen to
+   * show it on. */
   forget_uuid(uuid);
   fprintf(stderr, "sg-setup: the network could not be joined\n");
-  if (mono_ms() >= deadline_ms || !display_there() || ap_up() != 0) {
+  if (mono_ms() >= deadline_ms || !display_there() || new_password() != 0 || ap_up() != 0) {
     close_setup(SG_SETUP_CLOSED);
     return;
   }
