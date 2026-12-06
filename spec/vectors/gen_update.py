@@ -115,8 +115,17 @@ envelopes = {}
 
 
 def add(name, text, note=None):
+    """text is a str (stored as envelopeText) or bytes that are not valid UTF-8 (stored as envelopeHex)."""
     assert name not in envelopes, name
-    entry = {"name": name, "envelopeText": text}
+    if isinstance(text, bytes):
+        try:
+            text.decode("utf-8")
+            raise AssertionError("envelopeHex is only for bytes that are not valid UTF-8: " + name)
+        except UnicodeDecodeError:
+            pass
+        entry = {"name": name, "envelopeHex": text.hex()}
+    else:
+        entry = {"name": name, "envelopeText": text}
     if note:
         entry["note"] = note
     envelopes[name] = entry
@@ -256,6 +265,19 @@ m_signed("published-at-hour-24", manifest(publishedAt="2026-12-01T24:00:00.000Z"
 m_signed("published-at-offset", manifest(publishedAt="2026-12-01T09:00:00.000+00:00"),
          "publishedAt with an offset instead of Z.")
 
+primary_bytes = primary_text.encode("utf-8")
+add("invalid-utf8-in-version", primary_bytes.replace(b'"version":"1.4.0"', b'"version":"1.4\xff.0"'),
+    "A lone 0xff byte inside the version string: not valid UTF-8.")
+add("overlong-utf8", primary_bytes.replace(b'"version":"1.4.0"', b'"version":"1.4\xc0\xaf.0"'),
+    "An overlong two-byte encoding of '/' (0xc0 0xaf) inside the version string: not valid UTF-8.")
+
+# Small order: A is the identity point (encoding 01 00 ... 00). With R the identity encoding and S = 0,
+# [S]B - [k]A is the identity whatever k is, so the cofactorless equation holds for any message.
+IDENTITY = bytes([1]) + bytes(31)
+SMALL_ORDER_KEY_TEXT = "ed25519:" + b64u(IDENTITY)
+add("small-order-signature-12", envelope_text(M12, sig_text(PRIMARY_ID, IDENTITY + bytes(32))),
+    "Counter 12 with R = the identity encoding and S = 0: it verifies, cofactorless, under the identity key.")
+
 # Cases --------------------------------------------------------------------
 
 
@@ -266,9 +288,11 @@ def dev(family="gosterge", model="cores3", confirmed=11, trying=None, last_faile
 cases = []
 
 
-def case(name, env, device, expect, note=None):
+def case(name, env, device, expect, note=None, keys=None):
     assert env in envelopes, env
     c = {"name": name, "envelope": env, "device": device, "expect": expect}
+    if keys:
+        c["keys"] = keys
     if note:
         c["note"] = note
     cases.append(c)
@@ -329,6 +353,13 @@ case("lone-surrogate", "lone-surrogate", D, "malformed")
 case("artifact-extra-field", "artifact-extra-field", D, "malformed")
 case("missing-field", "missing-field", D, "malformed")
 
+case("invalid-utf8-in-version", "invalid-utf8-in-version", D, "malformed")
+case("overlong-utf8", "overlong-utf8", D, "malformed")
+case("small-order-embedded-key", "small-order-signature-12", D, "bad_signature",
+     "This case's keys replace the top-level keys: test-release-primary is the identity point, a key of small "
+     "order. The signature verifies under it by the cofactorless equation; step 4 still refuses the key.",
+     keys={PRIMARY_ID: SMALL_ORDER_KEY_TEXT, BACKUP_ID: public_text(BACKUP)})
+
 # Field bounds.
 for env in ("chip-version-null-on-esp-app", "chip-version-16", "min-source-equals-counter", "counter-zero",
             "counter-beyond-max", "size-zero", "size-beyond-max", "uppercase-sha256", "unknown-format",
@@ -367,7 +398,71 @@ artifacts = [
 
 assert public_text(PRIMARY) == VECTOR_KEY_1_PUBLIC
 for entry in envelopes.values():
-    assert entry["envelopeText"].encode("utf-8")
+    assert ("envelopeText" in entry) != ("envelopeHex" in entry), entry["name"]
+
+
+def cofactorless_verify(pub, sig, msg):
+    """RFC 8032 cofactorless check, used here only to show the small-order pair verifies."""
+    p = 2**255 - 19
+    d = -121665 * pow(121666, p - 2, p) % p
+    sqrt_m1 = pow(2, (p - 1) // 4, p)
+
+    def add_pt(P, Q):
+        x1, y1, z1, t1 = P
+        x2, y2, z2, t2 = Q
+        a = (y1 - x1) * (y2 - x2) % p
+        b = (y1 + x1) * (y2 + x2) % p
+        c = 2 * t1 * t2 * d % p
+        dd = 2 * z1 * z2 % p
+        e, f, g, h = b - a, dd - c, dd + c, b + a
+        return (e * f % p, g * h % p, f * g % p, e * h % p)
+
+    def mul(s, P):
+        Q = (0, 1, 1, 0)
+        while s:
+            if s & 1:
+                Q = add_pt(Q, P)
+            P = add_pt(P, P)
+            s >>= 1
+        return Q
+
+    def decode(b):
+        y = int.from_bytes(b, "little")
+        sign = y >> 255
+        y &= (1 << 255) - 1
+        assert y < p
+        x2 = (y * y - 1) * pow(d * y * y + 1, p - 2, p) % p
+        x = pow(x2, (p + 3) // 8, p)
+        if (x * x - x2) % p:
+            x = x * sqrt_m1 % p
+        assert (x * x - x2) % p == 0
+        if x & 1 != sign:
+            x = p - x
+        return (x, y, 1, x * y % p)
+
+    def encode(P):
+        x, y, z, _ = P
+        zi = pow(z, p - 2, p)
+        x, y = x * zi % p, y * zi % p
+        return (y | ((x & 1) << 255)).to_bytes(32, "little")
+
+    gy = 4 * pow(5, p - 2, p) % p
+    B = decode(gy.to_bytes(32, "little"))
+    A = decode(pub)
+    s = int.from_bytes(sig[32:], "little")
+    assert s < L
+    k = int.from_bytes(hashlib.sha512(sig[:32] + pub + msg).digest(), "little") % L
+    neg_A = mul(k, A)
+    neg_A = ((p - neg_A[0]) % p, neg_A[1], neg_A[2], (p - neg_A[3]) % p)
+    return encode(add_pt(mul(s, B), neg_A)) == sig[:32]
+
+
+small = json.loads(envelopes["small-order-signature-12"]["envelopeText"])
+small_sig = base64.urlsafe_b64decode(small["signature"].split(":")[2] + "==")
+assert cofactorless_verify(IDENTITY, small_sig, PREFIX + canonical(small["manifest"]).encode("utf-8"))
+primary_sig = base64.urlsafe_b64decode(signature_of(primary_text).split(":")[2] + "==")
+pk1 = PRIMARY.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+assert cofactorless_verify(pk1, primary_sig, PREFIX + canonical(M12).encode("utf-8"))
 for name in ("primary-12", "backup-12", "primary-13", "primary-14", "primary-20-min-15", "primary-30-low-version",
              "primary-rauc-12", "primary-hub-12", "primary-max-counter"):
     text = envelopes[name]["envelopeText"]
@@ -381,8 +476,8 @@ out = {
     "_comment": (
         "Test vectors for spec/update.md. Release manifests are signed with PUBLISHED TEST KEYS (see "
         "spec/README.md); never register them anywhere real. An envelope's bytes are the UTF-8 encoding of its "
-        "envelopeText. A case judges the envelope it names, on a device whose family, model and counters are "
-        "given (trying and lastFailed null when empty), embedding exactly the two keys of keys; expect is the "
+        "envelopeText, or, for an envelope that is not valid UTF-8, the bytes of its envelopeHex; each envelope has exactly one of the two. A case judges the envelope it names, on a device whose family, model and counters are "
+        "given (trying and lastFailed null when empty), embedding exactly the two keys of keys, or of the case's own keys when it has them; expect is the "
         "result of update.md section 4. unknownSigner is a key no device embeds. Each artifact is the file "
         "received for the manifest it names; expect is the result of the file checks of section 4. "
         "Built by gen_update.py."

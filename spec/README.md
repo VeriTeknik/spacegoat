@@ -43,8 +43,8 @@ Never register any of the three anywhere real.
 
 - `keys`: the two public keys a test build embeds, by key id.
 - `unknownSigner`: the public key of the third test key, which no device embeds.
-- `envelopes`: named envelopes, each as `envelopeText`; the bytes a device receives are the UTF-8 encoding of that text, so the malformed ones (a duplicate key, a float, a byte order mark) carry their defect byte for byte.
-- `cases`: an envelope by name, a device (`family`, `model`, `confirmed`, `trying`, `lastFailed`, `null` when empty) and the result of section 4 of `update.md`.
+- `envelopes`: named envelopes, each with exactly one of `envelopeText` and `envelopeHex`. The bytes a device receives are the UTF-8 encoding of `envelopeText`, so the malformed ones (a duplicate key, a float, a byte order mark) carry their defect byte for byte; an envelope whose bytes are not valid UTF-8 is given instead as `envelopeHex`, those exact bytes in lowercase hex.
+- `cases`: an envelope by name, a device (`family`, `model`, `confirmed`, `trying`, `lastFailed`, `null` when empty) and the result of section 4 of `update.md`. A case may carry its own `keys`, which replace the top-level `keys` as the two keys that device embeds; `small-order-embedded-key` uses it to embed a key of small order.
 - `artifacts`: the bytes received for a named envelope's file, and whether the file checks of section 4 give `ok` or `bad_artifact`.
 
 `python3 vectors/gen_update.py > vectors/update.json` rebuilds the file byte for byte; it needs the `cryptography` package, which no device and no checker uses.

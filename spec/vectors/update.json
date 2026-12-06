@@ -1,5 +1,5 @@
 {
-  "_comment": "Test vectors for spec/update.md. Release manifests are signed with PUBLISHED TEST KEYS (see spec/README.md); never register them anywhere real. An envelope's bytes are the UTF-8 encoding of its envelopeText. A case judges the envelope it names, on a device whose family, model and counters are given (trying and lastFailed null when empty), embedding exactly the two keys of keys; expect is the result of update.md section 4. unknownSigner is a key no device embeds. Each artifact is the file received for the manifest it names; expect is the result of the file checks of section 4. Built by gen_update.py.",
+  "_comment": "Test vectors for spec/update.md. Release manifests are signed with PUBLISHED TEST KEYS (see spec/README.md); never register them anywhere real. An envelope's bytes are the UTF-8 encoding of its envelopeText, or, for an envelope that is not valid UTF-8, the bytes of its envelopeHex; each envelope has exactly one of the two. A case judges the envelope it names, on a device whose family, model and counters are given (trying and lastFailed null when empty), embedding exactly the two keys of keys, or of the case's own keys when it has them; expect is the result of update.md section 4. unknownSigner is a key no device embeds. Each artifact is the file received for the manifest it names; expect is the result of the file checks of section 4. Built by gen_update.py.",
   "keys": {
     "test-release-primary": "ed25519:A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
     "test-release-backup": "ed25519:Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
@@ -260,6 +260,21 @@
       "name": "published-at-offset",
       "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000+00:00\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:JYt6oLG4_g6qIPZWKVi2uiAZpE9VUVSMGCd-uTQsNCKpqucCJJ-op_8H2uDiWGdG4XVd2k5O4qwyI39O8BGLDA\"}",
       "note": "publishedAt with an offset instead of Z."
+    },
+    {
+      "name": "invalid-utf8-in-version",
+      "envelopeHex": "7b226d616e6966657374223a7b226172746966616374223a7b22666f726d6174223a226573702d617070222c22736861323536223a2263633733323163636535653434303962643830373764353834323265313231343936393035396262643430623465656230646530613634326634306637323832222c2273697a65223a36347d2c2263686970536563757269747956657273696f6e223a302c22636f756e746572223a31322c2266616d696c79223a22676f737465726765222c226d696e536f75726365436f756e746572223a302c226d6f64656c223a22636f72657333222c227075626c69736865644174223a22323032362d31322d30315430393a30303a30302e3030305a222c227365637572697479466978223a66616c73652c2276657273696f6e223a22312e34ff2e30227d2c227369676e6174757265223a22656432353531393a746573742d72656c656173652d7072696d6172793a67454652356e44477442547264644f46797843546865594f4d5f5f46522d4975416444306247386a5a4f683169786a4146564775396c7671354244396557374541765f793855644c414a476e5779787972514e744277227d",
+      "note": "A lone 0xff byte inside the version string: not valid UTF-8."
+    },
+    {
+      "name": "overlong-utf8",
+      "envelopeHex": "7b226d616e6966657374223a7b226172746966616374223a7b22666f726d6174223a226573702d617070222c22736861323536223a2263633733323163636535653434303962643830373764353834323265313231343936393035396262643430623465656230646530613634326634306637323832222c2273697a65223a36347d2c2263686970536563757269747956657273696f6e223a302c22636f756e746572223a31322c2266616d696c79223a22676f737465726765222c226d696e536f75726365436f756e746572223a302c226d6f64656c223a22636f72657333222c227075626c69736865644174223a22323032362d31322d30315430393a30303a30302e3030305a222c227365637572697479466978223a66616c73652c2276657273696f6e223a22312e34c0af2e30227d2c227369676e6174757265223a22656432353531393a746573742d72656c656173652d7072696d6172793a67454652356e44477442547264644f46797843546865594f4d5f5f46522d4975416444306247386a5a4f683169786a4146564775396c7671354244396557374541765f793855644c414a476e5779787972514e744277227d",
+      "note": "An overlong two-byte encoding of '/' (0xc0 0xaf) inside the version string: not valid UTF-8."
+    },
+    {
+      "name": "small-order-signature-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}",
+      "note": "Counter 12 with R = the identity encoding and S = 0: it verifies, cofactorless, under the identity key."
     }
   ],
   "cases": [
@@ -779,6 +794,47 @@
         "lastFailed": null
       },
       "expect": "malformed"
+    },
+    {
+      "name": "invalid-utf8-in-version",
+      "envelope": "invalid-utf8-in-version",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "overlong-utf8",
+      "envelope": "overlong-utf8",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "malformed"
+    },
+    {
+      "name": "small-order-embedded-key",
+      "envelope": "small-order-signature-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "bad_signature",
+      "keys": {
+        "test-release-primary": "ed25519:AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "test-release-backup": "ed25519:Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+      },
+      "note": "This case's keys replace the top-level keys: test-release-primary is the identity point, a key of small order. The signature verifies under it by the cofactorless equation; step 4 still refuses the key."
     },
     {
       "name": "chip-version-null-on-esp-app",
