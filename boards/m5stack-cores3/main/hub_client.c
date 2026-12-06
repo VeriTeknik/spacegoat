@@ -31,15 +31,16 @@ typedef struct {
   uint32_t retry_after_s;
 } exchange_result;
 
-/* Retry-After as a number of seconds; a date, or anything else, is no instruction (0). */
+/* Retry-After as a number of seconds; a date, or anything else, is no instruction (0). A number of any length is
+ * taken: past 100000 it stays there, which the core holds to its longest wait anyway. */
 static esp_err_t on_event(esp_http_client_event_t *event) {
   if (event->event_id == HTTP_EVENT_ON_HEADER && event->user_data && strcasecmp(event->header_key, "Retry-After") == 0) {
     const char *p = event->header_value;
     uint32_t seconds = 0;
     if (!*p) return ESP_OK;
     for (; *p; p++) {
-      if (*p < '0' || *p > '9' || seconds > 100000u) return ESP_OK;
-      seconds = seconds * 10u + (uint32_t)(*p - '0');
+      if (*p < '0' || *p > '9') return ESP_OK;
+      if (seconds < 100000u) seconds = seconds * 10u + (uint32_t)(*p - '0');
     }
     *(uint32_t *)event->user_data = seconds;
   }

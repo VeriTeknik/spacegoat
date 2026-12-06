@@ -51,7 +51,8 @@ static size_t on_body(char *data, size_t size, size_t count, void *ctx) {
   return n;
 }
 
-/* Retry-After as a number of seconds; a date, or anything else, is no instruction (0). */
+/* Retry-After as a number of seconds; a date, or anything else, is no instruction (0). A number of any length is
+ * taken: past 100000 it stays there, which the core holds to its longest wait anyway. */
 static size_t on_header(char *data, size_t size, size_t count, void *ctx) {
   answer *a = ctx;
   size_t n = size * count, i = 12;
@@ -60,8 +61,8 @@ static size_t on_header(char *data, size_t size, size_t count, void *ctx) {
   if (n < 13 || strncasecmp(data, "Retry-After:", 12) != 0) return n;
   while (i < n && (data[i] == ' ' || data[i] == '\t')) i++;
   for (; i < n && data[i] != '\r' && data[i] != '\n'; i++) {
-    if (data[i] < '0' || data[i] > '9' || seconds > 100000u) return n;
-    seconds = seconds * 10u + (uint32_t)(data[i] - '0');
+    if (data[i] < '0' || data[i] > '9') return n;
+    if (seconds < 100000u) seconds = seconds * 10u + (uint32_t)(data[i] - '0');
     digits++;
   }
   if (digits) a->retry_after_s = seconds;

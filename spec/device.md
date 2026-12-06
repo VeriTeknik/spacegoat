@@ -128,7 +128,7 @@ The device does not follow a redirect and does not relax certificate verificatio
 | `200` and a well-formed body whose `v` it does not know (nested no deeper than a version 1 body may be) | A newer contract | Shows no status and says that its software needs an update; asks again every 5 minutes |
 | `200` and anything else | Not a status | As for 503; nothing of the body is used |
 | `401 {"error":"unauthorized"}` | Refused; the service does not say why | Sets its clock again and asks once more. A second 401 with no answer read in between (a 503 or a lost connection in between does not count as one): it erases what it knew of the company, shows "refused" and asks again every 5 minutes |
-| `429` | Too many requests | Waits for `Retry-After` when it is a number of seconds (at least 5, at most 300), otherwise as for 503 |
+| `429` | Too many requests | Waits for `Retry-After` when it is a number of seconds above 0, however long (at least 5, at most 300), otherwise as for 503 |
 | `503`, `404`, anything else | Not now | Backs off: 10 seconds, doubling to 5 minutes |
 | no answer, or a certificate that does not verify | | Backs off the same way and says which of the two it was |
 
