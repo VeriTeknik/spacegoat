@@ -138,9 +138,8 @@ static void forget_body(const char *id) {
   sg_wipe(body_ids[i], sizeof body_ids[i]);
 }
 
-/* Cards that have had their time are taken back from the display too. */
-static void expire(void) {
-  uint64_t now = now_s();
+/* Cards that have had their time at `now` are taken back from the display too. */
+static void expire_at(uint64_t now) {
   int i;
   for (i = 0; i < SG_CARDS_MAX; i++) {
     int k, alive = 0;
@@ -154,14 +153,17 @@ static void expire(void) {
   sg_cards_expire(&table, now);
 }
 
+static void expire(void) { expire_at(now_s()); }
+
 /* A card that passed whoever brought it: from a local sender, or believed from the network. */
 static sg_net_result take(const char *id, const char *body) {
   sg_card card;
+  uint64_t now = now_s();
   if (!sg_card_id_ok(id) || sg_card_parse(body, strlen(body), &card) != 0) return SG_NET_NOT_A_CARD;
   /* The table forgets cards that have had their time when a card is set; what is kept beside the table is brought
-   * to the same moment first, so that the two never disagree about which places are free. */
-  expire();
-  switch (sg_cards_set(&table, id, &card, now_s())) {
+   * to the same moment first, the very same one, so that the two never disagree about which places are free. */
+  expire_at(now);
+  switch (sg_cards_set(&table, id, &card, now)) {
     case SG_CARDS_OK: {
       int slot = body_slot(id), i;
       for (i = 0; slot < 0 && i < SG_CARDS_MAX; i++) if (!body_ids[i][0]) slot = i;
