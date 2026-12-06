@@ -96,7 +96,8 @@ if [ ! -e /etc/spacegoat/display.conf ]; then
   chown root:root /etc/spacegoat/display.conf
   chmod 0644 /etc/spacegoat/display.conf
 fi
-if ! grep -Eq "^hub *= *$hub\$" /etc/spacegoat/display.conf; then
+# Compared as text: in a pattern the dots of the address would stand for any character.
+if ! sed -n 's/^hub *= *//p' /etc/spacegoat/display.conf | grep -Fxq -- "$hub"; then
   echo "note: /etc/spacegoat/display.conf exists and names another hub; it was left as it is. Edit it to change the hub."
 fi
 install -m 0644 -o root -g root "$here/deploy/spacegoat-display.service" /etc/systemd/system/spacegoat-display.service
