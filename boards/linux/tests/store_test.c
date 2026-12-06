@@ -137,6 +137,11 @@ int main(void) {
     CHECK(unlink(inner) == 0 && rmdir(path) == 0);
   }
 
+  /* A key outside the list is a fault, whatever its sign. */
+  CHECK(sg_store_get((sg_store_key)-1, buf, sizeof buf) == SG_STORE_FAULT);
+  CHECK(sg_store_set((sg_store_key)-1, "x", 1) == -1);
+  CHECK(sg_store_erase((sg_store_key)-1) == -1);
+
   /* A directory others can enter is refused. */
   CHECK(chmod(dir, 0755) == 0);
   CHECK(sg_store_open(dir, 0) == -1);
