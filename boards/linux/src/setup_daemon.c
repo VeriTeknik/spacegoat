@@ -36,6 +36,9 @@
 #define AP_UNIT "spacegoat-setup-ap.service"
 #define NEW_PROFILE "spacegoat-wifi-new"
 #define KEPT_PROFILE "spacegoat-wifi"
+/* The access point profile of an earlier version of this program, which opened the setup network through
+ * NetworkManager. It may still be saved on a machine that was upgraded; it is not a network to be on. */
+#define LEGACY_AP_PROFILE "spacegoat-setup"
 #define CONNS 4
 #define REQUEST_MS 5000u
 #define JOIN_WAIT_S 30
@@ -197,7 +200,7 @@ static int has_saved_wifi(void) {
   for (line = out; line && *line; line = next) {
     next = strchr(line, '\n');
     if (next) *next++ = 0;
-    if (strncmp(line, "802-11-wireless:", 16) == 0 && strcmp(line + 16, NEW_PROFILE) != 0) return 1;
+    if (strncmp(line, "802-11-wireless:", 16) == 0 && strcmp(line + 16, NEW_PROFILE) != 0 && strcmp(line + 16, LEGACY_AP_PROFILE) != 0) return 1;
   }
   return 0;
 }
