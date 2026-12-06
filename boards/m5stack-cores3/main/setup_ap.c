@@ -15,6 +15,7 @@
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "sg/core.h"
+#include "wifi_pair.h"
 
 static const char *TAG = "sg_setup";
 #define BODY_MAX 1024
@@ -209,7 +210,8 @@ static esp_err_t page_get(httpd_req_t *req) {
   }
   httpd_resp_sendstr_chunk(req,
       "</datalist><label for=\"p\">Parola / Password</label>"
-      "<input id=\"p\" name=\"pass\" type=\"password\" maxlength=\"63\" autocomplete=\"off\">"
+      "<input id=\"p\" name=\"pass\" type=\"password\" maxlength=\"64\" autocomplete=\"off\">"
+      "<p class=\"h\">8 ile 63 karakter ya da 64 haneli onaltılık anahtar. / 8 to 63 characters, or a 64-digit hexadecimal key.</p>"
       "<label for=\"l\">Dil / Language</label><select id=\"l\" name=\"lang\"><option value=\"tr\">Türkçe</option>"
       "<option value=\"en\">English</option></select><button type=\"submit\">Kaydet / Save</button></form></body></html>");
   return httpd_resp_sendstr_chunk(req, NULL);
@@ -271,11 +273,9 @@ static esp_err_t save_post(httpd_req_t *req) {
   for (i = 0; result == ESP_OK && i < ssid_len; i++) {
     if ((unsigned char)ssid[i] < 0x20 || ssid[i] == 0x7f) result = ESP_FAIL;
   }
-  /* A WPA2 passphrase is 8 to 63 printable ASCII characters; empty means an open network. */
-  if (pass_len != 0 && (pass_len < 8 || pass_len > 63)) result = ESP_FAIL;
-  for (i = 0; result == ESP_OK && i < pass_len; i++) {
-    if (pass[i] < 0x20 || pass[i] > 0x7e) result = ESP_FAIL;
-  }
+  /* A WPA2 passphrase of 8 to 63 printable ASCII characters, or its raw key in 64 hexadecimal digits; empty means
+   * an open network. */
+  if (!sg_wifi_password_ok(pass, (size_t)pass_len)) result = ESP_FAIL;
   if (strcmp(lang, "tr") != 0 && strcmp(lang, "en") != 0) result = ESP_FAIL;
   if (result != ESP_OK) {
     sg_wipe(pass, sizeof pass);

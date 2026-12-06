@@ -29,3 +29,21 @@ bool sg_wifi_pair_unpack(const uint8_t *in, size_t len, char ssid[SG_WIFI_SSID_M
   password[pass_len] = 0;
   return true;
 }
+
+bool sg_wifi_password_ok(const char *password, size_t len) {
+  size_t i;
+  if (len == 0) return true;
+  if (len == 64) {
+    /* 64 characters are never a passphrase: the radio takes them as the raw key, written in hexadecimal. */
+    for (i = 0; i < len; i++) {
+      char c = password[i];
+      if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return false;
+    }
+    return true;
+  }
+  if (len < 8 || len > 63) return false;
+  for (i = 0; i < len; i++) {
+    if (password[i] < 0x20 || password[i] > 0x7e) return false;
+  }
+  return true;
+}

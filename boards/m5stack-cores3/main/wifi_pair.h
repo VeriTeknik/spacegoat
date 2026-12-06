@@ -22,4 +22,7 @@
 size_t sg_wifi_pair_pack(const char *ssid, const char *password, uint8_t *out, size_t cap);
 /* Reads a stored pair into NUL-terminated `ssid` and `password`. False, with both emptied, when `in` is not a pair. */
 bool sg_wifi_pair_unpack(const uint8_t *in, size_t len, char ssid[SG_WIFI_SSID_MAX + 1], char password[SG_WIFI_PASS_MAX + 1]);
+/* Whether `password` (`len` bytes) is one the device will try: empty (an open network), a WPA2 passphrase of 8 to 63
+ * printable ASCII characters, or a raw WPA2 key of exactly 64 hexadecimal digits. */
+bool sg_wifi_password_ok(const char *password, size_t len);
 #endif

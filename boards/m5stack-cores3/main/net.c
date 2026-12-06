@@ -13,6 +13,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "sdkconfig.h"
+#include "wifi_pair.h"
 
 static const char *TAG = "sg_net";
 #define GOT_IP BIT0
@@ -82,7 +83,9 @@ bool sg_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
   wifi_config_t wc;
   size_t ssid_len = strlen(ssid), pass_len = strlen(password);
   bool ok;
-  if (ssid_len == 0 || ssid_len > sizeof wc.sta.ssid || pass_len >= sizeof wc.sta.password) return false;
+  /* 64 characters fill the driver's field with no terminator: that is how it takes a raw key in hexadecimal. */
+  if (ssid_len == 0 || ssid_len > sizeof wc.sta.ssid || pass_len > sizeof wc.sta.password ||
+      !sg_wifi_password_ok(password, pass_len)) return false;
   memset(&wc, 0, sizeof wc);
   memcpy(wc.sta.ssid, ssid, ssid_len);
   memcpy(wc.sta.password, password, pass_len);

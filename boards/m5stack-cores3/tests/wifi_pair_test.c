@@ -74,6 +74,24 @@ int main(void) {
   memset(blob + len, 'a', SG_WIFI_PASS_MAX + 1);
   CHECK(!sg_wifi_pair_unpack(blob, len + SG_WIFI_PASS_MAX + 1, s, p), "a 65-byte password was read");
 
+  /* The password the form and the join take: none, 8 to 63 printable characters, or 64 hexadecimal digits. */
+  {
+    static const char hex64[] = "0123456789abcdefABCDEF0123456789abcdef0123456789abcdef0123456789";
+    static const char nothex64[] = "0123456789abcdefABCDEF0123456789abcdef0123456789abcdef012345678g";
+    static const char pass63[] = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde";
+    CHECK(sg_wifi_password_ok("", 0), "an empty password (open network) refused");
+    CHECK(!sg_wifi_password_ok("1234567", 7), "a 7-character password taken");
+    CHECK(sg_wifi_password_ok("12345678", 8), "an 8-character password refused");
+    CHECK(sg_wifi_password_ok("parola ~1234", 12), "printable punctuation refused");
+    CHECK(sg_wifi_password_ok(pass63, 63), "a 63-character password refused");
+    CHECK(sg_wifi_password_ok(hex64, 64), "a 64-digit hexadecimal key refused");
+    CHECK(!sg_wifi_password_ok(nothex64, 64), "64 characters that are not all hexadecimal taken");
+    CHECK(!sg_wifi_password_ok(pass65, 65), "a 65-character password taken");
+    CHECK(!sg_wifi_password_ok("parola\n1234", 11), "a control character taken");
+    CHECK(!sg_wifi_password_ok("parola\x7f" "1234", 11), "DEL taken");
+    CHECK(!sg_wifi_password_ok("parola\xc3\xa7" "12", 10), "a non-ASCII byte taken");
+  }
+
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }
