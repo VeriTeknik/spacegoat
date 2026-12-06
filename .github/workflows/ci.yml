@@ -165,6 +165,7 @@ jobs:
           ./build/view_leave_test
           ./build/store_test
           ./build/press_test
+          ./build/net_address_test
           ./build/config_test
           ./build/setup_form_test
           ./build/status_view_test

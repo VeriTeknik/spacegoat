@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "app.h"
+#include "net_address.h"
 #include "setup_form.h"
 
 #include <arpa/inet.h>
@@ -535,17 +536,24 @@ static void menu_close(void) {
   sg_wipe(app.secret_id, sizeof app.secret_id);
 }
 
-/* The first address another machine could reach this one at, for the person who is setting a sender up. */
+/* The address another machine of the network can reach this one at, and the card service answers: the best of the
+ * machine's own (net_address.h). Empty when it has none. */
 static void own_address(char *out, size_t cap) {
   struct ifaddrs *list, *it;
+  int best = 0;
   out[0] = 0;
   if (getifaddrs(&list) != 0) return;
-  for (it = list; it && !out[0]; it = it->ifa_next) {
-    if (!it->ifa_addr || it->ifa_addr->sa_family != AF_INET || !(it->ifa_flags & IFF_UP) || (it->ifa_flags & IFF_LOOPBACK)) continue;
-    {
-      const struct sockaddr_in *a = (const struct sockaddr_in *)(const void *)it->ifa_addr;
-      const unsigned char *b = (const unsigned char *)&a->sin_addr;
-      snprintf(out, cap, "%u.%u.%u.%u:8765", b[0], b[1], b[2], b[3]);
+  for (it = list; it; it = it->ifa_next) {
+    int rank;
+    if (!it->ifa_addr || !(it->ifa_flags & IFF_UP) || (it->ifa_flags & IFF_LOOPBACK)) continue;
+    rank = sg_net_address_rank(it->ifa_addr);
+    if (rank > best) {
+      char text[64];
+      sg_net_address_text(it->ifa_addr, 8765u /* the card service's port, cards_net.h */, text, sizeof text);
+      if (text[0] && strlen(text) < cap) {
+        memcpy(out, text, strlen(text) + 1);
+        best = rank;
+      }
     }
   }
   freeifaddrs(list);
