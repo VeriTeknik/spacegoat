@@ -15,6 +15,15 @@ if ! printf '%s' "$hub" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$'; the
   echo "usage: sh deploy/install.sh https://host[:port] [--with-setup]" >&2
   exit 2
 fi
+# A port is 1 to 65535, as the device reads it; anything else would be written here and refused there.
+case "$hub" in
+  https://*:*)
+    port="${hub##*:}"
+    if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+      echo "usage: sh deploy/install.sh https://host[:port] [--with-setup]   (a port is 1 to 65535)" >&2
+      exit 2
+    fi ;;
+esac
 setup=0
 case "${2:-}" in
   "") ;;
