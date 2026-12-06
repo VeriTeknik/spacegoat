@@ -247,10 +247,12 @@ static void say(int fd, int status) {
   };
   const char *text = lines[status == 204 ? 0 : status == 400 ? 1 : status == 409 ? 3 : status == 429 ? 4 : 2];
   char unread[512];
+  int reads = 0;
   (void)send(fd, text, strlen(text), MSG_NOSIGNAL | MSG_DONTWAIT);
   /* What the other side already sent is taken off the line and thrown away: closed with it unread, the answer
-   * would reach the other side as a reset instead of as these words. */
-  while (recv(fd, unread, sizeof unread, MSG_DONTWAIT) > 0) {}
+   * would reach the other side as a reset instead of as these words. At most 32 reads (16 KB): a client that keeps
+   * sending is not followed, and gets the reset. */
+  while (reads++ < 32 && recv(fd, unread, sizeof unread, MSG_DONTWAIT) > 0) {}
 }
 
 static void answer(conn *c, int status) {

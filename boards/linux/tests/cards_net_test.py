@@ -307,6 +307,32 @@ def main():
         print("     under a flood from many addresses: %d of 20 cards taken" % taken)
         check("most cards still arrive while many addresses flood the door without a secret", taken >= 15)
 
+        # A client that is answered and keeps sending, as fast as it can: the answer does not wait for it to stop.
+        stop = threading.Event()
+
+        def pour():
+            h = socket.socket()
+            try:
+                h.bind(("127.0.0.40", 0))
+                h.connect(("127.0.0.1", PORT))
+                h.sendall(b"GET / HTTP/1.1\r\n\r\n")
+                chunk = b"x" * 65536
+                while not stop.is_set():
+                    h.sendall(chunk)
+            except OSError:
+                pass
+            h.close()
+
+        pourer = threading.Thread(target=pour)
+        pourer.start()
+        time.sleep(0.5)
+        started = time.time()
+        status = ask(signed(secret, sender, "PUT", "two", card), source="127.0.0.41", wait=8.0)
+        took = time.time() - started
+        stop.set()
+        pourer.join()
+        check("a card is taken within two seconds while an answered client keeps sending (%d after %.1f s)" % (status, took), status == 204 and took < 2.0)
+
         # More than the minute's count from one address: told so, in words the client can read.
         statuses = [ask(signed(secret, sender, "PUT", "three", card), source="127.0.0.20") for _ in range(34)]
         check("the first thirty from one address are taken", statuses[:30] == [204] * 30)
