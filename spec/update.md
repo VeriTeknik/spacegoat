@@ -229,8 +229,9 @@ A device that sees a hint asks the release endpoint (section 7) at its next free
 - `lastFailed` is empty or less than the hint's counter.
 
 It never installs on the hint alone: what it installs is decided by section 4 on the envelope the release endpoint returns.
-A device runs one update attempt at a time: an attempt begins with the request to the release endpoint and ends when the device starts the installed image (section 5, installing, step 5) or when it ends in any other way without starting a new image (an answer of section 7 with no envelope, a result of section 4 other than `ok`, a file that failed, an abandoned download, a write or an installer that failed). A hint seen while an attempt runs starts nothing; when the attempt ends, the device judges the latest hint it has seen by the rules above.
-After an attempt for a hint that did not end in an installation, the device does not ask again for the same counter for 60 minutes; a hint with a different counter is asked about as soon as no attempt is running.
+A device runs one update attempt at a time: an attempt begins with the request to the release endpoint and ends when the device starts the installed image (section 5, installing, step 5) or when it ends in any other way without starting a new image (a `204`, `401` or `404` of section 7, a result of section 4 other than `ok`, a file that failed, an abandoned download, a write or an installer that failed). A hint seen while an attempt runs starts nothing; when the attempt ends, the device judges the latest hint it has seen by the rules above.
+A "not now" answer of section 7 (`429`, `503`, anything else, no answer) does not end the attempt: the attempt stays open and asks the release endpoint again after the waits of section 7, and only those waits apply to it.
+After an attempt for a hint that ended without an installation, the device does not ask again for the same counter for 60 minutes; a hint with a different counter is asked about as soon as no attempt is running.
 
 A hub has no status request: the hub service puts the same field, under the same rules, in the `200` body of its answer to an ingest request ([`protocol.md`](protocol.md) section 10), beside `accepted`, `duplicates` and `lastSeq`.
 A hub takes "the next free turn" to mean after the ingest request in progress has been answered.
