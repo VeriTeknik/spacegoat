@@ -62,8 +62,8 @@ jobs:
           set -eu
           sha256sum -c SHA256SUMS
           curl --fail --silent --show-error --location --retry 3 \
-            --output /tmp/monocypher.tar.gz https://github.com/LoupVaillant/Monocypher/releases/download/4.0.2/monocypher-4.0.2.tar.gz
-          echo "38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c  /tmp/monocypher.tar.gz" | sha256sum -c -
+            --output /tmp/monocypher.tar.gz https://github.com/LoupVaillant/Monocypher/releases/download/4.0.3/monocypher-4.0.3.tar.gz
+          echo "8cc9bc341a66249016db9bd70e9142d8d0aef9945973744b1ac05dbc55d8ee66  /tmp/monocypher.tar.gz" | sha256sum -c -
           mkdir /tmp/monocypher && tar -xzf /tmp/monocypher.tar.gz -C /tmp/monocypher --strip-components=1
           cmp monocypher.c /tmp/monocypher/src/monocypher.c
           cmp monocypher.h /tmp/monocypher/src/monocypher.h

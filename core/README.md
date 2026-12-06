@@ -36,6 +36,6 @@ A C99 compiler, `make` and `python3` are enough.
 
 ## Third-party code
 
-`third_party/monocypher/` is Monocypher 4.0.2, unmodified, under its own licence (`LICENCE.md` there).
+`third_party/monocypher/` is Monocypher 4.0.3, unmodified, under its own licence (`LICENCE.md` there).
 `SHA256SUMS` lists the digests of the files as released; CI also fetches the release archive, checks its pinned digest and compares the files with it byte for byte.
 Monocypher has no SHA-256, so `src/sg_sha256.c` is this project's own, checked against the examples of FIPS 180-4.
