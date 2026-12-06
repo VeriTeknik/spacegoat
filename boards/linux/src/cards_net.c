@@ -90,7 +90,10 @@ static int save_file(const char *name, const char *text) {
     (void)unlinkat(state_fd, fresh, 0);
     return -1;
   }
-  return fsync(state_fd) == 0 ? 0 : -1;
+  /* Renamed, the new file is what is kept and what a restart reads: the change is made, and the program goes on with
+   * it. A directory that cannot be synced may lose the rename in a power cut; that is said, not undone. */
+  if (fsync(state_fd) != 0) fprintf(stderr, "sg-cards: %s was saved, but its directory could not be synced (%s)\n", name, strerror(errno));
+  return 0;
 }
 
 static int load_file(const char *name, char *out, size_t cap) {
