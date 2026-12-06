@@ -343,7 +343,7 @@ If the state changed before the input arrived (the name on the screen changed, a
 | No network | Not paired, and no network | | | |
 | Pairing | Not paired: code, fingerprint, time left | | | |
 | Reading | Paired, no answer read yet | | | |
-| Company question | A name was read in the last 60 seconds and is not confirmed yet. Only the name is shown | "Not my company": asks to reset | "Correct" | |
+| Company question | A name was read in the last 60 seconds and is not confirmed yet. The name and the device's fingerprint are shown, nothing else of the answer (7.4) | "Not my company": asks to reset | "Correct" | |
 | Status | Confirmed, and an answer was read in the last 60 seconds. Shows the status view, or a hub view or a local view in its turn (section 10) | Next view, while views turn | Previous view, while views turn | On the status view, silences reminders (7.6); on any other view, nothing |
 | Cannot be read | Paired, and nothing that was read may be shown: the last request failed and nothing is held, or what is held is older than 60 seconds; says why | | | |
 | Refused | Two 401s in a row to the status request (7.2) | Pair again | | |
