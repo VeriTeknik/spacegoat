@@ -15,7 +15,8 @@ typedef enum { SG_STORE_SEED, SG_STORE_DEVICE_ID, SG_STORE_CODE, SG_STORE_CONFIR
 
 /* Refuses, with -1, a directory that is not this user's, that others can enter, or that is not a directory.
  * A directory that is not there is refused as well unless `create` is set: on a device it is made when the
- * software is installed, so that a volume that failed to mount is a fault and not a new device. */
+ * software is installed, so that a volume that failed to mount is a fault and not a new device. Refused too while
+ * another process has it open: the directory is held, with an exclusive lock, until this process ends. */
 int sg_store_open(const char *dir, int create);
 /* The length read; SG_STORE_ABSENT when there is no such value; SG_STORE_FAULT when it could not be read, is not a
  * plain file of this user's, or does not fit in `cap` - 1 bytes. `out` is NUL-terminated. "Absent" lets a caller

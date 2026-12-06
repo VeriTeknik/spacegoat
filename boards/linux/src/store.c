@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -28,6 +29,12 @@ int sg_store_open(const char *dir, int create) {
   if (fd < 0) return -1;
   /* Asked of the open directory, not of its name: what was checked is what is used. */
   if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077) != 0) {
+    close(fd);
+    return -1;
+  }
+  /* One process at a time, for as long as it runs: two would each read no key and make one, and only the last
+   * written would be on the disk. The lock goes with the process. */
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
     close(fd);
     return -1;
   }

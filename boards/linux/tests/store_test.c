@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "store.h"
@@ -141,6 +142,15 @@ int main(void) {
   CHECK(sg_store_get((sg_store_key)-1, buf, sizeof buf) == SG_STORE_FAULT);
   CHECK(sg_store_set((sg_store_key)-1, "x", 1) == -1);
   CHECK(sg_store_erase((sg_store_key)-1) == -1);
+
+  /* One process at a time: another process's opening of the same directory is refused while this one holds it, so
+   * that two processes never make two keys for one device. */
+  {
+    pid_t child = fork();
+    int status = 0;
+    if (child == 0) _exit(sg_store_open(dir, 0) == -1 ? 0 : 1);
+    CHECK(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  }
 
   /* A directory others can enter is refused. */
   CHECK(chmod(dir, 0755) == 0);
