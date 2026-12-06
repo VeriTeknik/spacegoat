@@ -88,8 +88,12 @@ bool sg_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
   memcpy(wc.sta.password, password, pass_len);
   /* An open network is joined only when the person entered no password; a network with a password must be WPA2. */
   wc.sta.threshold.authmode = pass_len ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-  esp_wifi_set_mode(WIFI_MODE_STA);
-  esp_wifi_set_config(WIFI_IF_STA, &wc);
+  /* A driver that refused the new network would still hold the previous one, and connect to it: the caller would
+   * then save a network the device never joined. */
+  if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || esp_wifi_set_config(WIFI_IF_STA, &wc) != ESP_OK) {
+    memset(&wc, 0, sizeof wc);
+    return false;
+  }
   memset(&wc, 0, sizeof wc);
   xEventGroupClearBits(events, GOT_IP);
   /* A retry left over from an earlier network must not fire into this attempt. */
