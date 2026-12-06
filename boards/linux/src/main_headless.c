@@ -81,8 +81,11 @@ int main(int argc, char **argv) {
     else if (strcmp(argv[i], "--lang") == 0) config.lang = strcmp(argv[i + 1], "en") == 0 ? SG_LANG_EN : SG_LANG_TR;
     else if (strcmp(argv[i], "--size") == 0) sscanf(argv[i + 1], "%dx%d", &w, &h);
     else if (strcmp(argv[i], "--shots") == 0) shots = argv[i + 1];
+    else i = argc; /* an option this program does not know: refused below, never skipped */
   }
-  if (!config.state_dir[0] || !config.hub.origin[0] || w < 320 || h < 240) {
+  /* An option left without its value (a last "--ca" names no file) is refused: running on another trust, or other
+   * settings, than the ones asked for would be worse than not running. */
+  if (i != argc || !config.state_dir[0] || !config.hub.origin[0] || w < 320 || h < 240) {
     fprintf(stderr, "usage: %s --state DIR --hub https://host[:port] [--ca FILE] [--cards SOCKET] [--views LINE] [--lang en] [--size WxH] [--shots DIR]\n", argv[0]);
     return 2;
   }
