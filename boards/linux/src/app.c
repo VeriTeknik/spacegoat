@@ -15,6 +15,7 @@
 #include <sys/timex.h>
 #endif
 
+#include "press.h"
 #include "store.h"
 #include "ui.h"
 
@@ -207,30 +208,9 @@ const char *sg_app_screen_name(void) {
 
 /* What the person did, as one of the flow's inputs, on the screen that was last drawn. */
 static sg_input to_flow_input(const sg_raw_input *raw) {
-  int buttons = app.view.has_primary || app.view.has_secondary;
-  if (!raw) return SG_IN_NONE;
-  switch (raw->kind) {
-    case SG_RAW_FOCUS_NEXT:
-      if (app.view.has_primary && app.view.has_secondary) app.focus_secondary = !app.focus_secondary;
-      return SG_IN_NONE;
-    case SG_RAW_SELECT:
-      if (!buttons) return SG_IN_TAP;
-      return app.focus_secondary && app.view.has_secondary ? SG_IN_SECONDARY : SG_IN_PRIMARY;
-    case SG_RAW_TAP: return SG_IN_TAP;
-    case SG_RAW_HOLD: return SG_IN_HOLD;
-    case SG_RAW_TOUCH: {
-      int hit = sg_ui_button_at(raw->x, raw->y);
-      return hit == 1 ? SG_IN_PRIMARY : hit == 2 ? SG_IN_SECONDARY : SG_IN_TAP;
-    }
-    case SG_RAW_BUTTON_SHORT:
-      if (!buttons) return SG_IN_TAP;
-      if (app.view.has_primary && app.view.has_secondary) app.focus_secondary = !app.focus_secondary;
-      return SG_IN_NONE;
-    case SG_RAW_BUTTON_LONG:
-      if (!buttons) return SG_IN_NONE;
-      return app.focus_secondary && app.view.has_secondary ? SG_IN_SECONDARY : SG_IN_PRIMARY;
-    default: return SG_IN_NONE;
-  }
+  if (!raw || raw->kind == SG_RAW_NONE) return SG_IN_NONE;
+  return sg_press_meaning(raw->kind, app.view.has_primary, app.view.has_secondary,
+                          raw->kind == SG_RAW_TOUCH ? sg_ui_button_at(raw->x, raw->y) : 0, &app.focus_secondary);
 }
 
 /* The flow counts its waits from the moment a job finished: the time is read again after the work. */

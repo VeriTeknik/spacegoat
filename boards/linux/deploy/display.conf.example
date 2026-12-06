@@ -1,0 +1,12 @@
+# SpaceGoat display device. Owned by root, readable by all: nothing here is secret. The program refuses this file
+# if anyone but root can write it. After a change: systemctl restart spacegoat-display
+# The hub service: https://host[:port], nothing after it.
+hub = https://hub.example
+# The language of the screen: tr or en.
+lang = tr
+# Where the sounds go: an ALSA device name from `aplay -L`. Without this line, the system's default output.
+# On a Raspberry Pi the default is the headphone jack; for the HDMI screen's speakers:
+# sound = default:CARD=vc4hdmi
+# A single button: the name of its input device, as `cat /proc/bus/input/devices` shows it. It must report exactly
+# one key, and not the power key. Without this line no device is taken for a button.
+# button = button@11

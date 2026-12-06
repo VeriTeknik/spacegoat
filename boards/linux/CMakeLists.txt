@@ -1,26 +1,30 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SpaceGoat display device on Linux. `-DSG_BACKEND=headless` (default: tests and screenshots, no window),
-# `sdl` (a window on a desktop, for development).
+# `sdl` (a window on a desktop, for development), `drm` (a real screen on Linux: the device itself).
 cmake_minimum_required(VERSION 3.16)
 project(spacegoat_display C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
-set(SG_BACKEND "headless" CACHE STRING "headless or sdl")
+set(SG_BACKEND "headless" CACHE STRING "headless, sdl or drm")
 
-# LVGL, pinned to the commit of release v9.6.0. A local checkout can be given with -DSG_LVGL_DIR=...
+# LVGL, pinned to the commit of release v9.6.0 and to the digest of its archive: what is fetched is checked before it
+# is built. A local checkout can be given with -DSG_LVGL_DIR=...
 set(SG_LVGL_COMMIT 80ca777e37a2b176770726a02e07a6fb79ef0b39)
+set(SG_LVGL_SHA256 1c10f77b8e5e7776366d56de5645958f3312b3926b71a2a811d819fc0ad0cbaa)
 set(LV_BUILD_CONF_PATH ${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h CACHE PATH "" FORCE)
 set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
 set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(CONFIG_LV_USE_THORVG OFF CACHE BOOL "" FORCE)
 if(SG_BACKEND STREQUAL "sdl")
   add_compile_definitions(SG_BACKEND_SDL)
+elseif(SG_BACKEND STREQUAL "drm")
+  add_compile_definitions(SG_BACKEND_DRM)
 endif()
 if(SG_LVGL_DIR)
   add_subdirectory(${SG_LVGL_DIR} lvgl EXCLUDE_FROM_ALL)
 else()
   include(FetchContent)
-  FetchContent_Declare(lvgl GIT_REPOSITORY https://github.com/lvgl/lvgl.git GIT_TAG ${SG_LVGL_COMMIT} GIT_SHALLOW FALSE)
+  FetchContent_Declare(lvgl URL https://github.com/lvgl/lvgl/archive/${SG_LVGL_COMMIT}.tar.gz URL_HASH SHA256=${SG_LVGL_SHA256})
   FetchContent_MakeAvailable(lvgl)
 endif()
 
@@ -47,7 +51,7 @@ target_compile_options(shots PRIVATE -Wall -Wextra -Werror -Wshadow)
 
 find_package(CURL REQUIRED)
 find_package(Threads REQUIRED)
-add_library(sg_board STATIC src/store.c src/hub.c src/app.c)
+add_library(sg_board STATIC src/store.c src/hub.c src/app.c src/press.c)
 target_include_directories(sg_board PUBLIC src)
 target_compile_options(sg_board PRIVATE -Wall -Wextra -Werror -Wshadow)
 target_link_libraries(sg_board PUBLIC sg_core sg_ui CURL::libcurl Threads::Threads)
@@ -55,6 +59,10 @@ target_link_libraries(sg_board PUBLIC sg_core sg_ui CURL::libcurl Threads::Threa
 add_executable(store_test tests/store_test.c)
 target_link_libraries(store_test sg_board)
 target_compile_options(store_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+add_executable(press_test tests/press_test.c)
+target_link_libraries(press_test sg_board)
+target_compile_options(press_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 
 add_executable(sg-display-headless src/main_headless.c)
 target_link_libraries(sg-display-headless sg_board)
@@ -71,4 +79,13 @@ if(SG_BACKEND STREQUAL "sdl")
   add_executable(sg-display-sdl src/main_sdl.c)
   target_link_libraries(sg-display-sdl sg_board SDL2::SDL2)
   target_compile_options(sg-display-sdl PRIVATE -Wall -Wextra -Werror -Wshadow)
+endif()
+
+if(SG_BACKEND STREQUAL "drm")
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(DRM REQUIRED IMPORTED_TARGET libdrm)
+  pkg_check_modules(ALSA REQUIRED IMPORTED_TARGET alsa)
+  add_executable(sg-display src/main_drm.c src/backend_drm.c src/input_evdev.c src/tone_alsa.c)
+  target_link_libraries(sg-display sg_board PkgConfig::DRM PkgConfig::ALSA m)
+  target_compile_options(sg-display PRIVATE -Wall -Wextra -Werror -Wshadow)
 endif()
