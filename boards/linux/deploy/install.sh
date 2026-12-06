@@ -56,6 +56,21 @@ if [ "$setup" = 1 ]; then
     [ -d /etc/polkit-1/rules.d ] || {
     echo "stop: the setup network needs NetworkManager (nmcli), hostapd, dnsmasq, nft, iw and polkit on this machine:" >&2
     echo "  apt install hostapd dnsmasq-base nftables iw   (hostapd's own service stays off; it is not used)" >&2; exit 1; }
+  # A setup service that is running would go on with the program it started with, and an older one with the way it
+  # opened its network (some of it is removed below). It is stopped here, under its own unit as it is now, so that
+  # its own way of closing runs, before any file of this install is replaced; it is started again on the new build at
+  # the end. A setup network that is open closes; it can be opened again at the device.
+  if systemctl is-active --quiet spacegoat-setup; then
+    systemctl stop spacegoat-setup || echo "note: the running setup service did not stop cleanly" >&2
+    # Still running: a start at the end would "succeed" against it, and it would go on with the old program and
+    # its old setup network. Nothing has been replaced yet; it is left to a person.
+    if systemctl is-active --quiet spacegoat-setup; then
+      echo "stop: the setup service is still running after it was asked to stop; nothing was installed." >&2
+      echo "Stop it (systemctl stop spacegoat-setup, see systemctl status spacegoat-setup) and run this again." >&2
+      exit 1
+    fi
+    setup_was_running=1
+  fi
 fi
 
 id spacegoat-display >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin spacegoat-display
@@ -73,14 +88,6 @@ else
 fi
 # The setup network, when it was asked for. Its user is neither the display's nor the card service's.
 if [ "$setup" = 1 ]; then
-  # A setup service that is running would go on with the program it started with, and an older one with the way it
-  # opened its network (some of it is removed below). It is stopped here, under its own unit as it is now, so that
-  # its own way of closing runs, before anything of it is replaced; it is started again on the new build at the end.
-  # A setup network that is open closes; it can be opened again at the device.
-  if systemctl is-active --quiet spacegoat-setup; then
-    systemctl stop spacegoat-setup || echo "note: the running setup service did not stop cleanly" >&2
-    setup_was_running=1
-  fi
   id spacegoat-setup >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin spacegoat-setup
   install -m 0755 -o root -g root "$here/build-drm/sg-setup" /usr/local/bin/sg-setup
   install -m 0644 -o root -g root "$here/deploy/spacegoat-setup.service" /etc/systemd/system/spacegoat-setup.service
