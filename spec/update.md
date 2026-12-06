@@ -148,8 +148,12 @@ A device keeps three values in storage that survives a restart:
 | `lastFailed` | The counter of the last release that was tried and rolled back; empty when there is none |
 
 Each image knows its own counter: the counter of the release it was built as, or 0 for a build that is not a release.
+The signer signs only a manifest whose `counter` equals the counter embedded in the image the manifest describes; recognising a rollback depends on it.
 
 **First start.** A device that has no stored values stores `confirmed` as the counter of the image it runs, with `trying` and `lastFailed` empty.
+
+**An image put on by hand.** At every start with `trying` empty, a device whose running image's counter is greater than `confirmed` stores `confirmed` as that counter (the device was flashed by hand).
+When the running image's counter is lower, `confirmed` stays: a lower image reaches a device only by hand, and this rule never lowers `confirmed`.
 
 **Installing.** After `ok` and a file that passed (section 4), the device:
 
@@ -157,7 +161,8 @@ Each image knows its own counter: the counter of the release it was built as, or
 2. stores `trying` as the manifest's counter;
 3. sets the new slot as the boot target for one trial start, and starts again.
 
-`trying` is stored before the boot target changes, so a power cut between the two leaves at most a stored trial whose image never started, which the next start reads as a rollback (below).
+`trying` is stored before the boot target changes, so a power cut between the two leaves a stored `trying` whose image was never made the boot target.
+The next start finds this from the platform's own state and does not count it as a failed trial (below).
 A power cut never leaves a device between two images: the boot target changes in one write, and the device starts either the old image or the new one.
 
 **On trial.** While `trying` is set, the device accepts no other update: every envelope is `busy` (section 4, step 2).
@@ -173,13 +178,20 @@ It then, in this order:
 A power cut after step 1 and before step 2 leaves an image marked good with `trying` still set; the next start finds the image's counter equal to `trying` and confirms again, which is harmless.
 
 **Rolling back.** A release that does not confirm within the board's trial time is left: its own watchdog starts the device again, and the platform starts the previous image, as it does when the new image cannot start at all.
-A device that starts with `trying` set and finds that the image it runs does not have the counter `trying` has rolled back.
-It then:
+A power cut during the trial, after the boot target was switched, is a failed trial too, and this is accepted: a new release must reach the hub service and mark itself good, and a start that does not is a failure.
 
-1. stores `lastFailed` as `trying`;
-2. empties `trying`.
+A device that starts with `trying` set and runs an image whose counter is not `trying` reads its platform's state of the other slot, as follows:
 
-`confirmed` does not change.
+| `artifact.format` | The platform state that is read |
+|---|---|
+| `esp-app` | The ESP-IDF OTA state of the partition the new image was written to: pending verify, or invalid |
+| `rauc-bundle` | The boot-attempt state of the new slot: whether the `tryboot` one-time start was set or taken, or RAUC's status of that slot |
+
+- When that state shows the new image was made the boot target or was tried, the device has rolled back. It stores `lastFailed` as `trying`, empties `trying`, and reports `lastResult` `rolled_back`.
+- Otherwise (a power cut before the boot target changed), it empties `trying`, leaves `lastFailed` as it is, and reports `lastResult` `none`.
+
+A device reads this state; it never infers a rollback from `trying` alone.
+`confirmed` does not change in either case.
 The previous image is the one already in the device; it is not downloaded again, and a rollback is not an exception to step 7 of section 4.
 
 **The failed counter.** A release whose counter equals `lastFailed` is never tried again (`failed_before`).
@@ -262,9 +274,11 @@ The hub service answers only for the `artifact.sha256` of the release currently 
 | `429`, `503` | Not now |
 
 - TLS only, with the server certificate verified; no redirect is followed, and a `3xx` answer is a failure.
-- A device continues a broken download with `Range` from the first byte it does not have. It keeps the bytes of a `206` only when its `Content-Range` names exactly the `<start>` it asked for and a total equal to `artifact.size`; otherwise it discards what it has and starts again from 0.
-- A `206` whose `Content-Range` names another `<start>` makes the device discard what it has and start again from 0.
-- A `200` whose `Content-Length` is not `artifact.size`, a `206` whose total is not `artifact.size`, a `416`, and a `200` or `206` that sends more bytes than the size all make the result `bad_artifact` (section 4): the file the hub service holds is not the one the manifest describes.
+- A device continues a broken download with `Range` from the first byte it does not have.
+- A `206` whose `Content-Range` names a start other than the one asked for makes the device discard what it has and start again from 0; a second such answer in a row is `bad_artifact`.
+- A `200` answered to a `Range` request makes the device discard what it had and take the `200` as the whole file.
+- A `200` without a `Content-Length` equal to `artifact.size`, a `206` whose total is not `artifact.size`, a `416`, and a `200` or `206` that sends more bytes than the size all make the result `bad_artifact` (section 4): the file the hub service holds is not the one the manifest describes.
+- After a `401` or a `404` the device abandons the download. That is not a result of section 4; the device asks the release endpoint again at the next hint (section 6).
 - A device asks for no other path than the one its accepted manifest names.
 - On `429`, `503`, a lost connection or no answer it waits as in section 7 and continues.
 
@@ -302,6 +316,7 @@ The body is a JSON object of at most 512 bytes with exactly these seven fields:
 | `none` | None of these has happened since the device started |
 
 A device sends a report after the first status answer it reads after starting, and again whenever one of the seven values changes.
+For a hub, the first status answer is the first `200` to an ingest request ([`protocol.md`](protocol.md) section 10).
 A report that did not get `204` is sent again at a later free turn, waiting as in section 7.
 
 | Answer | Meaning |
