@@ -488,7 +488,18 @@ void app_main(void) {
     sg_flow_tick tick;
     sg_flow_view view;
     uint64_t until;
-    sg_touch touch = sg_ui_poll();
+    sg_touch touch;
+    if (screen_blanked) {
+      /* The guard's offline screen is on the glass in place of the flow's (it can only be drawn while a job waits,
+       * and that turn redraws below; this is the same rule wherever the flag is met). Nothing made on it answers
+       * the flow: this turn takes no input, and a finger still on the glass answers nothing until it lifts. */
+      screen_blanked = false;
+      forget_drawn();
+      sg_ui_drop_held_touch();
+      touch = SG_TOUCH_NONE;
+    } else {
+      touch = sg_ui_poll();
+    }
     if (touch == SG_TOUCH_HOLD) {
       /* A person at the device asked for the setup screen (5 seconds on the glass). Nothing ages behind it: the
        * setup screens are on the glass, not a status. */
