@@ -6,7 +6,8 @@
 # --with-setup also installs the setup network (sg-setup): it needs NetworkManager, hostapd, dnsmasq, nft and iw,
 # gives one system user leave to change this machine's network through NetworkManager and to start one root unit,
 # and on a machine whose wireless driver is brcmfmac writes a setting for that driver (see the README).
-# It makes a user that owns nothing but the device's state, and starts nothing by itself: see the last lines.
+# It makes a user that owns nothing but the device's state, and starts nothing by itself (a setup service that was
+# running is stopped and started again on the new build): see the last lines.
 set -eu
 here="$(cd "$(dirname "$0")/.." && pwd)"
 hub="${1:-}"
@@ -72,6 +73,14 @@ else
 fi
 # The setup network, when it was asked for. Its user is neither the display's nor the card service's.
 if [ "$setup" = 1 ]; then
+  # A setup service that is running would go on with the program it started with, and an older one with the way it
+  # opened its network (some of it is removed below). It is stopped here, under its own unit as it is now, so that
+  # its own way of closing runs, before anything of it is replaced; it is started again on the new build at the end.
+  # A setup network that is open closes; it can be opened again at the device.
+  if systemctl is-active --quiet spacegoat-setup; then
+    systemctl stop spacegoat-setup || echo "note: the running setup service did not stop cleanly" >&2
+    setup_was_running=1
+  fi
   id spacegoat-setup >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin spacegoat-setup
   install -m 0755 -o root -g root "$here/build-drm/sg-setup" /usr/local/bin/sg-setup
   install -m 0644 -o root -g root "$here/deploy/spacegoat-setup.service" /etc/systemd/system/spacegoat-setup.service
@@ -81,14 +90,6 @@ if [ "$setup" = 1 ]; then
   install -d -m 0755 -o root -g root /usr/local/lib/spacegoat
   install -m 0755 -o root -g root "$here/deploy/setup-ap" /usr/local/lib/spacegoat/setup-ap
   install -m 0644 -o root -g root "$here/deploy/spacegoat-setup-ap.service" /etc/systemd/system/spacegoat-setup-ap.service
-  # A setup service that is running goes on with the program it started with, and an older one with the way it opened
-  # its network (some of it removed below): it is restarted on what was just installed, before anything of the old
-  # way goes. A setup network that is open closes; it can be opened again at the device.
-  systemctl daemon-reload
-  if systemctl is-active --quiet spacegoat-setup; then
-    systemctl restart spacegoat-setup
-    setup_restarted=1
-  fi
   # What an earlier version of this installer put in NetworkManager's directories is not used any more.
   rm -f /etc/NetworkManager/dispatcher.d/90-spacegoat-setup /etc/NetworkManager/dispatcher.d/pre-up.d/90-spacegoat-setup \
         /etc/NetworkManager/dnsmasq-shared.d/spacegoat-setup.conf
@@ -126,8 +127,12 @@ if [ "$cards" = 1 ]; then
   echo "Cards (optional):  systemctl enable --now spacegoat-cards ; usermod -aG spacegoat-cards <user> ; sg-card set hello --title Hello --value 1"
 fi
 if [ "$setup" = 1 ]; then
-  if [ "${setup_restarted:-0}" = 1 ]; then
-    echo "The setup service was running: it was restarted on what was just installed."
+  if [ "${setup_was_running:-0}" = 1 ]; then
+    if systemctl start spacegoat-setup; then
+      echo "The setup service was running: it was started again on what was just installed."
+    else
+      echo "The setup service was running and could not be started again:  systemctl status spacegoat-setup" >&2
+    fi
   else
     echo "Setup network (optional):  systemctl enable --now spacegoat-setup ; then at the device: hold, \"WiFi setup\""
   fi
