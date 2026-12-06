@@ -259,7 +259,7 @@ On a Raspberry Pi restart the machine once after the first install: see "The wir
 2. The screen shows the network's name, its password and a QR code. Join it with a phone: the form opens by itself, or at `http://10.97.83.1/`.
 3. Enter the network's name and password. The device leaves its setup network and tries yours; its screen says how that went, and names the network it joined. If it could not join, nothing is saved, what was saved before is as it was, the setup network comes back and the form says so.
 
-- It closes after fifteen minutes, when you choose "Cancel", when the network was joined, or when the display program stops (while a network is being tried, up to about a minute, that is noticed only afterwards; the setup network is not reopened without a display).
+- It closes after fifteen minutes, when you choose "Cancel", when the network was joined, or when the display program stops (while a network is being tried, up to about two minutes, that is noticed only afterwards; the setup network is not reopened without a display).
 - While it is open the device asks the hub service nothing and shows no status, cable or no cable. The radio is taken from NetworkManager for that time, so the WiFi the device was on is dropped, and comes back by itself afterwards.
 - The setup network has the same name each time and a new password each time. A phone that joined it once remembers the old password: forget the network on the phone before joining again, or the phone says it cannot join.
 

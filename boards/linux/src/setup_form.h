@@ -19,7 +19,8 @@
 /* How long the setup service may take to open its network, at most, step by step: NetworkManager names its radio
  * (10 s), the networks nearby are looked for (15 s), the access point's unit is started (30 s) and says its rules
  * stand and the network is up (20 s). The display waits this long and a little more for "open" before it gives up:
- * an opening that is slow and succeeds is not told it failed. */
+ * an opening that is slow and succeeds is not told it failed. (An opening that first has to stop a unit an earlier
+ * opening left up may take longer; it ends in "unavailable" either way.) */
 #define SG_SETUP_FIND_S 10u
 #define SG_SETUP_SCAN_S 15u
 #define SG_SETUP_UNIT_S 30u
