@@ -33,6 +33,7 @@ cmake -S . -B build-sdl -DSG_BACKEND=sdl && cmake --build build-sdl
 
 Needs CMake, a C compiler, libcurl and, for the window, SDL2; LVGL's build files also ask for a C++ compiler, though nothing of it is used here.
 On Debian and Raspberry Pi OS: `apt install gcc g++ make cmake libcurl4-openssl-dev`. LVGL is fetched at a pinned commit ([`third_party/`](third_party/README.md)).
+The two fonts are built into the program: IBM Plex Sans for every text, Space Grotesk (a subset) for a view's eyebrow and line; both under the SIL Open Font License 1.1, whose texts are next to them in `third_party/fonts/`.
 
 ## On a device (Raspberry Pi OS Bookworm, 64-bit, Lite)
 

@@ -49,13 +49,19 @@ set(SG_FONT_C ${CMAKE_CURRENT_BINARY_DIR}/sg_font_ttf.c)
 add_custom_command(OUTPUT ${SG_FONT_C}
   COMMAND ${CMAKE_COMMAND} -DIN=${SG_FONT} -DOUT=${SG_FONT_C} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
   DEPENDS ${SG_FONT} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
+# The face of the views' eyebrow and line (third_party/README.md: a subset of it).
+set(SG_DISPLAY_FONT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/SpaceGrotesk-Medium-subset.ttf)
+set(SG_DISPLAY_FONT_C ${CMAKE_CURRENT_BINARY_DIR}/sg_display_ttf.c)
+add_custom_command(OUTPUT ${SG_DISPLAY_FONT_C}
+  COMMAND ${CMAKE_COMMAND} -DIN=${SG_DISPLAY_FONT} -DOUT=${SG_DISPLAY_FONT_C} -DNAME=sg_display_ttf -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+  DEPENDS ${SG_DISPLAY_FONT} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
 # LVGL's log callback (lv_conf.h, LV_LOG_PRINT_CB): LVGL itself calls it, so whatever links LVGL links it too.
 add_library(sg_lvgl_log STATIC src/lvgl_log.c)
 target_include_directories(sg_lvgl_log PUBLIC src)
 target_link_libraries(sg_lvgl_log PRIVATE lvgl)
 target_compile_options(sg_lvgl_log PRIVATE -Wall -Wextra -Werror -Wshadow)
 target_link_libraries(lvgl PUBLIC sg_lvgl_log)
-add_library(sg_ui STATIC src/ui.c src/view_draw.c src/backend_headless.c ${SG_FONT_C} ${ROOT}/boards/common/sg_strings.c
+add_library(sg_ui STATIC src/ui.c src/view_draw.c src/backend_headless.c ${SG_FONT_C} ${SG_DISPLAY_FONT_C} ${ROOT}/boards/common/sg_strings.c
   ${ROOT}/boards/common/sg_status_view.c)
 target_include_directories(sg_ui PUBLIC src ${ROOT}/boards/common)
 target_link_libraries(sg_ui PUBLIC sg_core lvgl)

@@ -82,12 +82,23 @@ int32_t sg_ui_px(int32_t n);
 typedef enum { SG_UI_FONT_SMALL, SG_UI_FONT_TEXT, SG_UI_FONT_TITLE, SG_UI_FONT_BIG, SG_UI_FONT_TINY } sg_ui_font_role;
 /* `density` 0: the usual sizes; anything else: the smaller ones. */
 const lv_font_t *sg_ui_font(int density, sg_ui_font_role role);
+/* The display face (third_party/fonts), for the eyebrow and the line of a view: the same sizes as sg_ui_font for
+ * SG_UI_FONT_SMALL, _TEXT and _TITLE (any other role: sg_ui_font's). A letter it does not have is drawn in the plain
+ * face, so whatever sg_ui_drawable lets through is drawn. */
+const lv_font_t *sg_ui_display_font(int density, sg_ui_font_role role);
+/* The plain face at the sizes a list of names may take, from the largest (step 0, the size of SG_UI_FONT_SMALL) down
+ * by one pixel of a 320x240 display a step; NULL past the smallest. Its digits are all as wide: numbers stand in
+ * columns. */
+#define SG_UI_LIST_SIZES 7
+const lv_font_t *sg_ui_list_font(unsigned step);
 /* A text made drawable as a name is: one code point for each code point, a letter the font lacks a question mark. */
 void sg_ui_drawable(char *out, size_t cap, const char *text);
 
 /* The font, built into the program (third_party/fonts): no file to find on the device. */
 extern const unsigned char sg_font_ttf[];
 extern const size_t sg_font_ttf_len;
+extern const unsigned char sg_display_ttf[];
+extern const size_t sg_display_ttf_len;
 
 /* A display that draws into memory: `rgb` receives width*height*3 bytes after every lv_refr_now. */
 lv_display_t *sg_backend_headless(int32_t width, int32_t height, uint8_t *rgb);
