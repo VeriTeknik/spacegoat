@@ -93,7 +93,12 @@ static int json_scan(const char *body, size_t body_len, const char *key, char *o
     }
     skip_space(&c);
     if (c.p >= c.end) return 0;
-    if (*c.p == '}') return found;
+    if (*c.p == '}') {
+      /* The object is the whole body: nothing but white space may follow it. */
+      c.p++;
+      skip_space(&c);
+      return c.p == c.end ? found : 0;
+    }
     if (*c.p != ',') return 0;
     c.p++;
   }
