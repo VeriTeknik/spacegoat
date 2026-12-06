@@ -136,6 +136,8 @@ static void *sound(void *arg) {
 
 void sg_tone_device(const char *name) {
   size_t i, len = name ? strlen(name) : 0;
+  /* Whatever was named before, what is said here is the default output unless a good name is given now. */
+  memcpy(device, "default", sizeof "default");
   if (!len) return;
   if (len >= sizeof device) {
     fprintf(stderr, "sg: the sound device name is too long; the default output is used\n");
