@@ -434,12 +434,18 @@ void sg_net_state_line(char *out, size_t cap) {
 int sg_net_command(const char *line, char *secret_line, size_t cap) {
   int i;
   if (cap) secret_line[0] = 0;
-  if (state_fd < 0) return 0;
+  if (state_fd < 0) {
+    fprintf(stderr, "sg-cards: no state directory of its own: the door and the senders cannot change\n");
+    return 0;
+  }
   if (strcmp(line, "net on") == 0 || strcmp(line, "net off") == 0) {
     int want = line[5] == 'n';
     /* Kept first: a setting that could not be written does not take effect, so that what is on the disk and what
      * is done are the same after a restart. */
-    if (save_file("net", want ? "on\n" : "off\n") != 0) return 0;
+    if (save_file("net", want ? "on\n" : "off\n") != 0) {
+      fprintf(stderr, "sg-cards: the door could not be %s: its setting cannot be saved\n", want ? "opened" : "closed");
+      return 0;
+    }
     is_open = want;
     /* At once, both ways: the display that asked is there, and the state it is told next says what came of it. */
     if (!want) close_door();
@@ -475,6 +481,7 @@ int sg_net_command(const char *line, char *secret_line, size_t cap) {
     s->last_ms = wall_ms(); /* 0 when the time is not known yet: then nothing is taken, and the floor is laid when it is */
     if (s->last_ms == 0) floor_set = 0;
     if (save_senders() != 0) {
+      fprintf(stderr, "sg-cards: no sender was added: the senders cannot be saved\n");
       sg_wipe(s, sizeof *s);
       return 0;
     }
@@ -491,6 +498,7 @@ int sg_net_command(const char *line, char *secret_line, size_t cap) {
         sender kept = senders[i];
         sg_wipe(&senders[i], sizeof senders[i]);
         if (save_senders() != 0) {
+          fprintf(stderr, "sg-cards: the sender was not removed: the senders cannot be saved\n");
           senders[i] = kept; /* not removed from the disk: not removed */
           sg_wipe(&kept, sizeof kept);
           return 0;
