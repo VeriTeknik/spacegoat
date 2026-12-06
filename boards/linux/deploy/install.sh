@@ -52,10 +52,12 @@ fi
 if [ "$setup" = 1 ]; then
   # Looked at before anything is installed, so that a machine that cannot have the setup network is left as it was.
   [ -x "$here/build-drm/sg-setup" ] || { echo "build first: $here/build-drm/sg-setup is missing" >&2; exit 2; }
-  [ -x /usr/bin/nmcli ] && [ -x /usr/sbin/nft ] && [ -x /usr/sbin/hostapd ] && [ -x /usr/sbin/dnsmasq ] && [ -x /usr/sbin/iw ] &&
-    [ -d /etc/polkit-1/rules.d ] || {
+  if ! { [ -x /usr/bin/nmcli ] && [ -x /usr/sbin/nft ] && [ -x /usr/sbin/hostapd ] && [ -x /usr/sbin/dnsmasq ] && [ -x /usr/sbin/iw ] &&
+         [ -d /etc/polkit-1/rules.d ]; }; then
     echo "stop: the setup network needs NetworkManager (nmcli), hostapd, dnsmasq, nft, iw and polkit on this machine:" >&2
-    echo "  apt install hostapd dnsmasq-base nftables iw   (hostapd's own service stays off; it is not used)" >&2; exit 1; }
+    echo "  apt install hostapd dnsmasq-base nftables iw   (hostapd's own service stays off; it is not used)" >&2
+    exit 1
+  fi
   # A setup service that is running would go on with the program it started with, and an older one with the way it
   # opened its network (some of it is removed below). It is stopped here, under its own unit as it is now, so that
   # its own way of closing runs, before any file of this install is replaced; it is started again on the new build at
