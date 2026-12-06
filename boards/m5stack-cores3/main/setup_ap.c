@@ -245,7 +245,8 @@ static esp_err_t save_post(httpd_req_t *req) {
     int n = httpd_req_recv(req, body + got, req->content_len - got);
     if (n <= 0) { sg_wipe(body, sizeof body); return ESP_FAIL; }
     got += (size_t)n;
-    if (got < req->content_len && esp_timer_get_time() > until) { sg_wipe(body, sizeof body); return ESP_FAIL; }
+    /* Checked after every receive, the last one too: a body whose last bytes came after the deadline is refused. */
+    if (esp_timer_get_time() > until) { sg_wipe(body, sizeof body); return ESP_FAIL; }
   }
   body[got] = 0;
   if (!own_host(req) || !own_origin(req)) { sg_wipe(body, sizeof body); return refuse(req, "403 Forbidden", "forbidden"); }
