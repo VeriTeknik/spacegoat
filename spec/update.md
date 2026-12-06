@@ -46,7 +46,7 @@ A manifest is a JSON object with exactly these nine fields, all required, and no
 
 - `artifact.sha256` and `artifact.size` describe the file as the device receives it. For `rauc-bundle` that is the whole bundle; for `esp-app` it is the application image with its boot signature already appended. The file is signed for booting first, and the manifest then carries the digest of the signed file.
 - `securityFix` is inside the signature: the hub service cannot call a release a security fix on its own.
-- A greater counter includes every security fix of every smaller counter. A fix released from an older branch that lacks some of them cannot take a greater counter.
+- A greater counter includes every security fix of every smaller counter of the same family and model. A fix released from an older branch that lacks some of them cannot take a greater counter.
 - `chipSecurityVersion` is the anti-rollback number the image itself carries for the chip of an `esp-app` board. It is in the manifest so that it is signed and visible; it rises only for a fix that must forbid older images on the chip for good, and the chip allows it to rise at most 16 times in a device's life. A device makes no decision by it in this version beyond the form check of section 4.
 - `publishedAt` is checked only as the table says. A device never compares it with its clock.
 
@@ -229,7 +229,7 @@ A device that sees a hint asks the release endpoint (section 7) at its next free
 - `lastFailed` is empty or less than the hint's counter.
 
 It never installs on the hint alone: what it installs is decided by section 4 on the envelope the release endpoint returns.
-A device runs one update attempt at a time: an attempt begins with the request to the release endpoint and ends when the device starts the installed image (section 5, installing, step 5) or when it stops without installing (a result of section 4 other than `ok`, a file that failed, or an abandoned download). A hint seen while an attempt runs starts nothing; when the attempt ends, the device judges the latest hint it has seen by the rules above.
+A device runs one update attempt at a time: an attempt begins with the request to the release endpoint and ends when the device starts the installed image (section 5, installing, step 5) or when it ends in any other way without starting a new image (an answer of section 7 with no envelope, a result of section 4 other than `ok`, a file that failed, an abandoned download, a write or an installer that failed). A hint seen while an attempt runs starts nothing; when the attempt ends, the device judges the latest hint it has seen by the rules above.
 After an attempt for a hint that did not end in an installation, the device does not ask again for the same counter for 60 minutes; a hint with a different counter is asked about as soon as no attempt is running.
 
 A hub has no status request: the hub service puts the same field, under the same rules, in the `200` body of its answer to an ingest request ([`protocol.md`](protocol.md) section 10), beside `accepted`, `duplicates` and `lastSeq`.
@@ -334,7 +334,6 @@ A device has at most one report out at a time, and a report always carries the s
 | `429`, `503`, anything else | Not now |
 
 The hub service records the report and shows it.
-It keeps the report with the latest signed timestamp ([`protocol.md`](protocol.md) section 5) for each device: a report whose timestamp is earlier than that of the report it holds is answered `204` and not recorded, so a request delayed in the network never replaces newer values.
 It is the device's own claim, and the hub service trusts it for nothing but display, the statistics of a staged rollout, and the choice of which of the device's own signed releases to offer and hint (sections 6 and 7).
 A device that reports falsely there can only withhold updates from itself: whatever it is offered, it still judges by section 4.
 
@@ -342,7 +341,7 @@ A device that reports falsely there can only withhold updates from itself: whate
 
 - A **family** is the kind of device: `gosterge`, a display device ([`device.md`](device.md)), or `hub`, a hub ([`protocol.md`](protocol.md)).
 - A **model** is a recipe of hardware and image, for example `cores3` (an ESP32-S3 display board, `esp-app`), `rpi-display` (a Raspberry Pi 4 or 5 display, `rauc-bundle`) or `rpi-hub` (a Raspberry Pi hub, `rauc-bundle`). One model may cover several hardware revisions; when their images differ, they are different models. A new model is a new recipe, not a new contract.
-- Every model installs exactly one `artifact.format`: `cores3` installs `esp-app`, `rpi-display` and `rpi-hub` install `rauc-bundle`. A release for a model names that format; one that names the other is `wrong_model` (section 4, step 6), so a file is never handed to an installer of the other format.
+- Every model installs exactly one `artifact.format`, for example `esp-app` for `cores3` and `rauc-bundle` for `rpi-display` and `rpi-hub`. A release for a model names that format; one that names the other is `wrong_model` (section 4, step 6), so a file is never handed to an installer of the other format.
 - A device knows its family, its model and its model's format from its own image, never from the hub service.
 - For a `rauc-bundle`, the bundle's RAUC `compatible` equals the manifest's `model`, and the installer refuses a bundle whose `compatible` is not the device's model. This is a second check under the bundle's own signature, after section 4.
 - A device never installs a release of another family (`wrong_family`) or another model (`wrong_model`).
