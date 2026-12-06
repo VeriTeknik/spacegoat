@@ -13,6 +13,7 @@
 #include <linux/kd.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,9 +37,10 @@ static int tty_fd = -1;
 static char button_name[96], touch_name[96];
 static int32_t touch_range[4];
 static int have_touch_range;
-/* When the loop last finished a turn, and whether the watcher blanked the screen since. */
-static volatile uint32_t turned_ms;
-static volatile sig_atomic_t blanked;
+/* When the loop last finished a turn, and whether the watcher blanked the screen since. Read and written by both
+ * threads: atomics, so that neither reads a value the other is halfway through writing. */
+static atomic_uint_least32_t turned_ms;
+static atomic_int blanked;
 #define STALLED_MS 3000u
 
 static void on_signal(int sig) {
@@ -88,9 +90,10 @@ static void *watcher(void *arg) {
   (void)arg;
   for (;;) {
     usleep(500000);
-    if (turned_ms && tick_ms() - turned_ms > STALLED_MS && !blanked) {
+    uint32_t turned = atomic_load(&turned_ms);
+    if (turned && tick_ms() - turned > STALLED_MS && !atomic_load(&blanked)) {
       sg_backend_drm_blank();
-      blanked = 1;
+      atomic_store(&blanked, 1);
     }
   }
   return NULL;
@@ -192,7 +195,7 @@ int main(int argc, char **argv) {
   }
   sg_input_open(lv_display_get_horizontal_resolution(disp), lv_display_get_vertical_resolution(disp), button_name[0] ? button_name : NULL,
                 touch_name[0] ? touch_name : NULL, have_touch_range ? touch_range : NULL);
-  turned_ms = tick_ms();
+  atomic_store(&turned_ms, tick_ms());
   if (pthread_create(&watch, NULL, watcher, NULL) == 0) pthread_detach(watch);
   sg_app_start(&config);
   notify("READY=1");
@@ -200,9 +203,8 @@ int main(int argc, char **argv) {
   while (!stopping && !sg_app_finished()) {
     sg_raw_input input = sg_input_poll();
     uint32_t now;
-    if (blanked) {
+    if (atomic_exchange(&blanked, 0)) {
       /* The watcher made the screen black while this loop stood still: whatever is true now is drawn anew. */
-      blanked = 0;
       sg_ui_forget();
       sg_backend_drm_redrawn();
     }
@@ -216,7 +218,7 @@ int main(int argc, char **argv) {
       sg_input_shown();
     }
     now = tick_ms();
-    turned_ms = now ? now : 1;
+    atomic_store(&turned_ms, now ? now : 1);
     if (now - last_alive >= 2000u) {
       notify("WATCHDOG=1");
       last_alive = now;
