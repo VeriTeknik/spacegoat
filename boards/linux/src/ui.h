@@ -100,7 +100,11 @@ extern const size_t sg_font_ttf_len;
 extern const unsigned char sg_display_ttf[];
 extern const size_t sg_display_ttf_len;
 
-/* A display that draws into memory: `rgb` receives width*height*3 bytes after every lv_refr_now. */
+/* The largest width or height a runner takes for a display in memory or a window: every product of the two (and four
+ * bytes a pixel) then fits in 32 bits. */
+#define SG_UI_SIDE_MAX 4096
+/* A display that draws into memory: `rgb` receives width*height*3 bytes after every lv_refr_now. NULL for a side
+ * outside 1 to SG_UI_SIDE_MAX. */
 lv_display_t *sg_backend_headless(int32_t width, int32_t height, uint8_t *rgb);
 /* The machine's own screen (Linux, DRM/KMS). NULL when there is none to be had. Never waits for the kernel. */
 lv_display_t *sg_backend_drm(void);

@@ -64,7 +64,7 @@ int main(int argc, char **argv) {
   }
   /* An option left without its value (a last "--ca" names no file) is refused: running on another trust, or other
    * settings, than the ones asked for would be worse than not running. */
-  if (i != argc || !config.state_dir[0] || !config.hub.origin[0] || w < 320 || h < 240) {
+  if (i != argc || !config.state_dir[0] || !config.hub.origin[0] || w < 320 || h < 240 || w > SG_UI_SIDE_MAX || h > SG_UI_SIDE_MAX) {
     fprintf(stderr, "usage: %s --state DIR --hub https://host[:port] [--ca FILE] [--lang en] [--size WxH]\n", argv[0]);
     return 2;
   }

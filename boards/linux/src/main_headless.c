@@ -85,11 +85,11 @@ int main(int argc, char **argv) {
   }
   /* An option left without its value (a last "--ca" names no file) is refused: running on another trust, or other
    * settings, than the ones asked for would be worse than not running. */
-  if (i != argc || !config.state_dir[0] || !config.hub.origin[0] || w < 320 || h < 240) {
+  if (i != argc || !config.state_dir[0] || !config.hub.origin[0] || w < 320 || h < 240 || w > SG_UI_SIDE_MAX || h > SG_UI_SIDE_MAX) {
     fprintf(stderr, "usage: %s --state DIR --hub https://host[:port] [--ca FILE] [--cards SOCKET] [--views LINE] [--lang en] [--size WxH] [--shots DIR]\n", argv[0]);
     return 2;
   }
-  rgb = calloc((size_t)(w * h), 3);
+  rgb = calloc((size_t)w * (size_t)h, 3);
   if (!rgb || sg_hub_global_init() != 0) return 2;
   lv_init();
   lv_tick_set_cb(tick_ms);
