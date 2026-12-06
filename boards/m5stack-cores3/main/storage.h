@@ -15,7 +15,8 @@ typedef enum { SG_KEY_SEED, SG_KEY_DEVICE_ID, SG_KEY_CODE, SG_KEY_SSID, SG_KEY_W
 #define SG_STORE_FAULT (-2)
 
 esp_err_t sg_store_init(void);
-/* True when stored secrets are encrypted at rest. False: development mode, said on every screen. */
+/* True when stored secrets are known to be encrypted at rest. False: development mode, said on every screen. Always
+ * false for now: SG_SECURE_STORAGE has not been exercised on a board (see the board README). */
 bool sg_store_is_secure(void);
 /* Reads a value into `out` (NUL-terminated for text). Returns its length; SG_STORE_ABSENT when there is no such
  * value; SG_STORE_FAULT when storage could not be read or the value does not fit. The two are told apart because

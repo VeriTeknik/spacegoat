@@ -11,10 +11,11 @@
 
 static const char *const names[] = {"seed", "device_id", "code", "ssid", "wifi_pass", "lang", "confirmed"};
 
-/* The project option promises encryption; the ESP-IDF option is what provides it. One without the other would
- * take the warning banner off a device whose secrets are still plain text. */
-#if defined(CONFIG_SG_SECURE_STORAGE) && !defined(CONFIG_NVS_ENCRYPTION)
-#error "CONFIG_SG_SECURE_STORAGE needs CONFIG_NVS_ENCRYPTION=y and a key protection scheme; see the board README"
+/* The project option promises encryption with the key held by the HMAC peripheral; ESP-IDF's options are what
+ * provide it. The other key protection scheme keeps the keys in a flash partition that is plain text without flash
+ * encryption, so it is refused here rather than taken for the same thing. */
+#if defined(CONFIG_SG_SECURE_STORAGE) && (!defined(CONFIG_NVS_ENCRYPTION) || !defined(CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC))
+#error "CONFIG_SG_SECURE_STORAGE needs CONFIG_NVS_ENCRYPTION=y and CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y; see the board README"
 #endif
 
 esp_err_t sg_store_init(void) {
@@ -30,11 +31,10 @@ esp_err_t sg_store_init(void) {
 }
 
 bool sg_store_is_secure(void) {
-#if defined(CONFIG_SG_SECURE_STORAGE) && defined(CONFIG_NVS_ENCRYPTION)
-  return true;
-#else
+  /* Never true yet, whatever the build options say. With them, nvs_flash_init() should open the partition under the
+   * HMAC-derived keys, but that has not been seen on a board: until it has, the banner stays, because a banner that
+   * goes away on a promise is worse than one that stays on a fact (see the board README). */
   return false;
-#endif
 }
 
 int sg_store_get(sg_store_key key, void *out, size_t cap) {

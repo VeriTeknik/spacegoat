@@ -47,8 +47,9 @@ None of it is written to the console: the radio driver, which would print the ne
 ## `SG_SECURE_STORAGE`
 
 It stands for NVS encryption with keys derived from an HMAC key held in an eFuse block (ESP-IDF's HMAC-based NVS encryption).
-The option does not switch that on by itself: the build also needs `CONFIG_NVS_ENCRYPTION=y` and `CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y` (with its eFuse key id) in its sdkconfig, and refuses to compile without the first.
-The warning banner goes away only when both the project option and ESP-IDF's encryption are on.
+The option does not switch that on by itself: the build also needs `CONFIG_NVS_ENCRYPTION=y` and `CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y` (with its eFuse key id) in its sdkconfig, and refuses to compile without either.
+The other key protection scheme ESP-IDF offers, keys in a flash partition, is refused: without flash encryption that partition is plain text.
+**The warning banner stays even with the option on.** The firmware does not yet claim encrypted storage, because that has not been seen on a board; it will once it has.
 Two things to know before turning it on:
 
 - **It is not reversible.** The first start writes a key to an eFuse block; the block is used up for good.
@@ -79,7 +80,7 @@ If the erase fails the device says so and does not restart.
 
 ## Known limits
 
-- Storage is not encrypted on the development board (see above).
+- Storage is not encrypted on the development board, and no build of this firmware says its storage is encrypted: `SG_SECURE_STORAGE` has not been exercised on a board, so the banner stays with it too (see above).
 - The status of version 1 carries no list of all services, no quiet hours and no volume: the screen shows a count when all is calm, the sounds have one volume, and a critical headline at night sounds until someone touches the screen.
 - The alerts are tones. Spoken phrases are not here yet.
 - The screen fonts hold Latin letters, Turkish included. Any other character in a company or service name is shown as `?`.
