@@ -32,6 +32,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -575,6 +576,9 @@ int main(int argc, char **argv) {
   const char *to = NULL, *net_sender = NULL, *secret_file = NULL;
   uint8_t secret[SG_CARDNET_SECRET_LEN];
 
+  /* A service that closes the connection before the request is written makes the write fail, and this command
+   * says so with its own exit code: it is not ended by the signal such a write raises. */
+  signal(SIGPIPE, SIG_IGN);
   if (!path || !path[0]) path = "/run/spacegoat/cards.sock";
   /* The three that say "over the network" come first. */
   while (argc >= 3 && strncmp(argv[1], "--", 2) == 0) {
