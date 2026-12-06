@@ -369,6 +369,16 @@ static void test_review(void) {
       CHECK_INT(e.view, SG_VIEW_UNEXPECTED);
       CHECK_STR(e.code, "ACDEFGHJ");
     }
+    {
+      /* A 401 is judged by its status alone, as in the status and views answers: its body is never read, so its
+       * length does not matter and the first one still asks for the clock. */
+      sg_enroll e = pending_at(0);
+      sg_enroll_reply r;
+      r.transport = SG_TRANSPORT_OK; r.http_status = 401; r.body = big; r.body_len = sizeof big;
+      CHECK_INT(sg_enroll_on_reply(&e, &r, 10, 0), SG_ENROLL_KEEP);
+      CHECK_INT(sg_enroll_next(&e, 10, 1), SG_ENROLL_NEED_CLOCK);
+      CHECK_STR(e.code, "ACDEFGHJ");
+    }
   }
   CHECK_INT(sg_parse_utc("1969-12-31T23:59:59Z"), 0);
   CHECK_INT(sg_parse_utc("2026-12-01T10:15:60Z"), 0);

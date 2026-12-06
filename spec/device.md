@@ -47,7 +47,7 @@ X-VT-Signature: <protocol.md section 5, signed with the device key>
 - The body is at most 1024 bytes and has exactly these two fields. No query string.
 - The signature is checked with the key in the body: it proves only that the sender holds that key.
 - The timestamp must be within 300 seconds of the service's clock. A device does not send a request before its clock is set.
-- The device repeats the same request while it waits, every 10 seconds.
+- The device repeats the request while it waits, every 10 seconds: the same code and the same body, but each time with the current timestamp and a new signature. A pending request lives for 15 minutes, longer than one timestamp is believed, so a request sent again byte for byte would soon be refused.
 - A device talks to one origin, over TLS with the server certificate verified, and never follows a redirect.
 
 | Answer | Meaning | What the device does |
@@ -55,10 +55,10 @@ X-VT-Signature: <protocol.md section 5, signed with the device key>
 | `202 {"status":"pending","expiresAt":"<UTC time>"}` | The request is held until that time | Shows the code and the fingerprint; asks again in 10 seconds with the same code |
 | `200 {"status":"enrolled","deviceId":"<uuid>"}` | The key is paired | Stores the id, forgets the code |
 | `409 {"error":"new_code_required"}` | Another request holds this code | Makes a new code. The first is tried at once; further ones wait as for 503 |
-| `401` | Not accepted. The service does not say why | Sets its clock again and tries once; after a second 401 in a row it says it is refused and asks again every 5 minutes |
+| `401`, whatever its body | Not accepted. The service does not say why | Sets its clock again and tries once; after a second 401 in a row it says it is refused and asks again every 5 minutes. The body is not read, so its length does not matter (as for the status and views answers, 7.2 and 7.7) |
 | `404` | The service does not offer pairing | Waits and asks again, as for 503 |
 | `429`, `503` | Busy | Waits and asks again: 10 seconds, doubling to 5 minutes, with a random addition of at most a quarter |
-| anything else, or a body over 512 bytes | Unexpected | As for 503 |
+| anything else, or a body over 512 bytes with any other status | Unexpected | As for 503 |
 
 A pending request expires after 15 minutes.
 The device does not change its code then: its next request starts the request again under the same code.
