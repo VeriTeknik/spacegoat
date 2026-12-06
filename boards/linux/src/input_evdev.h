@@ -15,4 +15,9 @@ sg_raw_input sg_input_poll(void);
 /* A different screen is on the glass from now: inputs made before it (a hold aside) are its predecessor's, and are
  * not returned. */
 void sg_input_shown(void);
+/* The screen was black (the watcher blanked it while the loop stood still) and is drawn again from now. Nothing made
+ * before this moment is ever returned, a hold neither: what is still in the kernel's buffer is known by its time
+ * stamp, what was already read by the moment it was made, and a key, button or finger still held from before is
+ * spent, so its release and its five seconds are nothing. */
+void sg_input_blanked(void);
 #endif

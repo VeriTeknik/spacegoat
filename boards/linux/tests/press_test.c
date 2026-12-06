@@ -113,6 +113,52 @@ int main(void) {
     CHECK(KIND(sg_press_queue_pop(&q)) == SG_RAW_NONE);
   }
 
+  {
+    /* The screen was black (the loop stood still and its watcher blanked it): nothing made before it was drawn again
+     * is taken, a hold neither, also what is read from the kernel only later. */
+    sg_press_queue q;
+    sg_raw_input select = {SG_RAW_SELECT, 0, 0}, hold = {SG_RAW_HOLD, 0, 0}, touch = {SG_RAW_TOUCH, 7, 8};
+    memset(&q, 0, sizeof q);
+    sg_press_queue_push(&q, select, 100);
+    sg_press_queue_push(&q, hold, 110);
+    sg_press_queue_blanked(&q, 200);
+    sg_press_queue_push(&q, hold, 150); /* read late, made during the blank */
+    sg_press_queue_push(&q, select, 199);
+    sg_press_queue_push(&q, touch, 200);
+    CHECK(KIND(sg_press_queue_pop(&q)) == SG_RAW_TOUCH);
+    CHECK(KIND(sg_press_queue_pop(&q)) == SG_RAW_NONE);
+    /* A later screen does not bring them back. */
+    sg_press_queue_shown(&q, 150);
+    sg_press_queue_push(&q, hold, 190);
+    CHECK(KIND(sg_press_queue_pop(&q)) == SG_RAW_NONE);
+  }
+  {
+    /* Something held down from before the screen came back is spent: its release, its hold and its five seconds are
+     * nothing. What comes down after is a press as any other. */
+    memset(&p, 0, sizeof p);
+    CHECK(KIND(sg_press_touch(&p, 1, 10, 10, 100)) == SG_RAW_NONE);
+    sg_press_void_before(&p, 200);
+    CHECK(KIND(sg_press_touch(&p, 1, 10, 10, 250)) == SG_RAW_NONE);
+    CHECK(KIND(sg_press_touch(&p, 0, 10, 10, 300)) == SG_RAW_NONE);
+    CHECK(KIND(sg_press_touch(&p, 1, 10, 10, 400)) == SG_RAW_NONE);
+    sg_press_void_before(&p, 200);
+    CHECK(KIND(sg_press_touch(&p, 0, 10, 10, 500)) == SG_RAW_TOUCH);
+    memset(&p, 0, sizeof p);
+    CHECK(KIND(sg_press_button(&p, 1, 100)) == SG_RAW_NONE);
+    sg_press_void_before(&p, 200);
+    CHECK(KIND(sg_press_tick(&p, 6000)) == SG_RAW_NONE);
+    CHECK(KIND(sg_press_button(&p, 0, 6100)) == SG_RAW_NONE);
+    memset(&p, 0, sizeof p);
+    CHECK(KIND(sg_press_keyboard(&p, SG_KEYC_HOLD, 1, 100)) == SG_RAW_NONE);
+    sg_press_void_before(&p, 200);
+    CHECK(KIND(sg_press_keyboard(&p, SG_KEYC_HOLD, 0, 6000)) == SG_RAW_NONE);
+    /* Nothing held: nothing to spend, and the next press is not touched. */
+    memset(&p, 0, sizeof p);
+    sg_press_void_before(&p, 200);
+    CHECK(KIND(sg_press_button(&p, 1, 300)) == SG_RAW_NONE);
+    CHECK(KIND(sg_press_button(&p, 0, 400)) == SG_RAW_BUTTON_SHORT);
+  }
+
   /* Five seconds is never a choice, even when nobody looked at the clock while it was held. */
   memset(&p, 0, sizeof p);
   CHECK(KIND(sg_press_button(&p, 1, 0)) == SG_RAW_NONE);

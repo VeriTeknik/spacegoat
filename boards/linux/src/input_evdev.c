@@ -54,6 +54,9 @@ static int have_touch_range;
 static struct { char node[32]; long long made; } refused[REFUSED];
 static unsigned refused_next;
 static uint64_t next_scan_ms;
+/* When the screen was last drawn again after the watcher made it black (main_drm.c). Whatever came down before is
+ * spent, also when its events are read from the kernel only after that. */
+static uint64_t blank_floor_ms;
 
 static uint64_t now_ms(void) {
   struct timespec ts;
@@ -215,6 +218,8 @@ static sg_key_class class_of(unsigned code) {
 static void on_event(device *d, const struct input_event *e) {
   /* When it happened, by the kernel, on the same clock as now_ms(). */
   const uint64_t now = (uint64_t)e->input_event_sec * 1000u + (uint64_t)e->input_event_usec / 1000u;
+  /* Held since before the screen came back from black: nothing it does is an answer. */
+  sg_press_void_before(&d->press, blank_floor_ms);
   if (e->type == EV_SYN && e->code == SYN_DROPPED) {
     /* Events were lost, perhaps the release of what is held. What was held was not pressed, and nothing is
      * believed until the device has sent a whole report again. */
@@ -302,9 +307,17 @@ sg_raw_input sg_input_poll(void) {
       sg_press_drop(&d->press);
       continue;
     }
+    sg_press_void_before(&d->press, blank_floor_ms);
     push(sg_press_tick(&d->press, now), now);
   }
   return sg_press_queue_pop(&queue);
 }
 
 void sg_input_shown(void) { sg_press_queue_shown(&queue, now_ms()); }
+
+void sg_input_blanked(void) {
+  int i;
+  blank_floor_ms = now_ms();
+  sg_press_queue_blanked(&queue, blank_floor_ms);
+  for (i = 0; i < MAX_DEVICES; i++) sg_press_void_before(&devices[i].press, blank_floor_ms);
+}

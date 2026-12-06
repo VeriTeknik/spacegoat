@@ -203,8 +203,12 @@ int main(int argc, char **argv) {
   while (!stopping && !sg_app_finished()) {
     sg_raw_input input = sg_input_poll();
     uint32_t now;
-    if (atomic_exchange(&blanked, 0)) {
-      /* The watcher made the screen black while this loop stood still: whatever is true now is drawn anew. */
+    int unblanked = atomic_exchange(&blanked, 0);
+    if (unblanked) {
+      /* The watcher made the screen black while this loop stood still: whatever is true now is drawn anew. What was
+       * pressed meanwhile was pressed on a black screen and answers nothing, the reset question above all: the input
+       * of this turn is dropped here, and the rest once the new frame is on the glass (below). */
+      input.kind = SG_RAW_NONE;
       sg_ui_forget();
       sg_backend_drm_redrawn();
     }
@@ -212,6 +216,7 @@ int main(int argc, char **argv) {
     lv_timer_handler();
     /* Painted before the next input is read: an input is an answer to what is on the glass. */
     lv_refr_now(disp);
+    if (unblanked) sg_input_blanked();
     /* A different screen is on the glass now: what was pressed before it was an answer to the one that went. */
     if (strcmp(sg_app_screen_key(), drawn) != 0) {
       snprintf(drawn, sizeof drawn, "%s", sg_app_screen_key());

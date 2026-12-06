@@ -168,6 +168,8 @@ sg_raw_input sg_press_queue_pop(sg_press_queue *q) {
     uint64_t at = q->at_ms[q->head];
     q->head = (q->head + 1) % SG_PRESS_QUEUE;
     q->count--;
+    /* Made while the screen was black: an answer to nothing, a hold neither. */
+    if (at < q->blank_ms) continue;
     if (in.kind == SG_RAW_HOLD || at >= q->shown_ms) return in;
   }
   return none();
@@ -207,4 +209,13 @@ int sg_touch_range_parse(const char *text, int32_t out[4]) {
   while (*text == ' ' || *text == '\t') text++;
   if (*text || out[0] == out[1] || out[2] == out[3]) return -1;
   return 0;
+}
+
+void sg_press_queue_blanked(sg_press_queue *q, uint64_t now_ms) {
+  if (now_ms > q->blank_ms) q->blank_ms = now_ms;
+  sg_press_queue_shown(q, now_ms);
+}
+
+void sg_press_void_before(sg_press *p, uint64_t floor_ms) {
+  if (p->down && p->since_ms < floor_ms) p->spent = 1;
 }

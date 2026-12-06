@@ -51,6 +51,7 @@ typedef struct {
   uint64_t at_ms[SG_PRESS_QUEUE];
   unsigned head, count;
   uint64_t shown_ms; /* when the screen that is up now was put on the glass */
+  uint64_t blank_ms; /* when the screen came back after it was made black: nothing made before is taken, a hold neither */
 } sg_press_queue;
 void sg_press_queue_push(sg_press_queue *q, sg_raw_input in, uint64_t at_ms);
 /* The next input that answers the screen that is up, or SG_RAW_NONE. */
@@ -58,6 +59,11 @@ sg_raw_input sg_press_queue_pop(sg_press_queue *q);
 /* A new screen is on the glass since `now_ms`: what was made before it answers the screen that went, and is not
  * taken. A hold is the exception: it opens the menu from any screen, and five seconds are not asked twice. */
 void sg_press_queue_shown(sg_press_queue *q, uint64_t now_ms);
+/* The screen was black and is drawn again since `now_ms`: what was made before was made on no screen at all, and is
+ * not taken, a hold neither (a hold opens the menu, where the reset question is). Holds for every later pop. */
+void sg_press_queue_blanked(sg_press_queue *q, uint64_t now_ms);
+/* Something that came down before `floor_ms` and is still held is spent: its release and its hold are nothing. */
+void sg_press_void_before(sg_press *press, uint64_t floor_ms);
 /* What an input means on the screen that is up (spec/device.md, section 8.1). `hit`: for a touch, 1 on the primary
  * button, 2 on the secondary, 0 elsewhere. `focus_secondary` is the caller's: moved here, reset by the caller when
  * the screen changes. */
