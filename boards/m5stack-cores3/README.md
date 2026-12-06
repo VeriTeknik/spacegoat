@@ -22,7 +22,7 @@ idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.local" build
 idf.py -p <port> flash monitor
 ```
 
-`CONFIG_SG_HUB_URL` has no default: the build stops without it, and it stops for anything that is not `https://host[:port]`.
+`CONFIG_SG_HUB_URL` has no default: the build stops without it, and it stops for anything that is not `https://host[:port]`: a host name or address of dot-separated labels, a port from 1 to 65535.
 The device talks to that one origin, verifies its certificate against the built-in root store, and follows no redirect.
 
 | Option | What it does |

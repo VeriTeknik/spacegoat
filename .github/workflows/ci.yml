@@ -118,13 +118,16 @@ jobs:
           . "$IDF_PATH/export.sh" >/dev/null
           printf 'CONFIG_SG_HUB_URL="https://hub.example.invalid"\n' > sdkconfig.ci
           idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci" build
+      - name: The hub origin rule takes https://host[:port] and nothing else
+        working-directory: boards/m5stack-cores3
+        run: cmake -P tests/hub_url_test.cmake
       - name: A build without a hub origin, or with a plain-HTTP one, is refused
         working-directory: boards/m5stack-cores3
         shell: bash
         run: |
           set -u
           . "$IDF_PATH/export.sh" >/dev/null
-          for origin in "" "http://hub.example.invalid" "https://hub.example.invalid/path"; do
+          for origin in "" "http://hub.example.invalid" "https://hub.example.invalid/path" "https://hub.example.invalid:65536" "https://-"; do
             rm -rf build-refuse sdkconfig.refuse
             printf 'CONFIG_SG_HUB_URL="%s"\n' "$origin" > sdkconfig.refuse
             if idf.py -B build-refuse -D SDKCONFIG=build-refuse/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.refuse" reconfigure >/dev/null 2>&1; then

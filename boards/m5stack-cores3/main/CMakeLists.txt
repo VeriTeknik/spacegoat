@@ -13,8 +13,11 @@ idf_component_register(
   EMBED_TXTFILES ${embed})
 
 # The hub origin is checked when the project is configured: a device must never be built to talk plain HTTP.
+# The rule is in hub_url.cmake, where tests/hub_url_test.cmake checks it.
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
-  if(NOT CONFIG_SG_HUB_URL MATCHES "^https://[A-Za-z0-9.-]+(:[0-9]+)?$")
-    message(FATAL_ERROR "CONFIG_SG_HUB_URL must be set to https://host[:port] without a path (got: '${CONFIG_SG_HUB_URL}')")
+  include("${CMAKE_CURRENT_LIST_DIR}/hub_url.cmake")
+  sg_hub_url_valid("${CONFIG_SG_HUB_URL}" sg_hub_url_ok)
+  if(NOT sg_hub_url_ok)
+    message(FATAL_ERROR "CONFIG_SG_HUB_URL must be set to https://host[:port] without a path, the port 1 to 65535 (got: '${CONFIG_SG_HUB_URL}')")
   endif()
 endif()
