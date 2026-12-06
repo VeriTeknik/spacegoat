@@ -26,7 +26,7 @@ What is here:
 cmake -S . -B build && cmake --build build       # tests and the headless runner
 ./build/shots [out-dir]                          # every screen, four sizes, both languages; fails if one does not fit
 ./build/store_test
-./build/view_leave_test                          # a view left for every screen and back, 800 times: LVGL logs no error
+./build/view_leave_test                          # a view left for every screen and back, 800 times: LVGL logs no error (Linux; elsewhere it may say SKIPPED)
 cmake -S . -B build-sdl -DSG_BACKEND=sdl && cmake --build build-sdl
 ./build-sdl/sg-display-sdl --state ~/.local/state/spacegoat-display --hub https://hub.example
 ```

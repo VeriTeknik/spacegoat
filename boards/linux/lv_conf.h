@@ -13,6 +13,8 @@
 #define LV_TINY_TTF_CACHE_GLYPH_CNT 256
 #define LV_USE_LOG 1
 #define LV_LOG_PRINTF 0 /* a callback writes to standard error */
+/* That callback (src/lvgl_log.c), set by lv_init itself: nothing LVGL says is missed, lv_init's own lines included. */
+#define LV_LOG_PRINT_CB sg_lvgl_log_print
 #define LV_LOG_LEVEL LV_LOG_LEVEL_WARN
 #define LV_FONT_MONTSERRAT_14 1
 #ifdef SG_BACKEND_SDL

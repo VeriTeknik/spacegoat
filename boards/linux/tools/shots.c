@@ -1421,7 +1421,6 @@ int main(int argc, char **argv) {
   int failures = 0, lang, drawn = 0, dev;
   const char *last = "nothing";
   lv_init();
-  sg_lvgl_log_start();
   for (k = 0; k < sizeof sizes / sizeof sizes[0]; k++) {
     int w = sizes[k][0], h = sizes[k][1];
     uint8_t *rgb = calloc((size_t)(w * h), 3);

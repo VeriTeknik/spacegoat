@@ -23,7 +23,6 @@
 #include <unistd.h>
 
 #include "app.h"
-#include "lvgl_log.h"
 #include "ui.h"
 
 static uint32_t tick_ms(void) {
@@ -90,7 +89,6 @@ int main(int argc, char **argv) {
   rgb = calloc((size_t)(w * h), 3);
   if (!rgb || sg_hub_global_init() != 0) return 2;
   lv_init();
-  sg_lvgl_log_start();
   lv_tick_set_cb(tick_ms);
   disp = sg_backend_headless(w, h, rgb);
   if (!disp || sg_ui_create(disp, sg_font_ttf, sg_font_ttf_len) != 0) return 2;

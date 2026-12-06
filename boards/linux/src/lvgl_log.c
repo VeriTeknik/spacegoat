@@ -8,15 +8,12 @@
 /* LVGL draws and logs on the loop's thread only (LV_OS_NONE). */
 static unsigned errors;
 
-static void say(lv_log_level_t level, const char *text) {
+void sg_lvgl_log_print(lv_log_level_t level, const char *text) {
   /* Above error there is only LV_LOG_USER, which nothing here calls: counted too, rather than missed. */
-  if (level >= LV_LOG_LEVEL_ERROR) {
-    errors++;
-    fputs(SG_LVGL_ERROR_PREFIX, stderr);
-  }
-  fputs(text, stderr);
+  int error = level >= LV_LOG_LEVEL_ERROR;
+  if (error) errors++;
+  /* One write for the whole line, so that a line is never split by another writer's. */
+  fprintf(stderr, "%s%s", error ? SG_LVGL_ERROR_PREFIX : "", text);
 }
-
-void sg_lvgl_log_start(void) { lv_log_register_print_cb(say); }
 
 unsigned sg_lvgl_errors(void) { return errors; }

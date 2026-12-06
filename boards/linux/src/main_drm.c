@@ -27,7 +27,6 @@
 #include "app.h"
 #include "config.h"
 #include "input_evdev.h"
-#include "lvgl_log.h"
 #include "press.h"
 #include "tone_alsa.h"
 #include "ui.h"
@@ -173,7 +172,6 @@ int main(int argc, char **argv) {
 
   if (sg_hub_global_init() != 0) return 2;
   lv_init();
-  sg_lvgl_log_start();
   lv_tick_set_cb(tick_ms);
   disp = sg_backend_drm();
   if (!disp) {

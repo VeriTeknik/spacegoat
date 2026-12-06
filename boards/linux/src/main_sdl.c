@@ -10,7 +10,6 @@
 #include <string.h>
 
 #include "app.h"
-#include "lvgl_log.h"
 #include "ui.h"
 
 static sg_raw_input pending;
@@ -69,7 +68,6 @@ int main(int argc, char **argv) {
   if (sg_hub_global_init() != 0) return 2;
 
   lv_init();
-  sg_lvgl_log_start();
   lv_tick_set_cb(SDL_GetTicks);
   disp = lv_sdl_window_create(w, h);
   if (!disp || sg_ui_create(disp, sg_font_ttf, sg_font_ttf_len) != 0) return 2;
