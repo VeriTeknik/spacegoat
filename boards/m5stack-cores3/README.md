@@ -92,6 +92,7 @@ If the erase fails the device says so and does not restart.
 - The setup network's password is on the screen, a new one each time setup opens. Someone who can see the screen and is in range during the 15 minutes can make the device join a network of their choosing. The device still talks only to its hub service, over verified TLS, and pairing still needs the fingerprint to be confirmed.
 - A 401 does not say why: a revoked key and a wrong clock look the same.
 - There is no software update yet. The partition table already has two application slots for it.
+- An NVS partition that is full, or in a newer format than this firmware reads, is erased at start: the device starts as a new device with a new key, and its old pairing stays on the hub until a member revokes it in the panel.
 - When the network is changed through the setup form, the bytes of the old password stay in the flash page until the storage recycles it. Reset erases the whole partition and leaves nothing.
 - The setup network does not send DHCP option 114. It was tried: with a plain page address in it an iPhone (iOS 18) did not open the form at all, because that option must name an HTTPS service that answers in a set JSON form (RFC 8908), which a device without a certificate cannot offer. Phones find the form through their own connectivity probe, which is answered at once.
 - `SG_DEV_SETUP_TRACE` is a development option: it writes to the console what a phone asks the setup network for.
