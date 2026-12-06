@@ -79,7 +79,7 @@ int main(int argc, char **argv) {
       config.have_views = 1;
     }
     else if (strcmp(argv[i], "--lang") == 0) config.lang = strcmp(argv[i + 1], "en") == 0 ? SG_LANG_EN : SG_LANG_TR;
-    else if (strcmp(argv[i], "--size") == 0) sscanf(argv[i + 1], "%dx%d", &w, &h);
+    else if (strcmp(argv[i], "--size") == 0) { if (sscanf(argv[i + 1], "%5dx%5d", &w, &h) != 2) w = h = 0; } /* at most five digits a side: no overflow before the bounds check */
     else if (strcmp(argv[i], "--shots") == 0) shots = argv[i + 1];
     else i = argc; /* an option this program does not know: refused below, never skipped */
   }

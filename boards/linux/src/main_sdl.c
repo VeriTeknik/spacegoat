@@ -59,7 +59,7 @@ int main(int argc, char **argv) {
       memcpy(config.cards_socket, argv[i + 1], strlen(argv[i + 1]) + 1);
     }
     else if (strcmp(argv[i], "--lang") == 0) config.lang = strcmp(argv[i + 1], "en") == 0 ? SG_LANG_EN : SG_LANG_TR;
-    else if (strcmp(argv[i], "--size") == 0) sscanf(argv[i + 1], "%dx%d", &w, &h);
+    else if (strcmp(argv[i], "--size") == 0) { if (sscanf(argv[i + 1], "%5dx%5d", &w, &h) != 2) w = h = 0; } /* at most five digits a side: no overflow before the bounds check */
     else i = argc; /* an option this program does not know: refused below, never skipped */
   }
   /* An option left without its value (a last "--ca" names no file) is refused: running on another trust, or other
