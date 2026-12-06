@@ -26,6 +26,9 @@ static volatile bool dns_run;
 static SemaphoreHandle_t lock;
 static sg_setup_result pending;
 static bool have_pending, show_failed;
+/* A network was accepted in this opening. The first one that got the "saved" page is the one tried: a later one,
+ * from a second phone, is refused rather than put in its place. */
+static bool submitted;
 static char token[65];
 static char networks[MAX_NETWORKS][SG_SETUP_SSID_MAX];
 static int network_count;
@@ -273,6 +276,12 @@ static esp_err_t save_post(httpd_req_t *req) {
   }
 
   xSemaphoreTake(lock, portMAX_DELAY);
+  if (submitted) {
+    xSemaphoreGive(lock);
+    sg_wipe(pass, sizeof pass);
+    return refuse(req, "409 Conflict", "a network was already submitted");
+  }
+  submitted = true;
   memset(&pending, 0, sizeof pending);
   memcpy(pending.ssid, ssid, (size_t)ssid_len);
   memcpy(pending.password, pass, (size_t)pass_len);
@@ -388,6 +397,7 @@ esp_err_t sg_setup_open(const char *name, const char *password, bool failed) {
   if (strlen(name) > 32 || strlen(password) < 8 || strlen(password) > 63) return ESP_ERR_INVALID_ARG;
   show_failed = failed;
   have_pending = false;
+  submitted = false;
   esp_fill_random(raw, sizeof raw);
   sg_hex(token, raw, sizeof raw);
 
