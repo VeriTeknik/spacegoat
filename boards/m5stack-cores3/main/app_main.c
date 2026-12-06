@@ -481,6 +481,8 @@ void app_main(void) {
     if (run_setup(fingerprint, &lang)) break;
     sg_ui_message(SG_T_JOINING, SG_T_COUNT);
   }
+  /* A finger still on the glass from the setup screens answers nothing on the first screen of the flow. */
+  sg_ui_drop_held_touch();
 
   for (;;) {
     sg_flow_tick tick;
