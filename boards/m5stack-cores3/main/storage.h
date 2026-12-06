@@ -27,6 +27,7 @@ bool sg_store_is_secure(void);
 int sg_store_get(sg_store_key key, void *out, size_t cap);
 esp_err_t sg_store_set(sg_store_key key, const void *value, size_t len);
 esp_err_t sg_store_erase(sg_store_key key);
-/* Erases everything: key, code, device id, networks. The device restarts as a new one. */
+/* Erases everything: key, code, device id, networks. The key goes first, so that a wipe cut short leaves no key and
+ * the next start, as a new device, finishes it. The device restarts as a new one. */
 esp_err_t sg_store_wipe(void);
 #endif

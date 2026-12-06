@@ -167,7 +167,8 @@ static bool setup_password(char out[SG_SETUP_PASS_LEN + 1]) {
 }
 
 static void reset_device(void) {
-  /* "Erased" is said only when it was: a failed erase stops here, with the old data still in place. */
+  /* "Erased" is said only when it was: a failed erase stops here. If the key had gone by then, the next start
+   * finishes the wipe; if it had not, nothing was touched. */
   if (sg_store_wipe() != ESP_OK) halt(SG_T_STORAGE_FAULT);
   esp_restart();
 }
@@ -406,7 +407,8 @@ static void do_job(sg_flow *flow, sg_job job, const sg_identity *id) {
                   sg_store_erase(SG_KEY_DEVICE_ID) == ESP_OK;
       break;
     case SG_JOB_WIPE_ALL:
-      /* "Erased" is said only when it was: a failed erase is told to the flow, with the old data still in place. */
+      /* "Erased" is said only when it was: a failed erase is told to the flow. If the key had gone by then, the next
+       * start finishes the wipe; if it had not, nothing was touched. */
       result.ok = sg_store_wipe() == ESP_OK;
       if (result.ok) esp_restart();
       break;

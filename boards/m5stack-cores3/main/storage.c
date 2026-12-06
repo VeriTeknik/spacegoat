@@ -82,9 +82,14 @@ esp_err_t sg_store_erase(sg_store_key key) {
 }
 
 esp_err_t sg_store_wipe(void) {
-  /* The whole partition, not only the namespace: an erased key leaves its old bytes in the page until the page is
-   * recycled, and a reset must leave nothing to read. */
-  esp_err_t err = nvs_flash_deinit();
+  /* The key first, on its own: a partition erase cut short by a power cut leaves some pages as they were, and the
+   * next start must not find the old key in them. With the key gone it makes a new one, and erases every pairing
+   * value before it does (load_identity). A key that cannot be erased stops the wipe with nothing touched. */
+  esp_err_t err = sg_store_erase(SG_KEY_SEED);
+  if (err != ESP_OK) return err;
+  /* Then the whole partition, not only the namespace: an erased key leaves its old bytes in the page until the page
+   * is recycled, and a reset must leave nothing to read. */
+  err = nvs_flash_deinit();
   if (err != ESP_OK && err != ESP_ERR_NVS_NOT_INITIALIZED) return err;
   err = nvs_flash_erase();
   if (err != ESP_OK) return err;
