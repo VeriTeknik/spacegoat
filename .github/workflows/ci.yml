@@ -121,7 +121,11 @@ jobs:
           idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci" build
       - name: The hub origin rule takes https://host[:port] and nothing else
         working-directory: boards/m5stack-cores3
-        run: cmake -P tests/hub_url_test.cmake
+        shell: bash
+        run: |
+          set -eu
+          . "$IDF_PATH/export.sh" >/dev/null
+          cmake -P tests/hub_url_test.cmake
       - name: A build without a hub origin, or with a plain-HTTP one, is refused
         working-directory: boards/m5stack-cores3
         shell: bash
