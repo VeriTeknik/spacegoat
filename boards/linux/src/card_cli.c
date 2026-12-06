@@ -32,6 +32,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,16 +46,112 @@
 #include "sg/core.h"
 
 /* 64 ("used wrongly") is apart from 1 ("refused"), so that a script can tell its own mistake from a full table. */
-/* Sends one signed request and reads its status line. Returns the HTTP status; 0 when nothing came back, NO_HOST
+/* Sends one signed request and reads its status line. Returns the HTTP status; 0 when nothing came back, NO_TIME
+ * when the host was not found and connected to in time, NO_HOST
  * when the name is not one, NO_CONNECTION when nothing there took the connection. */
 #define NO_HOST (-1)
 #define NO_CONNECTION (-2)
+#define NO_TIME (-3)
+/* Finding the host and connecting to it take 5 seconds in all, however many addresses the name has; the whole
+ * exchange 10. */
+#define CONNECT_MS 5000u
+#define EXCHANGE_MS 10000u
+
+static uint64_t mono_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+/* A name lookup that is not waited for past its time: it runs in a thread of its own, which is left behind (with
+ * what it holds) when the time is up; the command ends soon after. */
+typedef struct {
+  pthread_mutex_t lock;
+  pthread_cond_t done_cond;
+  int done, failed, abandoned;
+  char host[128], port[8];
+  struct addrinfo *list;
+} lookup;
+
+static void *look_up(void *arg) {
+  lookup *l = arg;
+  struct addrinfo hints, *list = NULL;
+  int failed, abandoned;
+  memset(&hints, 0, sizeof hints);
+  hints.ai_socktype = SOCK_STREAM;
+  failed = getaddrinfo(l->host, l->port, &hints, &list) != 0;
+  pthread_mutex_lock(&l->lock);
+  l->failed = failed;
+  l->list = list;
+  l->done = 1;
+  abandoned = l->abandoned;
+  pthread_cond_signal(&l->done_cond);
+  pthread_mutex_unlock(&l->lock);
+  if (abandoned) {
+    if (list) freeaddrinfo(list);
+    free(l);
+  }
+  return NULL;
+}
+
+/* 0 and the addresses in `*out`, NO_HOST, or NO_TIME when `until` came first. */
+static int look_up_until(const char *host, const char *port, uint64_t until, struct addrinfo **out) {
+  lookup *l = calloc(1, sizeof *l);
+  pthread_t thread;
+  int result;
+  *out = NULL;
+  if (!l) return NO_HOST;
+  pthread_mutex_init(&l->lock, NULL);
+  pthread_cond_init(&l->done_cond, NULL);
+  snprintf(l->host, sizeof l->host, "%s", host);
+  snprintf(l->port, sizeof l->port, "%s", port);
+  if (pthread_create(&thread, NULL, look_up, l) != 0) {
+    free(l);
+    return NO_HOST;
+  }
+  pthread_detach(thread);
+  pthread_mutex_lock(&l->lock);
+  while (!l->done) {
+    struct timespec at;
+    uint64_t now = mono_ms(), left;
+    if (now >= until) break;
+    left = until - now;
+    clock_gettime(CLOCK_REALTIME, &at);
+    at.tv_sec += (time_t)(left / 1000u);
+    at.tv_nsec += (long)(left % 1000u) * 1000000L;
+    if (at.tv_nsec >= 1000000000L) {
+      at.tv_sec++;
+      at.tv_nsec -= 1000000000L;
+    }
+    (void)pthread_cond_timedwait(&l->done_cond, &l->lock, &at);
+  }
+  if (!l->done) {
+    l->abandoned = 1; /* the thread frees it when it ends */
+    pthread_mutex_unlock(&l->lock);
+    return NO_TIME;
+  }
+  pthread_mutex_unlock(&l->lock);
+  result = l->failed ? NO_HOST : 0;
+  *out = l->list;
+  free(l);
+  return result;
+}
+
+/* The socket's own waits, to what is left before `until` (a millisecond at least). */
+static void wait_until(int fd, uint64_t until) {
+  uint64_t now = mono_ms(), left = until > now ? until - now : 1;
+  struct timeval wait;
+  wait.tv_sec = (time_t)(left / 1000u);
+  wait.tv_usec = (suseconds_t)((left % 1000u) * 1000u);
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait);
+}
 static int over_network(const char *to, const char *sender, const uint8_t *secret, const char *method, const char *id,
                         const char *body) {
   char host[128], port[8] = "8765", path[40], timestamp[24], signature[65], request[SG_CARD_BODY_MAX + 512], answer[64];
-  struct addrinfo hints, *list = NULL, *it;
-  struct timeval wait = {5, 0};
+  struct addrinfo *list = NULL, *it;
   struct timespec now;
+  const uint64_t started = mono_ms(), connect_until = started + CONNECT_MS, exchange_until = started + EXCHANGE_MS;
   /* host, host:port, [v6]:port, or a bare IPv6 address (more than one colon and no brackets: all of it is the host). */
   const char *last = strrchr(to, ':');
   const char *colon = last && !strchr(last, ']') && (to[0] == '[' || strchr(to, ':') == last) ? last : NULL;
@@ -82,22 +179,27 @@ static int over_network(const char *to, const char *sender, const uint8_t *secre
                       "Connection: close\r\n\r\n",
                       method, path, host, sender, timestamp, signature);
   if (n <= 0 || (size_t)n >= sizeof request) return 0;
-  memset(&hints, 0, sizeof hints);
-  hints.ai_socktype = SOCK_STREAM;
-  if (getaddrinfo(host, port, &hints, &list) != 0) return NO_HOST;
-  for (it = list; it && fd < 0; it = it->ai_next) {
+  {
+    int found = look_up_until(host, port, connect_until, &list);
+    if (found != 0) {
+      sg_wipe(request, sizeof request);
+      return found;
+    }
+  }
+  for (it = list; it && fd < 0 && mono_ms() < connect_until; it = it->ai_next) {
     fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
     if (fd < 0) continue;
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait);
-    /* The connecting is given five seconds too, whatever the system's own patience with an address nobody is at. */
+    /* Each address gets what is left of the five seconds, whatever the system's own patience with an address
+     * nobody is at. */
     {
+      uint64_t at = mono_ms();
       struct pollfd ready = {fd, POLLOUT, 0};
       int flags = fcntl(fd, F_GETFL), failed = 0;
       socklen_t size = sizeof failed;
       (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
       if (connect(fd, it->ai_addr, it->ai_addrlen) != 0 &&
-          (errno != EINPROGRESS || poll(&ready, 1, 5000) != 1 || getsockopt(fd, SOL_SOCKET, SO_ERROR, &failed, &size) != 0 || failed)) {
+          (errno != EINPROGRESS || at >= connect_until || poll(&ready, 1, (int)(connect_until - at)) != 1 ||
+           getsockopt(fd, SOL_SOCKET, SO_ERROR, &failed, &size) != 0 || failed)) {
         close(fd);
         fd = -1;
       } else {
@@ -106,7 +208,11 @@ static int over_network(const char *to, const char *sender, const uint8_t *secre
     }
   }
   freeaddrinfo(list);
-  if (fd < 0) return NO_CONNECTION;
+  if (fd < 0) {
+    sg_wipe(request, sizeof request);
+    return mono_ms() >= connect_until ? NO_TIME : NO_CONNECTION;
+  }
+  wait_until(fd, exchange_until);
   /* All of the request, in as many writes as it takes. The answer is read even when it could not be written whole:
    * a device that has had enough of this address says so before it reads anything. */
   {
@@ -122,7 +228,8 @@ static int over_network(const char *to, const char *sender, const uint8_t *secre
   {
     size_t have = 0;
     answer[0] = 0;
-    while (have < sizeof answer - 1 && !strstr(answer, "\r\n")) {
+    while (have < sizeof answer - 1 && !strstr(answer, "\r\n") && mono_ms() < exchange_until) {
+      wait_until(fd, exchange_until);
       got = read(fd, answer + have, sizeof answer - 1 - have);
       if (got < 0 && errno == EINTR) continue;
       if (got <= 0) break;
@@ -139,6 +246,7 @@ static int over_network(const char *to, const char *sender, const uint8_t *secre
 /* What an answer other than "taken" means, said once for both commands. The exit code. */
 static int refused(int status, const char *to) {
   if (status == NO_HOST) { fprintf(stderr, "sg-card: %s is not a host this machine can find\n", to); return 2; }
+  if (status == NO_TIME) { fprintf(stderr, "sg-card: %s was not found and connected to within %u seconds\n", to, CONNECT_MS / 1000u); return 2; }
   if (status == NO_CONNECTION) { fprintf(stderr, "sg-card: nothing at %s takes cards: the device is off, elsewhere, or its door is closed\n", to); return 2; }
   if (status == 0) { fprintf(stderr, "sg-card: no answer from %s\n", to); return 2; }
   if (status == 409) fprintf(stderr, "sg-card: the card service already holds %d cards\n", SG_CARDS_MAX);

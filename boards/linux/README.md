@@ -141,6 +141,7 @@ sg-card --to 192.168.1.50 --sender k3m9x2pa --secret-file ~/.config/sg-card.secr
 ```
 
 - While the door is open every screen of the device says so. What you chose is kept across restarts until you close the door in the same menu; the port itself is open only while the display is running and connected to the card service, so that an open door is always one a screen announces. A screen says the door is open only while the port is listening: when something else holds port 8765 the door shows closed, the journal says why, and it opens (and says so) as soon as it can. "Remove senders" takes a sender's secret away.
+- `sg-card --to` gives finding the device and connecting to it 5 seconds in all, however many addresses its name has and however slow the name lookup is, and the whole exchange 10; then it says so and exits 2.
 - One secret for one machine: a sender's times only go up, so two machines sharing a secret refuse each other's requests.
 - At most four senders. The secret is never given on a command line (other users of a machine can read command lines); it comes from the file, or from `$SG_CARD_SECRET`.
 - `sg-card` says "not accepted (401)" for a wrong secret, an unknown sender, and clocks that differ by more than five minutes alike: the device does not say which. Both machines need a synchronised clock, and just after it starts the device believes nobody until its own is. With the door closed nothing answers at all, and `sg-card` says so.

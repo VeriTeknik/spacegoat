@@ -148,7 +148,7 @@ endif()
 
 # The command that puts a card on this machine's display.
 add_executable(sg-card src/card_cli.c)
-target_link_libraries(sg-card sg_core)
+target_link_libraries(sg-card sg_core Threads::Threads)
 target_compile_options(sg-card PRIVATE -Wall -Wextra -Werror -Wshadow)
 # For the tests only, not installed: says whether the device would take a card body (tests/card_cli_test.sh).
 add_executable(card_check tests/card_check.c)
