@@ -28,8 +28,8 @@ int sg_store_get(sg_store_key key, void *out, size_t cap);
 int sg_store_set(sg_store_key key, const void *value, size_t len);
 /* 0 when the value is gone (also when it was not there); -1 when it could not be removed. */
 int sg_store_erase(sg_store_key key);
-/* Erases every value, the key first: a wipe cut short leaves no key, and the next start, which erases every pairing
- * value before it makes a new key, finishes it. 0 only when all are gone; -1 with nothing touched when the key could
+/* Erases every value, the key first: a wipe cut short leaves no key, and the next start erases every pairing value
+ * before it makes a new key. 0 only when all are gone; -1 with nothing touched when the key could
  * not be erased. */
 int sg_store_wipe(void);
 #endif

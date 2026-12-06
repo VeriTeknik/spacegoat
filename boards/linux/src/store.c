@@ -113,8 +113,8 @@ int sg_store_erase(sg_store_key key) {
 
 int sg_store_wipe(void) {
   /* The key goes first, and its absence is what says a wipe was begun: the next start finds no key and erases every
-   * pairing value before it makes a new one (load_identity in app.c), so a wipe cut short by a power cut or a failed
-   * erase is finished there. Erasing the key last would let a cut leave the old key without its pairing, which a
+   * pairing value before it makes a new one (load_identity in app.c), so the pairing of a wipe cut short by a power cut or
+   * a failed erase goes there. Erasing the key last would let a cut leave the old key without its pairing, which a
    * restart pairs again as the old device. A key that cannot be erased stops the wipe with nothing touched. */
   static const sg_store_key order[] = {SG_STORE_CONFIRMED, SG_STORE_DEVICE_ID, SG_STORE_CODE};
   size_t i;
