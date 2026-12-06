@@ -358,7 +358,7 @@ If the state changed before the input arrived (the name on the screen changed, a
 
 - A value is stored before it counts. The pairing code is stored before it is shown or sent, the device id before the device asks for a status with it, the confirmation before the status is shown. When storing fails the device stops and says so; the one exception is erasing a pairing code that is already spent.
 - A confirmation belongs to the device id it was given for. A new pairing is asked about again: before a new device id is stored, any stored confirmation is erased, and the id is not stored if that fails. A confirmation left behind by a power cut can therefore never meet the id it names again.
-- "Pair again" erases the confirmation first and the device id second, so that a power cut in between leaves a pairing that is asked about again.
+- "Pair again" erases the stored pairing code first, then the confirmation, then the device id, so that a power cut in between leaves a pairing that is asked about again, and the next pairing starts under a new code even when the spent code could not be erased before.
 - The device asks for one thing at a time. What a person asked for while a request was out waits for it, and is dropped if its screen changed in the meantime: an "erase" whose question was cancelled is not carried out later.
 - The views request is one of these things, and the last in line: when it may start, and its limit of 5 seconds, are in section 7.7.
 

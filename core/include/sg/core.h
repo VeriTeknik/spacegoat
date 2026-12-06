@@ -354,7 +354,8 @@ typedef enum {
   SG_JOB_ERASE_CONFIRMED, /* erase the stored confirmation: given before a new device id is stored */
   SG_JOB_ERASE_CODE,      /* erase the stored code; a failure is not fatal */
   SG_JOB_STORE_CONFIRMED, /* store sg_flow_device_id as the device id whose company was confirmed */
-  SG_JOB_ERASE_PAIRING,   /* erase the stored confirmation FIRST, then the stored device id; the key stays */
+  SG_JOB_ERASE_PAIRING,   /* erase the stored code (spent; an earlier erase may have failed), then the stored
+                             confirmation, then the stored device id, in that order; the key stays */
   SG_JOB_WIPE_ALL,        /* erase everything, the key included, and start over; ok: erased */
   SG_JOB_VIEWS            /* send the views request for sg_flow_device_id on sg_flow_views_path, and give up on it after
                              SG_HUBVIEWS_TIMEOUT_S for the whole exchange; result.views. Only on a board that called

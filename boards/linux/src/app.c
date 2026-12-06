@@ -969,8 +969,11 @@ void sg_app_turn(const sg_raw_input *input) {
     case SG_JOB_STORE_DEVICE_ID: finish(job, sg_store_set(SG_STORE_DEVICE_ID, sg_flow_device_id(&app.flow), 36) == 0, &tick); break;
     case SG_JOB_STORE_CONFIRMED: finish(job, sg_store_set(SG_STORE_CONFIRMED, sg_flow_device_id(&app.flow), 36) == 0, &tick); break;
     case SG_JOB_ERASE_PAIRING:
-      /* The confirmation first: a power cut in between leaves a pairing that is asked about again. */
-      finish(job, sg_store_erase(SG_STORE_CONFIRMED) == 0 && sg_store_erase(SG_STORE_DEVICE_ID) == 0, &tick);
+      /* A spent code an earlier erase left behind goes first, so that a restart before the new code is stored does
+       * not send it again. Then the confirmation: a power cut in between leaves a pairing that is asked about again. */
+      finish(job, sg_store_erase(SG_STORE_CODE) == 0 && sg_store_erase(SG_STORE_CONFIRMED) == 0 &&
+                      sg_store_erase(SG_STORE_DEVICE_ID) == 0,
+             &tick);
       break;
     case SG_JOB_WIPE_ALL: {
       int erased = sg_store_wipe() == 0;

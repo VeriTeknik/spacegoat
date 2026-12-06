@@ -399,9 +399,11 @@ static void do_job(sg_flow *flow, sg_job job, const sg_identity *id) {
     case SG_JOB_STORE_DEVICE_ID: result.ok = sg_store_set(SG_KEY_DEVICE_ID, sg_flow_device_id(flow), 36) == ESP_OK; break;
     case SG_JOB_STORE_CONFIRMED: result.ok = sg_store_set(SG_KEY_CONFIRMED, sg_flow_device_id(flow), 36) == ESP_OK; break;
     case SG_JOB_ERASE_PAIRING:
-      /* The confirmation first: a power cut in between leaves a pairing that is asked about again, never one
-       * that is taken as confirmed. */
-      result.ok = sg_store_erase(SG_KEY_CONFIRMED) == ESP_OK && sg_store_erase(SG_KEY_DEVICE_ID) == ESP_OK;
+      /* A spent code an earlier erase left behind goes first, so that a restart before the new code is stored does
+       * not send it again. Then the confirmation: a power cut in between leaves a pairing that is asked about again,
+       * never one that is taken as confirmed. */
+      result.ok = sg_store_erase(SG_KEY_CODE) == ESP_OK && sg_store_erase(SG_KEY_CONFIRMED) == ESP_OK &&
+                  sg_store_erase(SG_KEY_DEVICE_ID) == ESP_OK;
       break;
     case SG_JOB_WIPE_ALL:
       /* "Erased" is said only when it was: a failed erase is told to the flow, with the old data still in place. */
