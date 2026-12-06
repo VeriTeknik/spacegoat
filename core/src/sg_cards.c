@@ -69,9 +69,10 @@ sg_cards_result sg_cards_set_left(sg_cards *t, const char *id, const sg_card *ca
     sg_wipe(&held, sizeof held);
     return SG_CARDS_BAD;
   }
-  /* A place held by a card that has had its time is free. */
+  /* A place held by a card that has had its time is free. The id is looked up as it was copied: `id` may be a held
+   * card's own field, which a card that goes here moves or wipes. */
   sg_cards_expire(t, now_s);
-  i = find(t, id);
+  i = find(t, held.id);
   if (i < 0) {
     if (t->count >= SG_CARDS_MAX) {
       sg_wipe(&held, sizeof held);

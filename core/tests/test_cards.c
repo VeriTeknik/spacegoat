@@ -160,6 +160,17 @@ static void test_table(void) {
     for (k = 0; k < sizeof t.cards; k++) if (((const unsigned char *)t.cards)[k]) break;
     CHECK_INT(k, sizeof t.cards);
   }
+  {
+    /* The id may be the held card's own field: a card that expires as it is set, and moves the others in the table,
+     * does not change which id is set. */
+    sg_card short_lived = card("S", 60), kept = card("K", 120);
+    sg_cards_init(&t);
+    CHECK_INT(sg_cards_set(&t, "a", &short_lived, 0), SG_CARDS_OK);
+    CHECK_INT(sg_cards_set(&t, "b", &kept, 0), SG_CARDS_OK);
+    CHECK_INT(sg_cards_set(&t, t.cards[1].id, &kept, 60), SG_CARDS_OK);
+    CHECK_INT(t.count, 1);
+    CHECK_STR(t.cards[0].id, "b");
+  }
 }
 
 static void test_turns(void) {
