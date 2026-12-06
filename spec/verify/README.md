@@ -120,7 +120,7 @@ python3 -m unittest spec/verify/test_update.py     # from the repository root
 ```
 
 The tests run every `cases` and `artifacts` entry of [`../vectors/update.json`](../vectors/update.json), and rebuild that file with the generator and compare it byte for byte.
-The rebuild needs the `cryptography` package; without it that one test is skipped and says so.
+The rebuild needs the `cryptography` package; without it that one test is skipped and says so, unless `SPACEGOAT_REQUIRE_REGEN=1` is set, in which case it fails (CI sets it and installs a pinned `cryptography`).
 
 Where it differs from the export verifier:
 

@@ -88,6 +88,7 @@ The hub service sends it compact, with keys sorted, as the vectors do.
 One rule is added here: a public key of **small order** fails.
 A key `A` is of small order when [8]A is the neutral element (the point with x = 0 and y = 1).
 A device never embeds such a key, and a build that would embed one is refused; the check stays in the verification so that the rule does not rest on the build alone.
+An embedded key whose text is not `ed25519:` followed by 32 bytes in canonical base64url without padding cannot verify anything and fails in the same way: the result is `bad_signature` (section 4, step 4).
 
 ## 4. Verification
 

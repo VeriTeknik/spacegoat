@@ -155,6 +155,8 @@ class Regeneration(unittest.TestCase):
         """gen_update.py rebuilds update.json byte for byte (spec/README.md). Run, not read."""
         if importlib.util.find_spec("cryptography") is None:
             reason = "the cryptography package is missing; gen_update.py needs it to rebuild update.json"
+            if os.environ.get("SPACEGOAT_REQUIRE_REGEN") == "1":
+                self.fail(reason + " (SPACEGOAT_REQUIRE_REGEN=1 forbids skipping)")
             print("skipped test_vectors_regenerate_identically: " + reason, file=sys.stderr)
             self.skipTest(reason)
         result = subprocess.run([sys.executable, GENERATOR], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
