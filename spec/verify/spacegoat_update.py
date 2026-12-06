@@ -505,7 +505,7 @@ def check_envelope(envelope_text, device, keys):
     if manifest["counter"] <= confirmed:
         return "not_newer"
     last_failed = device.get("lastFailed")
-    if last_failed is not None and manifest["counter"] == last_failed:
+    if last_failed is not None and manifest["counter"] <= last_failed:
         return "failed_before"
     if confirmed < manifest["minSourceCounter"]:
         return "needs_intermediate"

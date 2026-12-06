@@ -316,6 +316,9 @@ case("other-model", "primary-12", dev(model="rpi-display"), "wrong_model")
 case("equal-counter", "primary-12", dev(confirmed=12), "not_newer")
 case("older-counter", "primary-12", dev(confirmed=13), "not_newer")
 case("last-failed", "primary-12", dev(last_failed=12), "failed_before")
+case("older-than-failed", "primary-12", dev(confirmed=11, last_failed=13), "failed_before",
+     "A failed counter refuses every counter at or below it: release 12 was published before the failed 13, "
+     "so a fix is always published above 13 (update.md section 5, the failed counter).")
 case("newer-than-failed", "primary-13", dev(confirmed=11, last_failed=12), "ok",
      "lastFailed is not cleared by the check; it clears when release 13 is confirmed (update.md section 5, "
      "confirming, step 3), leaving confirmed 13, trying empty, lastFailed empty.")

@@ -459,6 +459,19 @@
       "expect": "failed_before"
     },
     {
+      "name": "older-than-failed",
+      "envelope": "primary-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": 13
+      },
+      "expect": "failed_before",
+      "note": "A failed counter refuses every counter at or below it: release 12 was published before the failed 13, so a fix is always published above 13 (update.md section 5, the failed counter)."
+    },
+    {
       "name": "newer-than-failed",
       "envelope": "primary-13",
       "device": {

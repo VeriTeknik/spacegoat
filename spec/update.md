@@ -105,7 +105,7 @@ Every result is one of the eleven codes of this section.
 | 5 | `manifest.family` is not the device's family | `wrong_family` |
 | 6 | `manifest.model` is not the device's model | `wrong_model` |
 | 7 | `manifest.counter` is less than or equal to the device's `confirmed` | `not_newer` |
-| 8 | `lastFailed` is set and `manifest.counter` equals it | `failed_before` |
+| 8 | `lastFailed` is set and `manifest.counter` is less than or equal to it | `failed_before` |
 | 9 | The device's `confirmed` is less than `manifest.minSourceCounter` | `needs_intermediate` |
 | 10 | None of the above | `ok` |
 
@@ -199,9 +199,9 @@ For `rauc-bundle`, a power cut after the switch returns and before the marker is
 `confirmed` does not change in either case.
 The previous image is the one already in the device; it is not downloaded again, and a rollback is not an exception to step 7 of section 4.
 
-**The failed counter.** A release whose counter equals `lastFailed` is never tried again (`failed_before`).
+**The failed counter.** A release whose counter is less than or equal to `lastFailed` is never tried (`failed_before`), so offers that alternate between releases cannot retry a broken one.
 A release with a greater counter is judged as any other, and when it is confirmed it clears `lastFailed` (step 3 of confirming).
-A broken release is withdrawn by releasing a fix with a greater counter, never by releasing an older one again.
+A broken release is withdrawn by releasing a fix with a greater counter, never by releasing an older one again, so nothing at or below a failed counter needs installing, and an intermediate release a device needs is always published with a counter above any failed one.
 
 The trial time and the watchdog are the board's.
 The values are written so that the software running on the device cannot be made to roll them back by the hub service; how strongly the storage resists a person with administrative access to the device is the board's, and is not promised here.
@@ -226,7 +226,7 @@ A device that sees a hint asks the release endpoint (section 7) at its next free
 
 - `trying` is empty;
 - the hint's counter is greater than its `confirmed`;
-- `lastFailed` is empty or differs from the hint's counter.
+- `lastFailed` is empty or less than the hint's counter.
 
 It never installs on the hint alone: what it installs is decided by section 4 on the envelope the release endpoint returns.
 After a request for a hint that did not end in an installation, the device does not ask again for the same counter for 60 minutes; a hint with a different counter is asked about at once.
@@ -253,7 +253,7 @@ TLS only, with the server certificate verified; the device follows no redirect.
 | `429`, `503`, anything else, no answer | Not now | Asks again later: 60 seconds, doubling to 10 minutes, each wait lengthened by up to a quarter at random |
 
 - The body is at most 2048 bytes. A longer body is `malformed` (section 4); a device reads no more than 2049 bytes of it.
-- The hub service answers with the one release it assigns this device, and the assignment is its own (section 12). It assigns only a release of the device's family and model, with a counter greater than the device's last reported `confirmed`, a `minSourceCounter` not greater than that `confirmed`, and a counter that is not the device's last reported `lastFailed`; among those it may withhold any.
+- The hub service answers with the one release it assigns this device, and the assignment is its own (section 12). It assigns only a release of the device's family and model, with a counter greater than the device's last reported `confirmed`, a `minSourceCounter` not greater than that `confirmed`, and a counter greater than the device's last reported `lastFailed` when it reported one; among those it may withhold any.
 - When the newest release asks for a `minSourceCounter` above the device's `confirmed`, the device is not offered the newest: it is offered the intermediate release that brings it to that counter, a whole image like any other. A device that reports `needs_intermediate` is offered the intermediate release next.
 
 ## 8. Artifact endpoint
