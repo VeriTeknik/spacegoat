@@ -767,6 +767,12 @@ int sg_app_finished(void) { return app.finished; }
 
 const char *sg_app_drawn(void) { return app.drawn; }
 
+const char *sg_app_screen_key(void) {
+  static char key[sizeof app.drawn + sizeof app.focus_company + 32]; /* fits the 512 bytes main_drm.c keeps */
+  snprintf(key, sizeof key, "%s|%d|%d|%d|%s", app.drawn, (int)app.menu, (int)app.setup.phase, app.sender_count, app.focus_company);
+  return key;
+}
+
 const char *sg_app_screen_name(void) {
   static const char *const names[] = {"starting", "no-network", "pairing", "connecting", "confirm", "status", "offline",
                                       "refused", "update-needed", "reset-confirm", "halt"};

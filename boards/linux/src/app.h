@@ -51,6 +51,10 @@ const char *sg_app_screen_name(void);
  * when it drew another screen: the flow's screen name, "status-critical" for the status screen of a critical level,
  * "menu", or "setup". */
 const char *sg_app_drawn(void);
+/* Changes whenever what a person could answer changes: the screen, the menu's page, the setup network's phase, the
+ * name asked about, the senders listed. An input made before the key last changed was not made on what is up now
+ * (spec/device.md, section 8.1). Not a name for tests to read: sg_app_drawn is. */
+const char *sg_app_screen_key(void);
 /* 1 after the device was erased: the program ends, and starts again as a new device. */
 int sg_app_finished(void);
 #endif
