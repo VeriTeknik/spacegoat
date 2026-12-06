@@ -48,7 +48,7 @@ A manifest is a JSON object with exactly these nine fields, all required, and no
 - `securityFix` is inside the signature: the hub service cannot call a release a security fix on its own.
 - A greater counter includes every security fix of every smaller counter. A fix released from an older branch that lacks some of them cannot take a greater counter.
 - `chipSecurityVersion` is the anti-rollback number the image itself carries for the chip of an `esp-app` board. It is in the manifest so that it is signed and visible; it rises only for a fix that must forbid older images on the chip for good, and the chip allows it to rise at most 16 times in a device's life. A device makes no decision by it in this version beyond the form check of section 4.
-- `publishedAt` is checked for its form only. A device never compares it with its clock.
+- `publishedAt` is checked only as the table says. A device never compares it with its clock.
 
 An example, as canonical JSON (section 3):
 
@@ -128,7 +128,8 @@ A signature that is well formed but whose `S` is not below L is not `malformed`;
 2. The SHA-256 of the bytes received is `artifact.sha256`.
 
 If either fails, the result is `bad_artifact`.
-A download that breaks off before the end is not a result: the device continues it (section 8).
+A file that is complete, as its endpoint says (section 8), but shorter than `artifact.size` fails the first check.
+Only a transfer that is interrupted (a lost connection, no answer) is not a result: the device continues it (section 8).
 
 **What may be written.** Nothing is written to the boot target, and nothing is handed to an installer, unless the result of the table is `ok` and the file passed both checks.
 The whole file is checked before any part of it is handed on: a `rauc-bundle` is not streamed into the installer.
