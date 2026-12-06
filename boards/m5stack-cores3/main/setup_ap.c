@@ -286,7 +286,17 @@ static esp_err_t save_post(httpd_req_t *req) {
   if (submitted) {
     xSemaphoreGive(lock);
     sg_wipe(pass, sizeof pass);
-    return refuse(req, "409 Conflict", "a network was already submitted");
+    /* In both languages, as every other page of the form: the person at this phone did nothing wrong. */
+    common_headers(req);
+    no_referrer(req);
+    httpd_resp_set_status(req, "409 Conflict");
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_sendstr_chunk(req, PAGE_HEAD);
+    httpd_resp_sendstr_chunk(req, "<p>Bu cihaz bir ağı zaten aldı ve onu deniyor; sonucu cihazın ekranında görürsünüz. "
+                                  "Başka bir ağ için kurulum ağı yeniden açılınca tekrar deneyin.</p>"
+                                  "<p>This device already took a network and is trying it; its screen shows the result. "
+                                  "For another network, try again when the setup network opens again.</p></body></html>");
+    return httpd_resp_sendstr_chunk(req, NULL);
   }
   submitted = true;
   memset(&pending, 0, sizeof pending);
