@@ -464,17 +464,25 @@ static int display_there(void) {
  * saved before is as it was.
  */
 static void join(void) {
+  /* The last two places stay empty, or say the network is hidden (below). */
   const char *add_open[] = {"connection", "add", "type", "wifi", "ifname", wifi_dev, "con-name", NEW_PROFILE, "autoconnect", "no",
-                            "802-11-wireless.ssid", pending.ssid, NULL};
+                            "802-11-wireless.ssid", pending.ssid, NULL, NULL, NULL};
   const char *add_psk[] = {"connection", "add", "type", "wifi", "ifname", wifi_dev, "con-name", NEW_PROFILE, "autoconnect", "no",
-                           "802-11-wireless.ssid", pending.ssid, "wifi-sec.key-mgmt", "wpa-psk", NULL};
+                           "802-11-wireless.ssid", pending.ssid, "wifi-sec.key-mgmt", "wpa-psk", NULL, NULL, NULL};
   static const char *const list[] = {"-t", "-f", "UUID,NAME", "connection", "show", NULL};
   /* As many old ones as a listing of 8 KB can name (45 bytes a line): every one, not the first few. */
   char path[128] = "", uuid[40] = "", said[256], before[8192], old[160][40];
   const char *up_open[] = {"--wait", "30", "connection", "up", "uuid", uuid, NULL};
   const char *up_psk[] = {"--wait", "30", "connection", "up", "uuid", uuid, "passwd-file", path, NULL};
   const char *keep[] = {"connection", "modify", "uuid", uuid, "connection.id", KEPT_PROFILE, "connection.autoconnect", "yes", NULL};
-  int has_pass = pending.pass[0] != 0, joined = 0, old_count = 0, i;
+  int has_pass = pending.pass[0] != 0, joined = 0, old_count = 0, i, seen = 0;
+  /* A name that was not among the networks seen nearby may be a network that does not say its name: it is asked for
+   * by name (hidden), which a network that does say its name does not need, and the saved network keeps asking so. */
+  for (i = 0; i < network_count; i++) if (strcmp(networks[i], pending.ssid) == 0) seen = 1;
+  if (!seen) {
+    add_open[12] = add_psk[14] = "802-11-wireless.hidden";
+    add_open[13] = add_psk[15] = "yes";
+  }
   state.phase = SG_SETUP_TRYING;
   tell();
   ap_down();

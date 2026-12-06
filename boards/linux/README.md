@@ -278,6 +278,7 @@ On a Raspberry Pi restart the machine once after the first install: see "The wir
 - It announces WPA2-PSK and nothing else. NetworkManager's own access point is not used: it announces WPA2-PSK-SHA256 beside WPA2-PSK whatever its profile says, and on the radios this was tried on phones did not get through.
 - Every name resolves to the device inside the setup network only (the unit's own dnsmasq, bound to that interface).
 - No password is put on a command line: the setup network's own goes to hostapd in a file root alone reads, removed once hostapd has it; yours goes to NetworkManager in a file only the service's user reads, removed at once, every byte as you typed it. hostapd writes to the system's log which station came and whether it got through.
+- A network whose name was not among those the device saw nearby when the setup network opened is joined, and saved, as a hidden network: the device asks for it by name, also later, wherever it is.
 - The network you enter is saved by NetworkManager as `spacegoat-wifi`, once it was joined; the one a previous setup saved is removed after that. Networks saved by other means (Raspberry Pi Imager, `nmcli`) are left as they are, and NetworkManager goes on choosing among all of them.
 - The setup network is `10.97.83.1/24`, on channel 6. A device whose own network uses those addresses cannot use it.
 - There is no TLS on the form: what you type is protected by the setup network's WPA2, whose password is on the device's screen. Someone who can see the screen and is in radio range can read it.
