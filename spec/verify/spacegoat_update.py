@@ -453,7 +453,8 @@ def check_envelope(envelope_text, device, keys):
     `envelope_text` is the envelope as the device receives it. It may be given as bytes (the exact bytes received,
     which is how an envelope that is not valid UTF-8 reaches the checker) or as a str, which is taken as its UTF-8
     encoding; a str that has no UTF-8 encoding is not valid UTF-8 and so is `malformed`.
-    `device` holds `family`, `model`, `confirmed`, `trying` and `lastFailed` (None when empty), as in U5.
+    `device` holds `family`, `model`, `format` (the artifact.format its model installs, U10), `confirmed`, `trying` and
+    `lastFailed` (None when empty), as in U5.
     `keys` maps each key id the device embeds to its public key text, `ed25519:<base64url>`.
     The first rule that applies gives the result, and nothing after it is evaluated (U4).
     """
@@ -499,7 +500,7 @@ def check_envelope(envelope_text, device, keys):
     # Steps 5 to 9.
     if manifest["family"] != device["family"]:
         return "wrong_family"
-    if manifest["model"] != device["model"]:
+    if manifest["model"] != device["model"] or manifest["artifact"]["format"] != device["format"]:
         return "wrong_model"
     confirmed = device["confirmed"]
     if manifest["counter"] <= confirmed:

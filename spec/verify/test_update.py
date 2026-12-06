@@ -140,7 +140,7 @@ class Interface(unittest.TestCase):
         self.assertEqual(su.check_envelope(entry["envelopeText"], case["device"], keys), case["expect"])
 
     def test_a_text_with_a_lone_surrogate_is_malformed(self):
-        device = {"family": "gosterge", "model": "cores3", "confirmed": 0, "trying": None, "lastFailed": None}
+        device = {"family": "gosterge", "model": "cores3", "format": "esp-app", "confirmed": 0, "trying": None, "lastFailed": None}
         self.assertEqual(su.check_envelope('{"manifest":"\ud800"}', device, VECTORS_DATA["keys"]), "malformed")
 
     def test_artifact_one_byte_short_and_one_byte_long(self):

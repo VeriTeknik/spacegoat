@@ -189,6 +189,11 @@ add("primary-rauc-12", signed(rauc()), "A rauc-bundle release for model rpi-disp
 add("primary-hub-12",
     signed(manifest(family="hub", model="rpi-hub", chipSecurityVersion=None, artifact_format="rauc-bundle")),
     "A hub release for model rpi-hub.")
+add("cores3-rauc-12",
+    signed(manifest(chipSecurityVersion=None, artifact_format="rauc-bundle")),
+    "Family gosterge and model cores3, but artifact.format rauc-bundle, which cores3 does not install.")
+add("rpi-display-esp-12", signed(manifest(model="rpi-display")),
+    "Model rpi-display, but artifact.format esp-app, which rpi-display does not install.")
 add("primary-max-counter",
     signed(manifest(counter=2**53 - 1, minSourceCounter=2**53 - 2, securityFix=True, chipSecurityVersion=15,
                     artifact_size=4294967295)),
@@ -281,8 +286,13 @@ add("small-order-signature-12", envelope_text(M12, sig_text(PRIMARY_ID, IDENTITY
 # Cases --------------------------------------------------------------------
 
 
+# The one artifact.format each model of the vectors installs (update.md section 10).
+FORMAT_OF_MODEL = {"cores3": "esp-app", "rpi-display": "rauc-bundle", "rpi-hub": "rauc-bundle"}
+
+
 def dev(family="gosterge", model="cores3", confirmed=11, trying=None, last_failed=None):
-    return {"family": family, "model": model, "confirmed": confirmed, "trying": trying, "lastFailed": last_failed}
+    return {"family": family, "model": model, "format": FORMAT_OF_MODEL[model], "confirmed": confirmed,
+            "trying": trying, "lastFailed": last_failed}
 
 
 cases = []
@@ -333,6 +343,11 @@ case("unknown-key-before-family", "unknown-signer-12", dev(family="hub", model="
 case("signature-before-family", "known-id-wrong-key-12", dev(family="hub", model="rpi-hub"), "bad_signature")
 case("family-before-model", "primary-12", dev(family="hub", model="rpi-hub"), "wrong_family")
 case("model-before-counter", "primary-12", dev(model="rpi-display", confirmed=20), "wrong_model")
+case("format-not-the-models", "cores3-rauc-12", dev(), "wrong_model",
+     "The model matches, but the format is not the one the device's model installs.")
+case("format-not-the-models-rauc", "rpi-display-esp-12", dev(model="rpi-display"), "wrong_model",
+     "An esp-app file for a rauc-bundle model.")
+case("format-before-counter", "cores3-rauc-12", dev(confirmed=20), "wrong_model")
 case("not-newer-before-failed", "primary-12", dev(confirmed=12, last_failed=12), "not_newer")
 case("failed-before-intermediate", "primary-20-min-15", dev(confirmed=14, last_failed=20), "failed_before")
 
@@ -467,7 +482,7 @@ primary_sig = base64.urlsafe_b64decode(signature_of(primary_text).split(":")[2] 
 pk1 = PRIMARY.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 assert cofactorless_verify(pk1, primary_sig, PREFIX + canonical(M12).encode("utf-8"))
 for name in ("primary-12", "backup-12", "primary-13", "primary-14", "primary-20-min-15", "primary-30-low-version",
-             "primary-rauc-12", "primary-hub-12", "primary-max-counter"):
+             "primary-rauc-12", "primary-hub-12", "cores3-rauc-12", "rpi-display-esp-12", "primary-max-counter"):
     text = envelopes[name]["envelopeText"]
     assert len(text.encode("utf-8")) <= MAX_ENVELOPE, name
     env = json.loads(text)
@@ -479,7 +494,7 @@ out = {
     "_comment": (
         "Test vectors for spec/update.md. Release manifests are signed with PUBLISHED TEST KEYS (see "
         "spec/README.md); never register them anywhere real. An envelope's bytes are the UTF-8 encoding of its "
-        "envelopeText, or, for an envelope that is not valid UTF-8, the bytes of its envelopeHex; each envelope has exactly one of the two. A case judges the envelope it names, on a device whose family, model and counters are "
+        "envelopeText, or, for an envelope that is not valid UTF-8, the bytes of its envelopeHex; each envelope has exactly one of the two. A case judges the envelope it names, on a device whose family, model, format and counters are "
         "given (trying and lastFailed null when empty), embedding exactly the two keys of keys, or of the case's own keys when it has them; expect is the "
         "result of update.md section 4. unknownSigner is a key no device embeds. Each artifact is the file "
         "received for the manifest it names; expect is the result of the file checks of section 4. "

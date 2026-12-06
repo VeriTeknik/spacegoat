@@ -1,5 +1,5 @@
 {
-  "_comment": "Test vectors for spec/update.md. Release manifests are signed with PUBLISHED TEST KEYS (see spec/README.md); never register them anywhere real. An envelope's bytes are the UTF-8 encoding of its envelopeText, or, for an envelope that is not valid UTF-8, the bytes of its envelopeHex; each envelope has exactly one of the two. A case judges the envelope it names, on a device whose family, model and counters are given (trying and lastFailed null when empty), embedding exactly the two keys of keys, or of the case's own keys when it has them; expect is the result of update.md section 4. unknownSigner is a key no device embeds. Each artifact is the file received for the manifest it names; expect is the result of the file checks of section 4. Built by gen_update.py.",
+  "_comment": "Test vectors for spec/update.md. Release manifests are signed with PUBLISHED TEST KEYS (see spec/README.md); never register them anywhere real. An envelope's bytes are the UTF-8 encoding of its envelopeText, or, for an envelope that is not valid UTF-8, the bytes of its envelopeHex; each envelope has exactly one of the two. A case judges the envelope it names, on a device whose family, model, format and counters are given (trying and lastFailed null when empty), embedding exactly the two keys of keys, or of the case's own keys when it has them; expect is the result of update.md section 4. unknownSigner is a key no device embeds. Each artifact is the file received for the manifest it names; expect is the result of the file checks of section 4. Built by gen_update.py.",
   "keys": {
     "test-release-primary": "ed25519:A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
     "test-release-backup": "ed25519:Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
@@ -95,6 +95,16 @@
       "name": "primary-hub-12",
       "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"rauc-bundle\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":null,\"counter\":12,\"family\":\"hub\",\"minSourceCounter\":0,\"model\":\"rpi-hub\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:qXEokx_FSDlZejaK5HgVYQbpbaNkVZUdnq9FMrUE8CoHIKUlsQecnpOisr7cPWgOVJsRTa0iUEc5FtRqFXOfAA\"}",
       "note": "A hub release for model rpi-hub."
+    },
+    {
+      "name": "cores3-rauc-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"rauc-bundle\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":null,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:hxpDZZs5H6GkEXyld0qAm1jXwEVfTYTO3Sn0AR7m6MSVf3OkGXtp41VyqxdPyLOLScaoNeK1XYsXQZnHRtyCBg\"}",
+      "note": "Family gosterge and model cores3, but artifact.format rauc-bundle, which cores3 does not install."
+    },
+    {
+      "name": "rpi-display-esp-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"rpi-display\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:Uq3EHox0ONkU24p8hfzBuKpgaIafrH9HZl5wqIh0zdiA3VVKZA3bMNIVkgqsvMEuy6Q5Y6jgH6lQIpDecjZcAw\"}",
+      "note": "Model rpi-display, but artifact.format esp-app, which rpi-display does not install."
     },
     {
       "name": "primary-max-counter",
@@ -284,6 +294,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -296,6 +307,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -308,6 +320,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -320,6 +333,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -332,6 +346,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -344,6 +359,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -356,6 +372,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -368,6 +385,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -380,6 +398,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -392,6 +411,7 @@
       "device": {
         "family": "gosterge",
         "model": "rpi-display",
+        "format": "rauc-bundle",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -404,6 +424,7 @@
       "device": {
         "family": "hub",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -416,6 +437,7 @@
       "device": {
         "family": "gosterge",
         "model": "rpi-display",
+        "format": "rauc-bundle",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -428,6 +450,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 12,
         "trying": null,
         "lastFailed": null
@@ -440,6 +463,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 13,
         "trying": null,
         "lastFailed": null
@@ -452,6 +476,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": 12
@@ -464,6 +489,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": 13
@@ -477,6 +503,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": 12
@@ -490,6 +517,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 14,
         "trying": null,
         "lastFailed": null
@@ -502,6 +530,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": 12,
         "lastFailed": null
@@ -514,6 +543,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": 12,
         "lastFailed": null
@@ -526,6 +556,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": 12,
         "lastFailed": null
@@ -538,6 +569,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": 12,
         "lastFailed": null
@@ -550,6 +582,7 @@
       "device": {
         "family": "hub",
         "model": "rpi-hub",
+        "format": "rauc-bundle",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -562,6 +595,7 @@
       "device": {
         "family": "hub",
         "model": "rpi-hub",
+        "format": "rauc-bundle",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -574,6 +608,7 @@
       "device": {
         "family": "hub",
         "model": "rpi-hub",
+        "format": "rauc-bundle",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -586,6 +621,48 @@
       "device": {
         "family": "gosterge",
         "model": "rpi-display",
+        "format": "rauc-bundle",
+        "confirmed": 20,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "wrong_model"
+    },
+    {
+      "name": "format-not-the-models",
+      "envelope": "cores3-rauc-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "format": "esp-app",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "wrong_model",
+      "note": "The model matches, but the format is not the one the device's model installs."
+    },
+    {
+      "name": "format-not-the-models-rauc",
+      "envelope": "rpi-display-esp-12",
+      "device": {
+        "family": "gosterge",
+        "model": "rpi-display",
+        "format": "rauc-bundle",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "wrong_model",
+      "note": "An esp-app file for a rauc-bundle model."
+    },
+    {
+      "name": "format-before-counter",
+      "envelope": "cores3-rauc-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "format": "esp-app",
         "confirmed": 20,
         "trying": null,
         "lastFailed": null
@@ -598,6 +675,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 12,
         "trying": null,
         "lastFailed": 12
@@ -610,6 +688,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 14,
         "trying": null,
         "lastFailed": 20
@@ -622,6 +701,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -634,6 +714,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -646,6 +727,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -658,6 +740,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -670,6 +753,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -682,6 +766,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -694,6 +779,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -706,6 +792,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -718,6 +805,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -730,6 +818,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -742,6 +831,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -754,6 +844,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -766,6 +857,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -778,6 +870,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -790,6 +883,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -802,6 +896,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -814,6 +909,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -826,6 +922,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -838,6 +935,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -855,6 +953,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -867,6 +966,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -879,6 +979,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -891,6 +992,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -903,6 +1005,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -915,6 +1018,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -927,6 +1031,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -939,6 +1044,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -951,6 +1057,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -963,6 +1070,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -975,6 +1083,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -987,6 +1096,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -999,6 +1109,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -1011,6 +1122,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -1023,6 +1135,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -1035,6 +1148,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -1047,6 +1161,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -1059,6 +1174,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -1071,6 +1187,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 9007199254740990,
         "trying": null,
         "lastFailed": null
@@ -1083,6 +1200,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 15,
         "trying": null,
         "lastFailed": null
@@ -1095,6 +1213,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 12,
         "trying": null,
         "lastFailed": null
@@ -1107,6 +1226,7 @@
       "device": {
         "family": "gosterge",
         "model": "rpi-display",
+        "format": "rauc-bundle",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -1119,6 +1239,7 @@
       "device": {
         "family": "hub",
         "model": "rpi-hub",
+        "format": "rauc-bundle",
         "confirmed": 11,
         "trying": null,
         "lastFailed": null
@@ -1131,6 +1252,7 @@
       "device": {
         "family": "gosterge",
         "model": "cores3",
+        "format": "esp-app",
         "confirmed": 13,
         "trying": null,
         "lastFailed": 12

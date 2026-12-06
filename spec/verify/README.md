@@ -112,7 +112,7 @@ It imports nothing from `spacegoat_verify.py`: the Ed25519 verification routine 
 
 It has two functions and no command line:
 
-- `check_envelope(envelope, device, keys)` returns one of the codes of update.md section 4 (`malformed`, `busy`, `unknown_key`, `bad_signature`, `wrong_family`, `wrong_model`, `not_newer`, `failed_before`, `needs_intermediate`, `ok`). The envelope is the bytes the device received; a `str` is taken as its UTF-8 encoding. `device` holds `family`, `model`, `confirmed`, `trying` and `lastFailed` (`None` when empty). `keys` maps each embedded key id to its public key text.
+- `check_envelope(envelope, device, keys)` returns one of the codes of update.md section 4 (`malformed`, `busy`, `unknown_key`, `bad_signature`, `wrong_family`, `wrong_model`, `not_newer`, `failed_before`, `needs_intermediate`, `ok`). The envelope is the bytes the device received; a `str` is taken as its UTF-8 encoding. `device` holds `family`, `model`, `format` (the `artifact.format` its model installs), `confirmed`, `trying` and `lastFailed` (`None` when empty). `keys` maps each embedded key id to its public key text.
 - `check_artifact(manifest, data)` returns `ok` or `bad_artifact`: the length first, then the SHA-256.
 
 ```sh

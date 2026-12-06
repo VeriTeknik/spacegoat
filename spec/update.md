@@ -103,7 +103,7 @@ Every result is one of the eleven codes of this section.
 | 3 | The key id in `signature` is not, in full, the id of one of the two release keys the device embeds | `unknown_key` |
 | 4 | The signature does not verify under that key (section 3), or that key is of small order | `bad_signature` |
 | 5 | `manifest.family` is not the device's family | `wrong_family` |
-| 6 | `manifest.model` is not the device's model | `wrong_model` |
+| 6 | `manifest.model` is not the device's model, or `artifact.format` is not the format its model installs (section 10) | `wrong_model` |
 | 7 | `manifest.counter` is less than or equal to the device's `confirmed` | `not_newer` |
 | 8 | `lastFailed` is set and `manifest.counter` is less than or equal to it | `failed_before` |
 | 9 | The device's `confirmed` is less than `manifest.minSourceCounter` | `needs_intermediate` |
@@ -340,7 +340,8 @@ A device that reports falsely there can only withhold updates from itself: whate
 
 - A **family** is the kind of device: `gosterge`, a display device ([`device.md`](device.md)), or `hub`, a hub ([`protocol.md`](protocol.md)).
 - A **model** is a recipe of hardware and image, for example `cores3` (an ESP32-S3 display board, `esp-app`), `rpi-display` (a Raspberry Pi 4 or 5 display, `rauc-bundle`) or `rpi-hub` (a Raspberry Pi hub, `rauc-bundle`). One model may cover several hardware revisions; when their images differ, they are different models. A new model is a new recipe, not a new contract.
-- A device knows its family and model from its own image, never from the hub service.
+- Every model installs exactly one `artifact.format`: `cores3` installs `esp-app`, `rpi-display` and `rpi-hub` install `rauc-bundle`. A release for a model names that format; one that names the other is `wrong_model` (section 4, step 6), so a file is never handed to an installer of the other format.
+- A device knows its family, its model and its model's format from its own image, never from the hub service.
 - For a `rauc-bundle`, the bundle's RAUC `compatible` equals the manifest's `model`, and the installer refuses a bundle whose `compatible` is not the device's model. This is a second check under the bundle's own signature, after section 4.
 - A device never installs a release of another family (`wrong_family`) or another model (`wrong_model`).
 
