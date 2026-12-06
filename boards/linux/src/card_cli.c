@@ -64,14 +64,23 @@ static uint64_t mono_ms(void) {
 }
 
 /* A name lookup that is not waited for past its time: it runs in a thread of its own, which is left behind (with
- * what it holds) when the time is up; the command ends soon after. */
+ * what it holds) when the time is up; the command ends soon after. The wait is a poll on a pipe the thread writes to
+ * when it is done, with a timeout counted on the monotonic clock: setting the wall clock does not lengthen it. */
 typedef struct {
   pthread_mutex_t lock;
-  pthread_cond_t done_cond;
   int done, failed, abandoned;
+  int wake[2]; /* the thread writes one byte to wake[1] when it is done */
   char host[128], port[8];
   struct addrinfo *list;
 } lookup;
+
+static void lookup_free(lookup *l) {
+  if (l->list) freeaddrinfo(l->list);
+  close(l->wake[0]);
+  close(l->wake[1]);
+  pthread_mutex_destroy(&l->lock);
+  free(l);
+}
 
 static void *look_up(void *arg) {
   lookup *l = arg;
@@ -85,55 +94,50 @@ static void *look_up(void *arg) {
   l->list = list;
   l->done = 1;
   abandoned = l->abandoned;
-  pthread_cond_signal(&l->done_cond);
+  if (!abandoned) (void)!write(l->wake[1], "", 1);
   pthread_mutex_unlock(&l->lock);
-  if (abandoned) {
-    if (list) freeaddrinfo(list);
-    free(l);
-  }
+  if (abandoned) lookup_free(l);
   return NULL;
 }
 
-/* 0 and the addresses in `*out`, NO_HOST, or NO_TIME when `until` came first. */
+/* 0 and the addresses in `*out`, NO_HOST, or NO_TIME when `until` (on mono_ms) came first. */
 static int look_up_until(const char *host, const char *port, uint64_t until, struct addrinfo **out) {
   lookup *l = calloc(1, sizeof *l);
   pthread_t thread;
   int result;
   *out = NULL;
   if (!l) return NO_HOST;
-  pthread_mutex_init(&l->lock, NULL);
-  pthread_cond_init(&l->done_cond, NULL);
-  snprintf(l->host, sizeof l->host, "%s", host);
-  snprintf(l->port, sizeof l->port, "%s", port);
-  if (pthread_create(&thread, NULL, look_up, l) != 0) {
+  if (pipe(l->wake) != 0) {
     free(l);
     return NO_HOST;
   }
+  pthread_mutex_init(&l->lock, NULL);
+  snprintf(l->host, sizeof l->host, "%s", host);
+  snprintf(l->port, sizeof l->port, "%s", port);
+  if (pthread_create(&thread, NULL, look_up, l) != 0) {
+    lookup_free(l);
+    return NO_HOST;
+  }
   pthread_detach(thread);
-  pthread_mutex_lock(&l->lock);
-  while (!l->done) {
-    struct timespec at;
-    uint64_t now = mono_ms(), left;
-    if (now >= until) break;
-    left = until - now;
-    clock_gettime(CLOCK_REALTIME, &at);
-    at.tv_sec += (time_t)(left / 1000u);
-    at.tv_nsec += (long)(left % 1000u) * 1000000L;
-    if (at.tv_nsec >= 1000000000L) {
-      at.tv_sec++;
-      at.tv_nsec -= 1000000000L;
+  for (;;) {
+    struct pollfd ready = {l->wake[0], POLLIN, 0};
+    uint64_t now = mono_ms();
+    int done;
+    pthread_mutex_lock(&l->lock);
+    done = l->done;
+    if (!done && now >= until) {
+      l->abandoned = 1; /* the thread frees it when it ends */
+      pthread_mutex_unlock(&l->lock);
+      return NO_TIME;
     }
-    (void)pthread_cond_timedwait(&l->done_cond, &l->lock, &at);
-  }
-  if (!l->done) {
-    l->abandoned = 1; /* the thread frees it when it ends */
     pthread_mutex_unlock(&l->lock);
-    return NO_TIME;
+    if (done) break;
+    (void)poll(&ready, 1, (int)(until - now));
   }
-  pthread_mutex_unlock(&l->lock);
   result = l->failed ? NO_HOST : 0;
   *out = l->list;
-  free(l);
+  l->list = NULL;
+  lookup_free(l);
   return result;
 }
 
@@ -217,8 +221,10 @@ static int over_network(const char *to, const char *sender, const uint8_t *secre
    * a device that has had enough of this address says so before it reads anything. */
   {
     size_t sent = 0;
-    while (sent < (size_t)n) {
-      ssize_t w = write(fd, request + sent, (size_t)n - sent);
+    while (sent < (size_t)n && mono_ms() < exchange_until) {
+      ssize_t w;
+      wait_until(fd, exchange_until); /* each write gets what is left of the exchange, not its whole time again */
+      w = write(fd, request + sent, (size_t)n - sent);
       if (w < 0 && errno == EINTR) continue;
       if (w <= 0) break;
       sent += (size_t)w;
