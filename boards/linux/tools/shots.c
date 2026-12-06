@@ -706,11 +706,12 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
         v.shape.peak = 100;
         v.shape.count = kinds[k] == SG_SHAPE_BODIES ? SG_VIEW_BODIES_MAX : kinds[k] == SG_SHAPE_CONSTELLATION ? SG_VIEW_NODES_MAX : 0;
         for (b = 0; b < v.shape.count; b++) {
-          snprintf(v.shape.bodies[b].name, sizeof v.shape.bodies[b].name, "svc-%c", 'a' + b);
           snprintf(v.shape.nodes[b].name, sizeof v.shape.nodes[b].name, "svc-%c", 'a' + b);
+          v.shape.nodes[b].count = 950;
+          if (b >= SG_VIEW_BODIES_MAX) continue;
+          snprintf(v.shape.bodies[b].name, sizeof v.shape.bodies[b].name, "svc-%c", 'a' + b);
           v.shape.bodies[b].fill = 95;
           v.shape.bodies[b].size = 2;
-          v.shape.nodes[b].count = 950;
         }
         sg_view_forget();
         snprintf(name, sizeof name, "local-95-%u", (unsigned)k);
@@ -812,8 +813,8 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
       *drawn += 6;
     }
     /* Particles leave a trail: four frames into the morph from the ring to the bodies, the particles on their way
-     * light half as much of the screen again as the same particles standing still in a frame of their own (without a
-     * trail, about as much). */
+     * light 1.6 times as much of the screen as the same particles standing still in a frame of their own: measured
+     * 1.8 to 2.6 with the trail, 0.9 to 1.4 without one. */
     {
       lv_area_t room;
       hues still = {0, 0, 0}, moving = {0, 0, 0};
@@ -827,7 +828,7 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
       for (frame = 3; frame-- > 0;) sg_view_draw(&views[1], SG_LEVEL_CALM, "Example Ltd", 2.0f - (float)frame / 30.0f, 250, 1, 3);
       lv_refr_now(disp);
       if (cloud_room(disp, w, &room)) count_hues(rgb, w, h, &room, 24, &moving);
-      if (!still.all || moving.all * 2 < still.all * 3) {
+      if (!still.all || moving.all * 5 < still.all * 8) {
         printf("THE CLOUD LEAVES NO TRAIL %dx%d: %u lit pixels on the way, %u standing still\n", w, h, moving.all, still.all);
         failures++;
       }
@@ -1159,11 +1160,13 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
             v.shape.count = (uint8_t)c;
             for (k = 0; k < c; k++) {
               if (which >= 2) {
-                snprintf(v.shape.bodies[k].name, sizeof v.shape.bodies[k].name, "%s", everyday[k]);
                 snprintf(v.shape.nodes[k].name, sizeof v.shape.nodes[k].name, "%s", everyday[k]);
-                v.shape.bodies[k].fill = (uint8_t)(98 - 16 * k);
-                v.shape.bodies[k].size = (uint8_t)(1 + k % 3);
                 v.shape.nodes[k].count = (uint16_t)(1 + 37 * k);
+                if (k < SG_VIEW_BODIES_MAX) {
+                  snprintf(v.shape.bodies[k].name, sizeof v.shape.bodies[k].name, "%s", everyday[k]);
+                  v.shape.bodies[k].fill = (uint8_t)(98 - 16 * k);
+                  v.shape.bodies[k].size = (uint8_t)(1 + k % 3);
+                }
               }
               v.shape.nodes[k].tone = v.source == SG_VIEW_SERVICE ? tones[k % 3] : SG_TONE_NONE;
             }

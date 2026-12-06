@@ -51,8 +51,9 @@
  * (a smaller size, one column) before the shape does. */
 #define SHAPE_HEIGHT_SHARE 40
 /* How much taller than the shape's own proportions the bodies' orbit and a constellation's spokes may be drawn, to
- * fill the room: the orbit is seen from higher up. The bodies and nodes themselves stay round. */
-#define STRETCH_MAX 1.6f
+ * fill the room: the orbit is seen from higher up, at most as round as 1.15 by 1. The bodies and nodes themselves stay
+ * round. */
+#define STRETCH_MAX 2.0f
 
 /* Everything of the texts that is on the screen. Two equal models are two equal screens. */
 typedef struct {
