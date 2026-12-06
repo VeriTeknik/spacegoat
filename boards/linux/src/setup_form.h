@@ -16,6 +16,15 @@
 #define SG_SETUP_AP_PASS_LEN 12
 #define SG_SETUP_WINDOW_S (15 * 60)
 #define SG_SETUP_NETWORKS 12
+/* How long the setup service may take to open its network, at most, step by step: NetworkManager names its radio
+ * (10 s), the networks nearby are looked for (15 s), the access point's unit is started (30 s) and says its rules
+ * stand and the network is up (20 s). The display waits this long and a little more for "open" before it gives up:
+ * an opening that is slow and succeeds is not told it failed. */
+#define SG_SETUP_FIND_S 10u
+#define SG_SETUP_SCAN_S 15u
+#define SG_SETUP_UNIT_S 30u
+#define SG_SETUP_UP_S 20u
+#define SG_SETUP_OPEN_MAX_S (SG_SETUP_FIND_S + SG_SETUP_SCAN_S + SG_SETUP_UNIT_S + SG_SETUP_UP_S)
 
 /* ---- a request ---- */
 

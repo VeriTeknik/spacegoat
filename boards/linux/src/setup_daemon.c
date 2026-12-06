@@ -168,7 +168,7 @@ static int find_wifi(void) {
   static const char *const args[] = {"-t", "-f", "DEVICE,TYPE", "device", NULL};
   char out[1024], *line, *next;
   wifi_dev[0] = 0;
-  if (nm(args, out, sizeof out, 10) != 0) return -1;
+  if (nm(args, out, sizeof out, SG_SETUP_FIND_S) != 0) return -1;
   for (line = out; line && *line; line = next) {
     char *colon;
     next = strchr(line, '\n');
@@ -213,7 +213,7 @@ static void scan(void) {
   char *line, *next;
   int i;
   network_count = 0;
-  if (nm(args, out, sizeof out, 15) != 0) return;
+  if (nm(args, out, sizeof out, SG_SETUP_SCAN_S) != 0) return;
   for (line = out; line && *line && network_count < SG_SETUP_NETWORKS; line = next) {
     size_t o = 0;
     char name[SG_SETUP_SSID_MAX + 1];
@@ -313,13 +313,13 @@ static int ap_up(void) {
    * request as a member, not by a privilege that reads every file on the machine. */
   ok = fchmod(fd, 0640) == 0 && dprintf(fd, "%s\n%s\n", state.name, state.password) > 0;
   close(fd);
-  if (!ok || run_tool(systemctl, args, NULL, 0, 30) != 0) {
+  if (!ok || run_tool(systemctl, args, NULL, 0, SG_SETUP_UNIT_S) != 0) {
     ap_down();
     return -1;
   }
   /* Not open until the unit says its rules stand and the network is up: without that word nothing is served, and
    * the unit is stopped again. */
-  until = mono_ms() + 20000u;
+  until = mono_ms() + SG_SETUP_UP_S * 1000u;
   while (access(hook_file, F_OK) != 0) {
     struct timespec nap = {0, 100000000};
     if (mono_ms() >= until) {

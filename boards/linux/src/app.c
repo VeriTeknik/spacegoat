@@ -331,7 +331,9 @@ static void cards_pump(uint64_t now_ms) {
 /* ---- the setup network (sg-setup) ---- */
 
 #define SETUP_RETRY_MS 5000u
-#define SETUP_ASK_MS 45000u  /* how long an answer to `open` is waited for: a scan and the radio's change of mode */
+/* How long an answer to `open` is waited for: the longest the setup service may take to open (setup_form.h), and a
+ * little more. */
+#define SETUP_ASK_MS ((SG_SETUP_OPEN_MAX_S + 15u) * 1000u)
 #define SETUP_NOTE_MS 5000u
 
 /* The setup network is not on the screen any more: nothing of its password stays in this program. */
