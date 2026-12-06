@@ -158,13 +158,13 @@ When the running image's counter is lower, `confirmed` stays: a lower image reac
 **Installing.** After `ok` and a file that passed (section 4), the device:
 
 1. writes the file to the slot that is not running;
-2. stores `trying` as the manifest's counter;
+2. stores `trying` as the manifest's counter, in one write with the switch evidence of its format: for `esp-app`, the highest ESP-IDF OTA data sequence number as it is before the switch; for `rauc-bundle`, nothing, but any existing `switchedTo` marker is removed before `trying` is stored;
 3. sets the new slot as the boot target for one trial start;
-4. for `rauc-bundle` only: right after the platform call that changes the boot target returns success, writes the marker `switchedTo: <slot>` to the data partition atomically (a temporary file, fsync, rename);
+4. for `rauc-bundle` only: right after the platform call that changes the boot target returns success, writes the marker `switchedTo: <slot> <counter>`, with the slot and the counter of `trying`, to the data partition atomically (a temporary file, fsync, rename);
 5. starts again.
 
 `trying` is stored before the boot target changes, so a power cut between the two leaves a stored `trying` whose image was never made the boot target.
-The next start finds this from the platform's own state and does not count it as a failed trial (below).
+The next start finds this from the evidence of the table below and does not count it as a failed trial.
 A power cut never leaves a device between two images: the boot target changes in one write, and the device starts either the old image or the new one.
 
 **On trial.** While `trying` is set, the device accepts no other update: every envelope is `busy` (section 4, step 2).
@@ -187,13 +187,13 @@ A device that starts with `trying` set and runs an image whose counter is not `t
 
 | `artifact.format` | The boot target was switched when |
 |---|---|
-| `esp-app` | The ESP-IDF OTA data entry with the highest sequence number names the partition the new image was written to; that partition's state is then aborted, invalid or pending verify. The state value alone is never the test: a partition left invalid or aborted by an earlier cycle is not a rollback, and a real rollback leaves it aborted |
-| `rauc-bundle` | A `switchedTo` marker (installing, step 4) names a slot other than the running one. No marker means the switch did not happen |
+| `esp-app` | The highest OTA data sequence number is now greater than the one stored with `trying` (installing, step 2), and its entry names the partition the new image was written to. The state of that partition alone is never the test: a rollback writes no new entry and `esp_ota_begin` writes none, so an entry or a state left by an earlier failed trial cannot count |
+| `rauc-bundle` | A `switchedTo` marker (installing, step 4) names a slot other than the running one and a counter equal to `trying`. No such marker means the switch did not happen |
 
 - When the boot target was switched, the trial failed and the device has rolled back. It stores `lastFailed` as `trying`, empties `trying`, removes the `switchedTo` marker for `rauc-bundle`, and reports `lastResult` `rolled_back`.
 - Otherwise (a power cut before the boot target changed), it empties `trying`, leaves `lastFailed` as it is, and reports `lastResult` `none`.
 
-A device reads this state; it never infers a rollback from `trying` alone.
+A device decides from the evidence of the table above; it never infers a rollback from `trying` alone.
 For `rauc-bundle`, a power cut after the switch returns and before the marker is written can leave one failed trial unrecorded, so that release may be tried once more: the rule errs toward retrying, never toward recording a failure that did not happen.
 `confirmed` does not change in either case.
 The previous image is the one already in the device; it is not downloaded again, and a rollback is not an exception to step 7 of section 4.
