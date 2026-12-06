@@ -356,6 +356,11 @@ static void do_job(sg_flow *flow, sg_job job, const sg_identity *id) {
       result.ok = 1;
       result.status = &status_reply;
       break;
+    case SG_JOB_VIEWS:
+      /* This board reads no hub views: it never calls sg_flow_views, so the flow never hands this out. Should it,
+       * the request did not get through (no reply), which changes nothing on the screen. */
+      result.ok = 1;
+      break;
     case SG_JOB_STORE_CODE: result.ok = sg_store_set(SG_KEY_CODE, sg_flow_code(flow), SG_CODE_LEN) == ESP_OK; break;
     case SG_JOB_ERASE_CODE: result.ok = sg_store_erase(SG_KEY_CODE) == ESP_OK; break;
     case SG_JOB_ERASE_CONFIRMED: result.ok = sg_store_erase(SG_KEY_CONFIRMED) == ESP_OK; break;
