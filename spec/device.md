@@ -459,7 +459,8 @@ with three headers:
 The secret is 16 random bytes made by the device and shown once on its screen, as 32 hex digits.
 `Content-Length` is required for a `PUT` (1 to 1024); a `DELETE` has none, or 0. There is no query, no other verb, no `Transfer-Encoding`; lines end in CR LF, and the head is at most 2048 bytes.
 Header names are read in any case, spaces around a value are not part of it, and each of the three headers is there once. Other headers are allowed and not read.
-Not a byte follows the request: a connection that sends more than the one request is answered 401.
+Not a byte follows the request: a connection whose request arrives with more after it is answered 401.
+The request is read and answered as soon as it is whole; what the client sends after that is not read, and the connection is closed with the answer.
 Vectors: [`vectors/card-signing.json`](vectors/card-signing.json).
 
 **When a request is believed.** Its signature is right for its exact verb, path, time and body, compared in constant time; its time is within 300 seconds of the device's clock; and its time is later than that of the last request taken from the same sender.
@@ -474,7 +475,7 @@ What the device remembers of that last request does not outlive the program: whe
 | 400 | signed rightly, but the body is not a card |
 | 409 | signed rightly, but eight cards are held |
 | 401 | anything else: not a request of this section (another verb, a query, a body longer than 1024), an unknown sender, a wrong signature, a time that is not believed. Always the same answer; which of these it was is not said |
-| 429 | more than 30 connections from this address this minute; said before anything of the request is looked at |
+| 429 | more than 30 connections from this address this minute; said before anything of the request is looked at. The count is kept for the last 32 addresses that connected: when more than 32 addresses connect within one minute, an address that dropped out of it starts its count again |
 
 A request that is not whole within about 2 seconds is dropped without an answer.
 At most 4 connections are held at a time, one for an address: an address's new connection takes the place of its old one, and when all four are taken the one that has waited longest gives way to the newcomer. A connection that says nothing therefore cannot keep others out; a sender whose request arrives in one piece is read the moment it is accepted.
