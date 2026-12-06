@@ -250,6 +250,17 @@ def main():
             h.bind(("127.0.0.9", 0))
             h.connect(("127.0.0.1", PORT))
         time.sleep(0.3)
+
+        def closed(h):
+            h.settimeout(0.5)
+            try:
+                return h.recv(1) == b""
+            except socket.timeout:
+                return False
+            except OSError:
+                return True
+
+        check("each new connection from one address took its earlier one's place", all(closed(h) for h in own[:3]))
         hogs = []
         for i in range(3):
             h = socket.socket()
