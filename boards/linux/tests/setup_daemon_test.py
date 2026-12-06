@@ -401,7 +401,8 @@ def main():
             token = page.split('name="token" value="')[1].split('"')[0] if 'name="token" value="' in page else ""
         before = len(calls(d))
         check("a form is taken", told is not None and post("token=%s&ssid=Ev&pass=dogruParola1" % token).startswith("HTTP/1.1 200 OK"))
-        display.kept = b""
+        check("it is tried", display.line("trying") == "trying")
+        display.kept = b""  # the time left said before the try is not an answer to it
         told = display.line("open ", 45.0)
         log = calls(d)[before:]
         check("the setup's own radio did not come back: nothing is tried on it, and the form says it was not joined",
