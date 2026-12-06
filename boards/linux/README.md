@@ -167,6 +167,7 @@ The shapes, and what each is for:
 | bodies | 1 to 6 things, each a name, a fill and a size (1 to 3) | a few things of one kind and how full each is: disks, servers |
 | constellation | 2 to 7 nodes, each a name and a count (0 to 999) | a centre and the families joined to it |
 
+Bodies and a constellation are drawn large, in the right half of the screen, with their names in a list under them: each name whole (a body's up to 16 letters, a node's up to 12), its number beside it, and a numbered mark in the colour of its body or node, the same mark that stands beside the body or node in the shape. On the 800x480 and 1024x768 screens long names make the list's letters smaller, never the shape.
 A fill is always the used part: a sender whose number is what is left turns it round (100 minus it) before sending.
 Which views take turns, in which order and for how long, is the `views =` line of "Cards" above; without one every card takes its turn.
 

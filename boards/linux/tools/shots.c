@@ -488,10 +488,48 @@ static void save(const char *dir, const char *name, const uint8_t *rgb, int w, i
   fclose(f);
 }
 
+static lv_obj_t *the_one(lv_display_t *disp, const char *name, lv_area_t *a) {
+  lv_obj_t *obj = NULL;
+  lv_obj_update_layout(lv_display_get_screen_active(disp));
+  if (collect(lv_display_get_screen_active(disp), name, &obj, 1, 0) < 1) return NULL;
+  lv_obj_get_coords(obj, a);
+  return obj;
+}
+
+/* Pixels of `a` whose brightest channel is at least `floor`: how many, how many neutral (no channel more than 8% of the
+ * brightest from it), how many clearly blue (blue a quarter above red). */
+typedef struct {
+  unsigned all, neutral, blue;
+} hues;
+
+static void count_hues(const uint8_t *rgb, int w, int h, const lv_area_t *a, int floor, hues *c) {
+  int x, y;
+  for (y = a->y1 < 0 ? 0 : a->y1; y <= a->y2 && y < h; y++) {
+    for (x = a->x1 < 0 ? 0 : a->x1; x <= a->x2 && x < w; x++) {
+      const uint8_t *p = rgb + 3 * (y * w + x);
+      int hi = p[0] > p[1] ? p[0] : p[1], lo = p[0] < p[1] ? p[0] : p[1];
+      hi = p[2] > hi ? p[2] : hi;
+      lo = p[2] < lo ? p[2] : lo;
+      if (hi < floor) continue;
+      c->all++;
+      if ((hi - lo) * 100 <= 8 * hi) c->neutral++;
+      if (p[2] * 100 >= p[0] * 125) c->blue++;
+    }
+  }
+}
+
+/* The cloud's room: right of the texts, as high as they stand. */
+static int cloud_room(lv_display_t *disp, int w, lv_area_t *a) {
+  lv_area_t texts;
+  if (!the_one(disp, "texts", &texts)) return 0;
+  *a = (lv_area_t){texts.x2 + 2, texts.y1, w - 1, texts.y2};
+  return 1;
+}
+
 #define VIEW_T 4.25f
-/* The most a name may move in 100 ms, in pixels: as far as a body on the outside of its orbit goes in that time at
- * 1024x768, and a little. */
-#define LABEL_STEP 8u
+/* The most a body's mark may move in 100 ms, in pixels: as far as a body on the outside of its orbit goes in that time
+ * at 1024x768, and a little. */
+#define MARK_STEP 8u
 
 /* Draws `v` and checks it: everything fits, and every part it has is on the screen. */
 static int check_view(lv_display_t *disp, const sg_view *v, sg_level level, const char *company, unsigned count, const char *what, int w, int h,
@@ -522,8 +560,9 @@ static int check_view(lv_display_t *disp, const sg_view *v, sg_level level, cons
     printf("A VIEW'S FIGURES ARE NOT ALL SHOWN %dx%d %s\n", w, h, what);
     failures++;
   }
-  if (count_of(disp, "shape-name") != n_labels || count_of(disp, "shape-value") != n_labels) {
-    printf("A SHAPE'S NAMES ARE NOT ALL SHOWN %dx%d %s: %u of %u\n", w, h, what, count_of(disp, "shape-name"), n_labels);
+  if (count_of(disp, "list-name") != n_labels || count_of(disp, "list-value") != n_labels || count_of(disp, "list-mark") != n_labels ||
+      count_of(disp, "shape-mark") != n_labels) {
+    printf("A SHAPE'S NAMES ARE NOT ALL SHOWN %dx%d %s: %u of %u\n", w, h, what, count_of(disp, "list-name"), n_labels);
     failures++;
   }
   segs = count_of(disp, "segment");
@@ -658,18 +697,20 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
     /* A local view that fills 95 shows no amber and no red but the status dot, whatever the status says; and the
      * dot says critical in red. */
     {
-      static const sg_shape_kind kinds[] = {SG_SHAPE_RING, SG_SHAPE_BODIES, SG_SHAPE_STREAM};
+      static const sg_shape_kind kinds[] = {SG_SHAPE_RING, SG_SHAPE_BODIES, SG_SHAPE_STREAM, SG_SHAPE_CONSTELLATION};
       size_t k;
       for (k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
         unsigned b;
         v = plain_view("svc-a", SG_VIEW_LOCAL, kinds[k], lang);
         v.shape.fill = 95;
         v.shape.peak = 100;
-        v.shape.count = kinds[k] == SG_SHAPE_BODIES ? SG_VIEW_BODIES_MAX : 0;
+        v.shape.count = kinds[k] == SG_SHAPE_BODIES ? SG_VIEW_BODIES_MAX : kinds[k] == SG_SHAPE_CONSTELLATION ? SG_VIEW_NODES_MAX : 0;
         for (b = 0; b < v.shape.count; b++) {
           snprintf(v.shape.bodies[b].name, sizeof v.shape.bodies[b].name, "svc-%c", 'a' + b);
+          snprintf(v.shape.nodes[b].name, sizeof v.shape.nodes[b].name, "svc-%c", 'a' + b);
           v.shape.bodies[b].fill = 95;
           v.shape.bodies[b].size = 2;
+          v.shape.nodes[b].count = 950;
         }
         sg_view_forget();
         snprintf(name, sizeof name, "local-95-%u", (unsigned)k);
@@ -770,49 +811,56 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
       free(first);
       *drawn += 6;
     }
+    /* Particles leave a trail: four frames into the morph from the ring to the bodies, the particles on their way
+     * light half as much of the screen again as the same particles standing still in a frame of their own (without a
+     * trail, about as much). */
+    {
+      lv_area_t room;
+      hues still = {0, 0, 0}, moving = {0, 0, 0};
+      unsigned frame;
+      sg_view_forget();
+      sg_view_draw(&views[1], SG_LEVEL_CALM, "Example Ltd", 2.0f, 250, 1, 3);
+      lv_refr_now(disp);
+      if (cloud_room(disp, w, &room)) count_hues(rgb, w, h, &room, 24, &still);
+      sg_view_forget();
+      sg_view_draw(&views[3], SG_LEVEL_CALM, "Example Ltd", 2.0f - 4.0f / 30.0f, 250, 1, 3);
+      for (frame = 3; frame-- > 0;) sg_view_draw(&views[1], SG_LEVEL_CALM, "Example Ltd", 2.0f - (float)frame / 30.0f, 250, 1, 3);
+      lv_refr_now(disp);
+      if (cloud_room(disp, w, &room)) count_hues(rgb, w, h, &room, 24, &moving);
+      if (!still.all || moving.all * 2 < still.all * 3) {
+        printf("THE CLOUD LEAVES NO TRAIL %dx%d: %u lit pixels on the way, %u standing still\n", w, h, moving.all, still.all);
+        failures++;
+      }
+      *drawn += 5;
+    }
+    /* A card after a service view at 95, with no forget between: no trail of the service view's colours. */
+    {
+      unsigned frame;
+      lv_obj_t *dot2;
+      lv_area_t dot2_area;
+      v = plain_view("svc-a", SG_VIEW_SERVICE, SG_SHAPE_RING, lang);
+      v.shape.fill = 95;
+      sg_view_forget();
+      for (frame = 0; frame < 10; frame++) sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T + (float)frame / 30.0f, 250, 0, 2);
+      v = plain_view("quota", SG_VIEW_LOCAL, SG_SHAPE_RING, lang);
+      v.shape.fill = 95;
+      sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T + 10.0f / 30.0f, 250, 1, 2);
+      lv_refr_now(disp);
+      *drawn += 11;
+      if (collect(lv_display_get_screen_active(disp), "dot", &dot2, 1, 0) == 1) {
+        lv_obj_get_coords(dot2, &dot2_area);
+        warm_pixels(rgb, w, h, &dot2_area, &amber, &red);
+        if (amber || red) {
+          printf("A CARD SHOWS A SERVICE VIEW'S TRAIL %dx%d: %u amber, %u red pixels\n", w, h, amber, red);
+          failures++;
+        }
+      }
+    }
   }
   return failures;
 }
 
 /* ---- what was seen on the real screens ---- */
-
-static lv_obj_t *the_one(lv_display_t *disp, const char *name, lv_area_t *a) {
-  lv_obj_t *obj = NULL;
-  lv_obj_update_layout(lv_display_get_screen_active(disp));
-  if (collect(lv_display_get_screen_active(disp), name, &obj, 1, 0) < 1) return NULL;
-  lv_obj_get_coords(obj, a);
-  return obj;
-}
-
-/* Pixels of `a` whose brightest channel is at least `floor`: how many, how many neutral (no channel more than 8% of the
- * brightest from it), how many clearly blue (blue a quarter above red). */
-typedef struct {
-  unsigned all, neutral, blue;
-} hues;
-
-static void count_hues(const uint8_t *rgb, int w, int h, const lv_area_t *a, int floor, hues *c) {
-  int x, y;
-  for (y = a->y1 < 0 ? 0 : a->y1; y <= a->y2 && y < h; y++) {
-    for (x = a->x1 < 0 ? 0 : a->x1; x <= a->x2 && x < w; x++) {
-      const uint8_t *p = rgb + 3 * (y * w + x);
-      int hi = p[0] > p[1] ? p[0] : p[1], lo = p[0] < p[1] ? p[0] : p[1];
-      hi = p[2] > hi ? p[2] : hi;
-      lo = p[2] < lo ? p[2] : lo;
-      if (hi < floor) continue;
-      c->all++;
-      if ((hi - lo) * 100 <= 8 * hi) c->neutral++;
-      if (p[2] * 100 >= p[0] * 125) c->blue++;
-    }
-  }
-}
-
-/* The cloud's room: right of the texts, as high as they stand. */
-static int cloud_room(lv_display_t *disp, int w, lv_area_t *a) {
-  lv_area_t texts;
-  if (!the_one(disp, "texts", &texts)) return 0;
-  *a = (lv_area_t){texts.x2 + 2, texts.y1, w - 1, texts.y2};
-  return 1;
-}
 
 /* The lightness (CIE L*, 0 black to 100 white) of a pixel. */
 static double lightness_of(const uint8_t *p) {
@@ -856,66 +904,122 @@ static int emphasis_lightness(lv_display_t *disp, const uint8_t *rgb, int w, con
 
 static int intersect(const lv_area_t *a, const lv_area_t *b) { return a->x1 <= b->x2 && b->x1 <= a->x2 && a->y1 <= b->y2 && b->y1 <= a->y2; }
 
-/* How far apart two rectangles are: 0 when they touch or meet. */
-static double apart(const lv_area_t *a, const lv_area_t *b) {
-  double dx = a->x2 < b->x1 ? b->x1 - a->x2 : b->x2 < a->x1 ? a->x1 - b->x2 : 0;
-  double dy = a->y2 < b->y1 ? b->y1 - a->y2 : b->y2 < a->y1 ? a->y1 - b->y2 : 0;
-  return sqrt(dx * dx + dy * dy);
+/* `a` grows to take `b` in. */
+static void join(lv_area_t *a, const lv_area_t *b) {
+  if (b->x1 < a->x1) a->x1 = b->x1;
+  if (b->y1 < a->y1) a->y1 = b->y1;
+  if (b->x2 > a->x2) a->x2 = b->x2;
+  if (b->y2 > a->y2) a->y2 = b->y2;
 }
 
-/* The rectangle each name and its number take together, in the order of the shape's bodies or nodes. */
-static unsigned label_blocks(lv_display_t *disp, lv_area_t *blocks) {
-  lv_obj_t *names[SG_SHAPE_LABELS_MAX], *values[SG_SHAPE_LABELS_MAX];
+/* The marks of the bodies or nodes, in their order, and where they stand. */
+static unsigned marks_of(lv_display_t *disp, const char *name, lv_area_t *at) {
+  lv_obj_t *marks[SG_SHAPE_LABELS_MAX];
   unsigned n, k;
   lv_obj_update_layout(lv_display_get_screen_active(disp));
-  n = collect(lv_display_get_screen_active(disp), "shape-name", names, SG_SHAPE_LABELS_MAX, 0);
-  if (n > SG_SHAPE_LABELS_MAX || collect(lv_display_get_screen_active(disp), "shape-value", values, SG_SHAPE_LABELS_MAX, 0) != n) return 0;
-  for (k = 0; k < n; k++) {
-    lv_area_t value;
-    lv_obj_get_coords(names[k], &blocks[k]);
-    lv_obj_get_coords(values[k], &value);
-    if (value.x1 < blocks[k].x1) blocks[k].x1 = value.x1;
-    if (value.x2 > blocks[k].x2) blocks[k].x2 = value.x2;
-    if (value.y1 < blocks[k].y1) blocks[k].y1 = value.y1;
-    if (value.y2 > blocks[k].y2) blocks[k].y2 = value.y2;
-  }
+  n = collect(lv_display_get_screen_active(disp), name, marks, SG_SHAPE_LABELS_MAX, 0);
+  for (k = 0; k < n && k < SG_SHAPE_LABELS_MAX; k++) lv_obj_get_coords(marks[k], &at[k]);
   return n;
 }
 
-/* The names on the screen against the shapes: two names never meet, and (`full`) no name is on any shape or nearer
- * another shape than its own. Each fault is printed with `what`; their number. */
-static int label_faults(lv_display_t *disp, unsigned want, int full, const char *what, int w, int h) {
-  lv_area_t blocks[SG_SHAPE_LABELS_MAX], shapes[SG_SHAPE_LABELS_MAX];
-  unsigned n = label_blocks(disp, blocks), k, j;
+/* The colour a mark is drawn in: a pixel left of its middle, clear of its number. */
+static uint32_t mark_pixel(const uint8_t *rgb, int w, const lv_area_t *a) {
+  const int32_t x = a->x1 + lv_area_get_width(a) / 6, y = (a->y1 + a->y2) / 2;
+  const uint8_t *p = rgb + 3 * (y * w + x);
+  return ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
+}
+
+static int near_color(uint32_t a, uint32_t b) {
+  int i;
+  for (i = 0; i < 24; i += 8) {
+    int d = (int)((a >> i) & 0xFF) - (int)((b >> i) & 0xFF);
+    if (d < -6 || d > 6) return 0;
+  }
+  return 1;
+}
+
+/* The colour of body or node k's particles where they are lit, by the spec (10.3), not the drawer's code. */
+static uint32_t expected_mark(const sg_view *v, unsigned k) {
+  sg_tone tone;
+  if (v->source == SG_VIEW_LOCAL) return 0x64AAFF;
+  if (v->shape.kind == SG_SHAPE_BODIES) {
+    unsigned fill = v->shape.bodies[k].fill;
+    tone = fill >= 90 ? SG_TONE_CRITICAL : fill >= 75 ? SG_TONE_ATTENTION : v->tone;
+  } else {
+    tone = v->shape.nodes[k].tone;
+  }
+  return tone == SG_TONE_CALM ? SG_UI_COLOR_CALM : tone == SG_TONE_ATTENTION ? SG_UI_COLOR_WARN : tone == SG_TONE_CRITICAL ? SG_UI_COLOR_CRITICAL
+                                                                                                                         : SG_UI_COLOR_CLOSED;
+}
+
+/*
+ * Bodies and a constellation drawn large with their names in a list beside them, at the sizes this is made for: the
+ * shape, wherever its bodies are on their orbit, is at least 40% of the screen's height and in its right half, clear
+ * of the texts and of the list; every name in the list is whole, however long it may be; and each row's mark, and the
+ * mark beside its body or node, are in that body's or node's colour. Faults are printed with `what`; their number.
+ */
+static int list_faults(lv_display_t *disp, const uint8_t *rgb, const sg_view *v, const char *what, int w, int h) {
+  sg_shape_label labels[SG_SHAPE_LABELS_MAX];
+  const unsigned n = sg_shape_labels(v, VIEW_T, labels);
+  lv_obj_t *names[SG_SHAPE_LABELS_MAX], *values[SG_SHAPE_LABELS_MAX];
+  lv_area_t list = {w, h, -1, -1}, texts, a, marks[SG_SHAPE_LABELS_MAX];
+  int32_t box[4], room[4], x1 = w, y1 = h, x2 = -1, y2 = -1;
   int faults = 0;
-  if (n != want) {
-    printf("NOT EVERY NAME IS DRAWN %dx%d %s\n", w, h, what);
+  unsigned k, t;
+  if (collect(lv_display_get_screen_active(disp), "list-name", names, SG_SHAPE_LABELS_MAX, 0) != n ||
+      collect(lv_display_get_screen_active(disp), "list-value", values, SG_SHAPE_LABELS_MAX, 0) != n || !the_one(disp, "texts", &texts) ||
+      !sg_view_shape_room(room)) {
+    printf("NO LIST OF NAMES %dx%d %s\n", w, h, what);
     return 1;
   }
   for (k = 0; k < n; k++) {
-    int32_t b[4];
-    if (!sg_view_shape_box(k, b)) {
-      printf("NO PLACE FOR SHAPE %u %dx%d %s\n", k, w, h, what);
-      return 1;
+    const char *own = lv_obj_get_user_data(names[k]);
+    lv_point_t size;
+    lv_obj_get_coords(names[k], &a);
+    lv_text_get_size(&size, labels[k].name, lv_obj_get_style_text_font(names[k], 0), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    if (strcmp(own, "list-name") != 0 || strcmp(lv_label_get_text(names[k]), labels[k].name) != 0 || size.x > lv_area_get_width(&a)) {
+      printf("A NAME IN THE LIST IS NOT WHOLE %dx%d %s: \"%s\" for \"%s\"\n", w, h, what, lv_label_get_text(names[k]), labels[k].name);
+      faults++;
     }
-    shapes[k] = (lv_area_t){b[0], b[1], b[2], b[3]};
+    join(&list, &a);
+    lv_obj_get_coords(values[k], &a);
+    join(&list, &a);
   }
-  for (k = 0; k < n; k++) {
-    for (j = k + 1; j < n; j++) {
-      if (intersect(&blocks[k], &blocks[j])) {
-        printf("TWO NAMES MEET %dx%d %s: %u and %u\n", w, h, what, k, j);
-        faults++;
-      }
+  /* The shape over its whole period: the union of where its bodies or nodes stand. */
+  for (t = 0; t < 48; t++) {
+    sg_view_draw(v, SG_LEVEL_CALM, "Example Ltd", (float)t * (float)SG_SHAPE_PERIOD_S / 48.0f, 300, 0, 3);
+    for (k = 0; sg_view_shape_box(k, box); k++) {
+      if (box[0] < x1) x1 = box[0];
+      if (box[1] < y1) y1 = box[1];
+      if (box[2] > x2) x2 = box[2];
+      if (box[3] > y2) y2 = box[3];
     }
-    if (!full) continue;
-    for (j = 0; j < n; j++) {
-      if (intersect(&blocks[k], &shapes[j])) {
-        printf("A NAME STANDS ON A SHAPE %dx%d %s: name %u on shape %u\n", w, h, what, k, j);
-        faults++;
-      }
-      if (j != k && apart(&blocks[k], &shapes[j]) <= apart(&blocks[k], &shapes[k])) {
-        printf("A NAME IS NOT BESIDE ITS OWN %dx%d %s: name %u is %.0f from its own, %.0f from %u\n", w, h, what, k, apart(&blocks[k], &shapes[k]),
-               apart(&blocks[k], &shapes[j]), j);
+  }
+  sg_view_draw(v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 300, 0, 3);
+  if ((y2 - y1 + 1) * 100 < 40 * h || x1 < w / 2 || x1 <= texts.x2 || x2 >= w || y1 < room[1] || y2 > room[3] ||
+      intersect(&(lv_area_t){x1, y1, x2, y2}, &list)) {
+    printf("THE SHAPE IS NOT LARGE AND ON THE RIGHT %dx%d %s: %d,%d-%d,%d (%d%% of the height), texts end at %d, list %d,%d-%d,%d\n", w, h, what,
+           (int)x1, (int)y1, (int)x2, (int)y2, (int)((y2 - y1 + 1) * 100 / h), (int)texts.x2, (int)list.x1, (int)list.y1, (int)list.x2, (int)list.y2);
+    faults++;
+  }
+  if (list.x1 <= texts.x2 || list.x1 < w / 2 || list.x2 >= w) {
+    printf("THE LIST IS NOT IN THE RIGHT HALF %dx%d %s\n", w, h, what);
+    faults++;
+  }
+  /* The marks, read back from the screen. */
+  lv_refr_now(disp);
+  for (t = 0; t < 2; t++) {
+    unsigned got = marks_of(disp, t ? "shape-mark" : "list-mark", marks);
+    if (got != n) {
+      printf("NOT EVERY %s IS DRAWN %dx%d %s\n", t ? "SHAPE MARK" : "LIST MARK", w, h, what);
+      faults++;
+      continue;
+    }
+    for (k = 0; k < n; k++) {
+      uint32_t want = expected_mark(v, k), seen = mark_pixel(rgb, w, &marks[k]);
+      if (!near_color(want, seen)) {
+        printf("A %s IS NOT ITS BODY'S COLOUR %dx%d %s: %u is %06X, wants %06X\n", t ? "SHAPE MARK" : "LIST MARK", w, h, what, k, (unsigned)seen,
+               (unsigned)want);
         faults++;
       }
     }
@@ -1032,52 +1136,43 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
         failures++;
       }
     }
-    /* Names stand beside their own bodies and nodes: nearer their own than any other, on no shape, never on each
-     * other, wherever the bodies are on their orbit. */
-    {
-      unsigned kind, c, t;
+    /* Bodies and nodes large, their names whole in a list: every count, short names and names at the bound in the
+     * widest letters, in a service view of each tone and in a card. */
+    if (big) {
+      static const char *const everyday[] = {"web-1", "db-1", "mail", "cache", "build", "backup", "edge"};
+      static const sg_tone tones[] = {SG_TONE_CALM, SG_TONE_ATTENTION, SG_TONE_CRITICAL};
+      unsigned kind, c, which, k;
       for (kind = 0; kind < 2; kind++)
         for (c = kind ? 2 : 1; c <= (kind ? SG_VIEW_NODES_MAX : SG_VIEW_BODIES_MAX); c++)
-          for (t = 0; t < 12; t++) {
-            const float at = (float)t * 5.0f + 1.3f;
-            char what[64];
-            v = longest_view(kind ? SG_SHAPE_CONSTELLATION : SG_SHAPE_BODIES, t % 2 ? 5 : 0);
+          for (which = 0; which < 4; which++) {
+            char what[80];
+            if (which < 2) {
+              v = longest_view(kind ? SG_SHAPE_CONSTELLATION : SG_SHAPE_BODIES, which ? 5 : 0);
+              if (which) {
+                v.source = SG_VIEW_SERVICE;
+                v.tone = SG_TONE_CALM;
+              }
+            } else {
+              v = plain_view("disks", which == 2 ? SG_VIEW_SERVICE : SG_VIEW_LOCAL, kind ? SG_SHAPE_CONSTELLATION : SG_SHAPE_BODIES, lang);
+              if (which == 2) v.tone = SG_TONE_ATTENTION;
+            }
             v.shape.count = (uint8_t)c;
+            for (k = 0; k < c; k++) {
+              if (which >= 2) {
+                snprintf(v.shape.bodies[k].name, sizeof v.shape.bodies[k].name, "%s", everyday[k]);
+                snprintf(v.shape.nodes[k].name, sizeof v.shape.nodes[k].name, "%s", everyday[k]);
+                v.shape.bodies[k].fill = (uint8_t)(98 - 16 * k);
+                v.shape.bodies[k].size = (uint8_t)(1 + k % 3);
+                v.shape.nodes[k].count = (uint16_t)(1 + 37 * k);
+              }
+              v.shape.nodes[k].tone = v.source == SG_VIEW_SERVICE ? tones[k % 3] : SG_TONE_NONE;
+            }
             sg_view_forget();
-            sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", at, 300, 0, 3);
-            (*drawn)++;
-            snprintf(what, sizeof what, "%s of %u at %.1f s", kind ? "nodes" : "bodies", c, (double)at);
-            failures += label_faults(disp, c, big, what, w, h);
+            snprintf(what, sizeof what, "%s of %u, %s", kind ? "nodes" : "bodies", c,
+                     which == 0 ? "widest names" : which == 1 ? "widest names in words, service" : which == 2 ? "service" : "card");
+            failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 3, what, w, h, lang, drawn);
+            failures += list_faults(disp, rgb, &v, what, w, h);
           }
-    }
-    /* Short names have room around them and are not cut: three bodies, four nodes. */
-    if (big) {
-      static const char *const everyday[] = {"web-1", "db-1", "dosya", "yedek", "media", "edge", "cache"};
-      unsigned kind;
-      for (kind = 0; kind < 2; kind++) {
-        lv_obj_t *names[SG_SHAPE_LABELS_MAX];
-        unsigned n, k, c = kind ? 4 : 3;
-        v = plain_view("disks", SG_VIEW_LOCAL, kind ? SG_SHAPE_CONSTELLATION : SG_SHAPE_BODIES, lang);
-        v.shape.count = (uint8_t)c;
-        for (k = 0; k < c; k++) {
-          v.shape.bodies[k].fill = (uint8_t)(20 * k);
-          v.shape.bodies[k].size = 2;
-          v.shape.nodes[k].count = (uint16_t)(30 * k);
-          if (kind) snprintf(v.shape.nodes[k].name, sizeof v.shape.nodes[k].name, "%s", everyday[k]);
-          else snprintf(v.shape.bodies[k].name, sizeof v.shape.bodies[k].name, "%s", everyday[k]);
-        }
-        sg_view_forget();
-        sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 300, 0, 3);
-        (*drawn)++;
-        lv_obj_update_layout(lv_display_get_screen_active(disp));
-        n = collect(lv_display_get_screen_active(disp), "shape-name", names, SG_SHAPE_LABELS_MAX, 0);
-        for (k = 0; k < n && k < SG_SHAPE_LABELS_MAX; k++) {
-          if (strcmp(lv_label_get_text(names[k]), everyday[k]) != 0) {
-            printf("A NAME IS CUT WITH ROOM AROUND IT %dx%d %s: \"%s\"\n", w, h, kind ? "nodes" : "bodies", lv_label_get_text(names[k]));
-            failures++;
-          }
-        }
-      }
     }
     /* A number stays with its word: the paused sentence breaks before its parenthesis, not inside it. */
     if (big) {
@@ -1146,9 +1241,8 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
       }
     }
   }
-  /* Names move with their bodies and never jump: for one to six bodies, over a whole period in steps of 100 ms, no
-   * name moves more than LABEL_STEP pixels from one step to the next, and at every step the names stand as the still
-   * frames above say they must. */
+  /* A body's mark moves with its body and never jumps: for one to six bodies, over a whole period in steps of 100 ms,
+   * no mark moves more than MARK_STEP pixels from one step to the next. */
   if (big) {
     unsigned which, step, k, worst = 0;
     for (which = 0; which < SG_VIEW_BODIES_MAX; which++) {
@@ -1158,14 +1252,11 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
       v.shape.count = (uint8_t)(which + 1);
       sg_view_forget();
       sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", 0.0f, 300, 0, 3);
-      n = label_blocks(disp, before);
+      n = marks_of(disp, "shape-mark", before);
       for (step = 1; step <= 600; step++) {
-        char what[64];
         sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", (float)step * 0.1f, 300, 0, 3);
         (*drawn)++;
-        if (label_blocks(disp, now) != n) break;
-        snprintf(what, sizeof what, "bodies of %u at %.1f s, moving", v.shape.count, (double)step * 0.1);
-        failures += label_faults(disp, n, 1, what, w, h);
+        if (marks_of(disp, "shape-mark", now) != n) break;
         for (k = 0; k < n; k++) {
           unsigned dx = (unsigned)abs((int)(now[k].x1 - before[k].x1)), dy = (unsigned)abs((int)(now[k].y1 - before[k].y1));
           unsigned d = dx > dy ? dx : dy;
@@ -1173,8 +1264,8 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
           before[k] = now[k];
         }
       }
-      if (!n || step <= 600 || worst > LABEL_STEP) {
-        printf("A NAME JUMPS %dx%d with %u bodies: %u pixels in 100 ms\n", w, h, v.shape.count, worst);
+      if (n != v.shape.count || step <= 600 || worst > MARK_STEP) {
+        printf("A MARK JUMPS %dx%d with %u bodies: %u pixels in 100 ms\n", w, h, v.shape.count, worst);
         failures++;
       }
     }
