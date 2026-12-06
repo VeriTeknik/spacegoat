@@ -344,15 +344,28 @@ static int ap_up(void) {
   return 0;
 }
 
-/* After the access point is gone the radio goes back to NetworkManager; a network can be joined once it has it. */
-static void wait_for_radio(void) {
-  static const char *const args[] = {"-t", "-f", "TYPE,STATE", "device", NULL};
-  uint64_t until = mono_ms() + 15000u;
+/* After the access point is gone the radio goes back to NetworkManager; a network can be joined once it has it. The
+ * radio the network will be joined with, not any: another one that is free says nothing of this one. 0 when
+ * NetworkManager has it, -1 when it did not get it back within RADIO_WAIT_S. */
+#define RADIO_WAIT_S 30u
+static int wait_for_radio(void) {
+  static const char *const args[] = {"-t", "-f", "DEVICE,STATE", "device", NULL};
+  uint64_t until = mono_ms() + RADIO_WAIT_S * 1000u;
   char out[1024];
   for (;;) {
     struct timespec nap = {0, 500000000};
-    if (nm(args, out, sizeof out, 10) == 0 && strstr(out, "wifi:") && !strstr(out, "wifi:unmanaged") && !strstr(out, "wifi:unavailable")) return;
-    if (mono_ms() >= until) return;
+    if (nm(args, out, sizeof out, 10) == 0) {
+      char *line, *next;
+      size_t len = strlen(wifi_dev);
+      for (line = out; line && *line; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        if (strncmp(line, wifi_dev, len) == 0 && line[len] == ':' && strncmp(line + len + 1, "unmanaged", 9) != 0 &&
+            strncmp(line + len + 1, "unavailable", 11) != 0)
+          return 0;
+      }
+    }
+    if (mono_ms() >= until) return -1;
     nanosleep(&nap, NULL);
   }
 }
@@ -459,8 +472,10 @@ static void join(void) {
   state.phase = SG_SETUP_TRYING;
   tell();
   ap_down();
-  wait_for_radio();
-  if (nm(has_pass ? add_psk : add_open, said, sizeof said, 15) == 0 && added_uuid(said, uuid) == 0 &&
+  /* A radio NetworkManager did not get back cannot join anything: nothing is tried on it, and the person is told the
+   * network was not joined (it was not), on a setup network that opens again. */
+  if (wait_for_radio() != 0) fprintf(stderr, "sg-setup: the radio did not come back to NetworkManager; nothing was tried\n");
+  else if (nm(has_pass ? add_psk : add_open, said, sizeof said, 15) == 0 && added_uuid(said, uuid) == 0 &&
       (!has_pass || secret_file(path, sizeof path, pending.pass) == 0)) {
     joined = nm(has_pass ? up_psk : up_open, NULL, 0, JOIN_WAIT_S + 5) == 0;
   }
