@@ -47,6 +47,7 @@ static counter counters[ADDRESSES];
 static unsigned counter_next;
 static sg_net_sink sink;
 static int listen_fd = -1, is_open, state_fd = -1;
+static int said_door_failed;
 static int floor_set; /* every sender's last time is at least the moment this program first knew the time */
 
 static uint64_t mono_ms(void) {
@@ -194,9 +195,13 @@ static int open_door(void) {
   addr.sin6_family = AF_INET6;
   addr.sin6_port = htons(SG_NET_PORT);
   if (bind(fd, (const struct sockaddr *)&addr, sizeof addr) != 0 || listen(fd, 8) != 0) {
+    /* Tried again every turn; said once until it opens. */
+    if (!said_door_failed) fprintf(stderr, "sg-cards: the port %d cannot be opened (%s); the door stays closed and is tried again\n", SG_NET_PORT, strerror(errno));
+    said_door_failed = 1;
     close(fd);
     return -1;
   }
+  said_door_failed = 0;
   listen_fd = fd;
   return 0;
 }
@@ -363,9 +368,9 @@ int sg_net_poll_fds(struct pollfd *fds) {
   return n;
 }
 
-void sg_net_turn(int display_present) {
+int sg_net_turn(int display_present) {
   uint64_t now = mono_ms();
-  int i, accepted;
+  int i, accepted, was_listening = listen_fd >= 0;
   set_floor();
   /* The door is open when a person opened it and a display is connected: an open door is one a screen says is
    * open, and has an item on it to close it. A door that could not be opened is tried again. */
@@ -411,10 +416,12 @@ void sg_net_turn(int display_present) {
     read_conn(c, now);
   }
   for (i = 0; i < SG_NET_CONNS; i++) if (conns[i].fd >= 0) read_conn(&conns[i], now);
+  return was_listening != (listen_fd >= 0);
 }
 
 void sg_net_state_line(char *out, size_t cap) {
-  size_t n = (size_t)snprintf(out, cap, "state %s", is_open ? "on" : "off");
+  /* What is so, not what was chosen: a door that could not be opened is closed. */
+  size_t n = (size_t)snprintf(out, cap, "state %s", listen_fd >= 0 ? "on" : "off");
   int i;
   for (i = 0; i < SG_NET_SENDERS && n < cap; i++) if (senders[i].id[0]) n += (size_t)snprintf(out + n, cap - n, " %s", senders[i].id);
 }
@@ -429,7 +436,9 @@ int sg_net_command(const char *line, char *secret_line, size_t cap) {
      * is done are the same after a restart. */
     if (save_file("net", want ? "on\n" : "off\n") != 0) return 0;
     is_open = want;
-    if (!want) close_door(); /* at once; opened on the next turn, if a display is there */
+    /* At once, both ways: the display that asked is there, and the state it is told next says what came of it. */
+    if (!want) close_door();
+    else (void)open_door();
     fprintf(stderr, "sg-cards: cards from the network are %s\n", is_open ? "open" : "closed");
     return 1;
   }

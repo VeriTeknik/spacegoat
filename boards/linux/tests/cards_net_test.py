@@ -195,7 +195,8 @@ def main():
         check("with no display connected the port is closed, whatever was saved", not door_is_open())
 
         display = Display(os.path.join(run, "display.sock"))
-        check("the display is told the door is open", (display.line("state ") or "").startswith("state on"))
+        # The port opens in the turn after the display came: it may first be told "off", then "on" once it is.
+        check("the display is told the door is open", (display.line("state on") or "").startswith("state on"))
         check("with a display connected the port is open", until(door_is_open))
 
         # From a sender on this machine: a card of the second format goes to the display as it was sent, and the
@@ -345,6 +346,23 @@ def main():
         check("when it is back the port opens", until(door_is_open))
         display.say("net off")
         check("closed by the display, the port closes", until(lambda: not door_is_open()))
+        display.close()
+
+        # A door that cannot be opened (something else holds the port) is not said to be open; when it opens, it is.
+        blocker = socket.socket()
+        blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        blocker.bind(("0.0.0.0", PORT))
+        blocker.listen(1)
+        display = Display(os.path.join(run, "display.sock"))
+        display.line("state ")
+        display.say("net on")
+        told = display.line("state ") or ""
+        time.sleep(1.5)
+        later = display.line("state ") or told
+        check("with the port held elsewhere the display is told the door is closed (%s)" % later, later.startswith("state off"))
+        blocker.close()
+        told = display.line("state ") or ""
+        check("and told it is open once it is (%s)" % told, told.startswith("state on") and until(door_is_open))
         display.close()
     finally:
         service.terminate()
