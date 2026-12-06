@@ -1077,6 +1077,19 @@ static void test_erased_means_nothing_is_left(void) {
   r.t.net_up = 0;
   CHECK_INT(view(&r).screen, SG_SCREEN_STARTING);
 
+  /* Erased while a pairing code is held: the code goes too. */
+  rig_init(&r, "ACDEFGHJ", NULL, NULL, 1);
+  r.t.net_up = 0;
+  step(&r);
+  CHECK_STR(sg_flow_code(&r.f), "ACDEFGHJ");
+  press(&r, SG_IN_HOLD);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_WIPE_ALL);
+  done_ok(&r, SG_JOB_WIPE_ALL, 1);
+  CHECK_STR(sg_flow_code(&r.f), "");
+  hit = 0;
+  for (i = 0; i + 4 <= sizeof r.f; i++) if (memcmp((const char *)&r.f + i, "ACDE", 4) == 0) hit = 1;
+  CHECK(!hit);
+
   /* "Pair again" keeps nothing of the old company either. */
   rig_reading(&r, CALM);
   refuse(&r);
