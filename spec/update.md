@@ -152,14 +152,16 @@ The signer signs only a manifest whose `counter` equals the counter embedded in 
 
 **First start.** A device that has no stored values stores `confirmed` as the counter of the image it runs, with `trying` and `lastFailed` empty.
 
-**An image put on by hand.** At every start with `trying` empty, a device whose running image's counter is greater than `confirmed` stores `confirmed` as that counter (the device was flashed by hand).
+**An image put on by hand.** At every start with `trying` empty, a device whose running image's counter is greater than `confirmed` stores `confirmed` as that counter (the device was flashed by hand), and empties `lastFailed` when it is set and less than the new `confirmed`.
 When the running image's counter is lower, `confirmed` stays: a lower image reaches a device only by hand, and this rule never lowers `confirmed`.
 
 **Installing.** After `ok` and a file that passed (section 4), the device:
 
 1. writes the file to the slot that is not running;
 2. stores `trying` as the manifest's counter;
-3. sets the new slot as the boot target for one trial start, and starts again.
+3. sets the new slot as the boot target for one trial start;
+4. for `rauc-bundle` only: right after the platform call that changes the boot target returns success, writes the marker `switchedTo: <slot>` to the data partition atomically (a temporary file, fsync, rename);
+5. starts again.
 
 `trying` is stored before the boot target changes, so a power cut between the two leaves a stored `trying` whose image was never made the boot target.
 The next start finds this from the platform's own state and does not count it as a failed trial (below).
@@ -173,24 +175,26 @@ It then, in this order:
 
 1. marks the running image good with its platform, so that the platform no longer returns to the previous image;
 2. stores `confirmed` as `trying`, and empties `trying`;
-3. empties `lastFailed` when it is set and less than the new `confirmed`.
+3. empties `lastFailed` when it is set and less than the new `confirmed`;
+4. for `rauc-bundle`, removes the `switchedTo` marker.
 
 A power cut after step 1 and before step 2 leaves an image marked good with `trying` still set; the next start finds the image's counter equal to `trying` and confirms again, which is harmless.
 
 **Rolling back.** A release that does not confirm within the board's trial time is left: its own watchdog starts the device again, and the platform starts the previous image, as it does when the new image cannot start at all.
 A power cut during the trial, after the boot target was switched, is a failed trial too, and this is accepted: a new release must reach the hub service and mark itself good, and a start that does not is a failure.
 
-A device that starts with `trying` set and runs an image whose counter is not `trying` reads its platform's state of the other slot, as follows:
+A device that starts with `trying` set and runs an image whose counter is not `trying` decides whether the boot target was switched, as follows:
 
-| `artifact.format` | The platform state that is read |
+| `artifact.format` | The boot target was switched when |
 |---|---|
-| `esp-app` | The ESP-IDF OTA state of the partition the new image was written to: pending verify, or invalid |
-| `rauc-bundle` | The boot-attempt state of the new slot: whether the `tryboot` one-time start was set or taken, or RAUC's status of that slot |
+| `esp-app` | The ESP-IDF OTA data entry with the highest sequence number names the partition the new image was written to; that partition's state is then aborted, invalid or pending verify. The state value alone is never the test: a partition left invalid or aborted by an earlier cycle is not a rollback, and a real rollback leaves it aborted |
+| `rauc-bundle` | A `switchedTo` marker (installing, step 4) names a slot other than the running one. No marker means the switch did not happen |
 
-- When that state shows the new image was made the boot target or was tried, the device has rolled back. It stores `lastFailed` as `trying`, empties `trying`, and reports `lastResult` `rolled_back`.
+- When the boot target was switched, the trial failed and the device has rolled back. It stores `lastFailed` as `trying`, empties `trying`, removes the `switchedTo` marker for `rauc-bundle`, and reports `lastResult` `rolled_back`.
 - Otherwise (a power cut before the boot target changed), it empties `trying`, leaves `lastFailed` as it is, and reports `lastResult` `none`.
 
 A device reads this state; it never infers a rollback from `trying` alone.
+For `rauc-bundle`, a power cut after the switch returns and before the marker is written can leave one failed trial unrecorded, so that release may be tried once more: the rule errs toward retrying, never toward recording a failure that did not happen.
 `confirmed` does not change in either case.
 The previous image is the one already in the device; it is not downloaded again, and a rollback is not an exception to step 7 of section 4.
 
@@ -316,7 +320,7 @@ The body is a JSON object of at most 512 bytes with exactly these seven fields:
 | `none` | None of these has happened since the device started |
 
 A device sends a report after the first status answer it reads after starting, and again whenever one of the seven values changes.
-For a hub, the first status answer is the first `200` to an ingest request ([`protocol.md`](protocol.md) section 10).
+For a hub, the first status answer is the first `200` of [`protocol.md`](protocol.md) section 10 that confirms events or answers a heartbeat.
 A report that did not get `204` is sent again at a later free turn, waiting as in section 7.
 
 | Answer | Meaning |
