@@ -181,12 +181,14 @@ static bool run_setup(const char *fingerprint, sg_lang *lang) {
   uint64_t deadline = sg_uptime_s() + SG_SETUP_WINDOW_S;
   bool failed = false, joined = false;
 
-  if (!setup_password(password)) halt(SG_T_RNG_FAULT);
   /* "SpaceGoat-" and the last four digits of the fingerprint: tells two devices on one desk apart. */
   snprintf(name, sizeof name, "SpaceGoat-%s", fingerprint + SG_FINGERPRINT_LEN - 4);
 
   while (!joined && sg_uptime_s() < deadline) {
     bool confirming = false, reopen = false;
+    /* A new password each time the network opens, also when it opens again after a network that could not be
+     * joined (spec/device.md section 5): whoever learned the last one cannot come back with another network. */
+    if (!setup_password(password)) halt(SG_T_RNG_FAULT);
     sg_net_set_setup(true);
     if (sg_setup_open(name, password, failed) != ESP_OK) {
       sg_setup_close();
