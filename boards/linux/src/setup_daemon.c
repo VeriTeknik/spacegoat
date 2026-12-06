@@ -183,14 +183,15 @@ static int find_wifi(void) {
   return -1;
 }
 
-/* 1 when the machine is on a network already (a cable, or a WiFi it joined); 2 when it is on its way onto one (a
- * cable that is getting its address, a WiFi that is being joined); 0 when it is on none; -1 when that is not known. */
+/* 1 when the machine is on a network already (a cable, or a WiFi it joined); 2 when a cable is getting its address;
+ * 3 when a WiFi is being joined and no cable is on its way; 0 when it is on none; -1 when that is not known. */
 static int online(void) {
   static const char *const args[] = {"-t", "-f", "TYPE,STATE", "device", NULL};
   char out[1024];
   if (nm(args, out, sizeof out, 10) != 0) return -1;
   if (strstr(out, "ethernet:connected") || strstr(out, "wifi:connected")) return 1;
-  return strstr(out, "ethernet:connecting") || strstr(out, "wifi:connecting") ? 2 : 0;
+  if (strstr(out, "ethernet:connecting")) return 2;
+  return strstr(out, "wifi:connecting") ? 3 : 0;
 }
 
 static int has_saved_wifi(void) {
@@ -633,6 +634,9 @@ static void consider_wanting(uint64_t now) {
   int on, saved;
   if (auto_done || state.phase != SG_SETUP_CLOSED || display_fd < 0) return;
   on = online();
+  /* A saved WiFi that is still being joined after five minutes did not come up (spec/device.md, section 5): it is
+   * no network, however long NetworkManager goes on trying it. A cable getting its address is waited for. */
+  if (on == 3 && now - started_ms >= (uint64_t)SAVED_WIFI_WAIT_S * 1000u) on = 0;
   if (on != 0) {
     looks = 0;
     if (on == 1) auto_done = 1; /* it is on a network: there is nothing to set up */
