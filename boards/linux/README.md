@@ -284,7 +284,7 @@ On a Raspberry Pi restart the machine once after the first install: see "The wir
 
 **The wireless driver.**
 On the radios of the Raspberry Pi (driver `brcmfmac`) the firmware takes a joining phone's handshake on itself and gets it wrong for an access point: the phone associates and is gone within seconds.
-The installer writes `/etc/modprobe.d/spacegoat-brcmfmac.conf` (`options brcmfmac feature_disable=0x82000`), which turns that off; it takes effect when the driver is next loaded, so restart once.
+The installer writes `/etc/modprobe.d/spacegoat-brcmfmac.conf` (`options brcmfmac feature_disable=0x82000`) when that driver is loaded or the machine is a Raspberry Pi, which turns that off; it takes effect when the driver is next loaded, so restart once.
 The cost: with it the device may not be able to join a network that offers WPA3 only (WPA2 and mixed networks are not affected). A narrower value that keeps WPA3 was not tried.
 Remove the file and restart to undo it; the setup network then opens, and a phone cannot join it.
 

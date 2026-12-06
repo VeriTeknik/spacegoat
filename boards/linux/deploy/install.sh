@@ -95,7 +95,9 @@ if [ "$setup" = 1 ]; then
   # On the radios of the Raspberry Pi (driver brcmfmac) the firmware takes the handshake of a joining phone on
   # itself and gets it wrong for an access point: no phone gets in. This turns that off in the driver. It takes
   # effect when the driver is next loaded (the next start).
-  if [ -d /sys/module/brcmfmac ] && [ ! -e /etc/modprobe.d/spacegoat-brcmfmac.conf ]; then
+  # Also when the driver is not loaded at this moment, on a Raspberry Pi, whose radio is always this one.
+  if { [ -d /sys/module/brcmfmac ] || grep -qa 'Raspberry Pi' /proc/device-tree/model 2>/dev/null; } &&
+     [ ! -e /etc/modprobe.d/spacegoat-brcmfmac.conf ]; then
     printf '%s\n' '# Written by the SpaceGoat installer for the setup network (see boards/linux/README.md).' \
       'options brcmfmac feature_disable=0x82000' > /etc/modprobe.d/spacegoat-brcmfmac.conf
     chmod 0644 /etc/modprobe.d/spacegoat-brcmfmac.conf
