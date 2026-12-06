@@ -81,6 +81,14 @@ if [ "$setup" = 1 ]; then
   install -d -m 0755 -o root -g root /usr/local/lib/spacegoat
   install -m 0755 -o root -g root "$here/deploy/setup-ap" /usr/local/lib/spacegoat/setup-ap
   install -m 0644 -o root -g root "$here/deploy/spacegoat-setup-ap.service" /etc/systemd/system/spacegoat-setup-ap.service
+  # A setup service that is running goes on with the program it started with, and an older one with the way it opened
+  # its network (some of it removed below): it is restarted on what was just installed, before anything of the old
+  # way goes. A setup network that is open closes; it can be opened again at the device.
+  systemctl daemon-reload
+  if systemctl is-active --quiet spacegoat-setup; then
+    systemctl restart spacegoat-setup
+    setup_restarted=1
+  fi
   # What an earlier version of this installer put in NetworkManager's directories is not used any more.
   rm -f /etc/NetworkManager/dispatcher.d/90-spacegoat-setup /etc/NetworkManager/dispatcher.d/pre-up.d/90-spacegoat-setup \
         /etc/NetworkManager/dnsmasq-shared.d/spacegoat-setup.conf
@@ -116,7 +124,11 @@ if [ "$cards" = 1 ]; then
   echo "Cards (optional):  systemctl enable --now spacegoat-cards ; usermod -aG spacegoat-cards <user> ; sg-card set hello --title Hello --value 1"
 fi
 if [ "$setup" = 1 ]; then
-  echo "Setup network (optional):  systemctl enable --now spacegoat-setup ; then at the device: hold, \"WiFi setup\""
+  if [ "${setup_restarted:-0}" = 1 ]; then
+    echo "The setup service was running: it was restarted on what was just installed."
+  else
+    echo "Setup network (optional):  systemctl enable --now spacegoat-setup ; then at the device: hold, \"WiFi setup\""
+  fi
   [ "${brcmfmac_note:-0}" = 1 ] && echo "  A setting for the wireless driver was written (/etc/modprobe.d/spacegoat-brcmfmac.conf): restart the machine once before the setup network is used."
 fi
 echo "To give the screen back:  systemctl disable --now spacegoat-display && systemctl start getty@tty1"
