@@ -46,6 +46,10 @@ typedef struct {
   char item_head[64], item_name[SG_ITEM_NAME_POINTS * 4 + 1], item_tail[64];
   /* A card: its own frame and label, no face, no status colour. */
   int is_card, bar;
+  /* The menu. */
+  int is_menu, menu_count, menu_focus, menu_big;
+  char menu_items[SG_UI_MENU_ITEMS][TEXT_MAX];
+  char badge[TEXT_MAX]; /* "cards from the network are on" */
 } model;
 
 static struct {
@@ -56,6 +60,7 @@ static struct {
   model shown;
   int have_shown;
   lv_obj_t *primary, *secondary;
+  lv_obj_t *items[SG_UI_MENU_ITEMS];
 } ui;
 
 enum { F_SMALL, F_TEXT, F_TITLE, F_BIG };
@@ -161,6 +166,21 @@ static void describe(const sg_ui_frame *fr, model *m) {
   if (fr->dev_mode) put(m->banner, sg_text_of(lang, SG_T_DEV_MODE));
   m->secondary_color = COLOR_BUTTON;
   m->bar = -1;
+  m->menu_big = -1;
+  if (fr->net_open) put(m->badge, sg_text_of(lang, SG_T_NET_BADGE));
+  if (fr->menu) {
+    /* The menu stands in front of everything; nothing of the view is described. */
+    int i;
+    m->is_menu = 1;
+    m->screen = -1;
+    put(m->title, fr->menu->title);
+    for (i = 0; i < SG_UI_MENU_LINES && i < LINES; i++) if (fr->menu->lines[i]) put(m->body[i], fr->menu->lines[i]);
+    m->menu_big = fr->menu->big_line;
+    m->menu_count = fr->menu->count > SG_UI_MENU_ITEMS ? SG_UI_MENU_ITEMS : fr->menu->count;
+    for (i = 0; i < m->menu_count; i++) put(m->menu_items[i], fr->menu->items[i]);
+    m->menu_focus = fr->menu->focus;
+    return;
+  }
   if (fr->card && v->screen == SG_SCREEN_STATUS && v->status) {
     /* Drawn only over a status screen the flow handed out, never over anything else. */
     m->is_card = 1;
@@ -451,7 +471,7 @@ static int fits(const char **where) {
   return fits_in(ui.root, &screen, where);
 }
 
-/* `density` 0: the usual sizes; 1: smaller letters; 2: smaller letters and the name cut to what fits. */
+/* `density` 0: the usual sizes; 1: smaller letters; 2: smaller letters, a smaller code, and a name cut to what fits. */
 static void build(const model *m, int density) {
   const int d = density ? 1 : 0;
   const lv_font_t *small = ui.font[d][F_SMALL], *body = ui.font[d][F_TEXT], *title = ui.font[d][F_TITLE], *big = ui.font[d][F_BIG];
@@ -475,6 +495,35 @@ static void build(const model *m, int density) {
   lv_obj_set_style_pad_row(root, px(density ? 2 : 4), 0);
 
   if (m->banner[0]) line(root, "banner", m->banner, small, COLOR_WARN);
+  if (m->badge[0]) line(root, "badge", m->badge, small, COLOR_WARN);
+  for (i = 0; i < SG_UI_MENU_ITEMS; i++) ui.items[i] = NULL;
+  if (m->is_menu) {
+    lv_obj_t *list;
+    if (m->title[0]) text(root, "title", m->title, title, COLOR_TEXT);
+    for (i = 0; i < SG_UI_MENU_LINES; i++) {
+      if (!m->body[i][0]) continue;
+      /* A secret to be read off the screen is large and never cut; the rest is small print. */
+      text(root, i == m->menu_big ? "secret" : "body", m->body[i], i == m->menu_big ? title : (density ? small : body),
+           i == m->menu_big ? COLOR_TEXT : COLOR_DIM);
+    }
+    gap = lv_obj_create(root);
+    plain(gap);
+    lv_obj_set_size(gap, 1, 0);
+    lv_obj_set_flex_grow(gap, 1);
+    list = lv_obj_create(root);
+    plain(list);
+    lv_obj_set_user_data(list, (void *)(uintptr_t) "menu");
+    lv_obj_set_size(list, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(list, px(density ? 2 : 3), 0);
+    for (i = 0; i < m->menu_count; i++) {
+      ui.items[i] = button(list, "choice", m->menu_items[i], density ? small : body, COLOR_BUTTON, i == m->menu_focus);
+      lv_obj_set_width(ui.items[i], lv_pct(100));
+      lv_obj_set_style_pad_ver(ui.items[i], px(density ? 3 : 5), 0);
+    }
+    lv_obj_update_layout(root);
+    return;
+  }
   if (m->top[0] && m->is_card) {
     /* The label of a card is a band across the screen, not a line of small letters where the company's name
      * stands on the status: from across a room a card does not look like a status that lost its face. */
@@ -498,7 +547,7 @@ static void build(const model *m, int density) {
   if (m->face != FACE_NONE) face(column, m->face, m->face_color);
   if (m->title[0]) text(column, "title", m->title, m->is_card ? body : title, m->is_card ? COLOR_DIM : COLOR_TEXT);
   for (i = 0; i < LINES; i++) {
-    if (i == 1 && m->big[0] && !m->big_is_name) text(column, m->is_card ? "value" : "code", m->big, density && m->is_card ? title : big, COLOR_TEXT);
+    if (i == 1 && m->big[0] && !m->big_is_name) text(column, m->is_card ? "value" : "code", m->big, (density && m->is_card) || density >= 2 ? title : big, COLOR_TEXT);
     if (i == 1 && m->is_card && m->bar >= 0) {
       /* How full, as a plain bar in no status colour. */
       lv_obj_t *track = lv_obj_create(column), *fill;
@@ -582,7 +631,6 @@ void sg_ui_draw(const sg_ui_frame *frame) {
   for (density = 0; density < 3; density++) {
     build(&m, density);
     if (fits(&where)) break;
-    if (density == 1 && !m.big_is_name) break; /* nothing more to give way */
   }
   ui.shown = m;
   ui.have_shown = 1;
@@ -634,3 +682,31 @@ static int has(lv_obj_t *obj, const char *name) {
 }
 
 int sg_ui_has(const char *name) { return has(ui.root, name); }
+
+int sg_ui_menu_item_at(int32_t x, int32_t y) {
+  int i;
+  for (i = 0; i < SG_UI_MENU_ITEMS; i++) {
+    lv_area_t a;
+    if (!ui.items[i]) continue;
+    lv_obj_get_coords(ui.items[i], &a);
+    if (x >= a.x1 && x <= a.x2 && y >= a.y1 && y <= a.y2) return i;
+  }
+  return -1;
+}
+
+int sg_ui_secret_text(const char *hex, char out[SG_UI_SECRET_TEXT]) {
+  size_t i, n = 0;
+  out[0] = 0;
+  if (!hex || strlen(hex) != 2 * SG_CARDNET_SECRET_LEN) return 0;
+  for (i = 0; hex[i]; i++) {
+    if (!((hex[i] >= '0' && hex[i] <= '9') || (hex[i] >= 'a' && hex[i] <= 'f'))) return 0;
+  }
+  /* 32 digits, 6 spaces, 1 line break and the end: 40 bytes, which is what `out` has. */
+  for (i = 0; hex[i]; i++) {
+    if (i && i % 16 == 0) out[n++] = '\n';
+    else if (i && i % 4 == 0) out[n++] = ' ';
+    out[n++] = hex[i];
+  }
+  out[n] = 0;
+  return 1;
+}

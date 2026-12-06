@@ -438,6 +438,9 @@ void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out);
 /* Until when, on the monotonic clock, the screen last returned may stand; 0 when nothing on it ages. For a board
  * whose loop waits inside a job: it takes the screen down at that moment by other means. */
 uint64_t sg_flow_shown_until(const sg_flow *f);
+/* Asks "reset this device?", as a hold does on a board that passes hold_resets: for a board that has a menu of its
+ * own behind the hold. The answer is still the person's, on that screen. Nothing on a device that has stopped. */
+void sg_flow_ask_reset(sg_flow *f);
 /* SG_FLOW_TONE_* bits to play; reading clears them. */
 unsigned sg_flow_take_tones(sg_flow *f);
 const char *sg_flow_code(const sg_flow *f);
@@ -507,6 +510,59 @@ void sg_cards_expire(sg_cards *t, uint64_t now_s);
  * `now_s` is the clock cards expire on, `mono_ms` the one the turns are counted on.
  */
 const sg_card *sg_cards_showing(sg_cards *t, uint64_t now_s, uint64_t mono_ms, int may_show, int input);
+
+/* ---- cards over a network (spec/device.md, "Cards over a network") ---- */
+
+/* HMAC-SHA256 of a short message. 0, or -1 with `out` all zero when the message is longer than it takes: a message
+ * is never signed short. */
+#define SG_HMAC_MESSAGE_MAX 512
+int sg_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *message, size_t message_len, uint8_t out[32]);
+
+/* A sender's secret: 128 random bits, short enough to be typed once from the device's screen (32 hex digits). */
+#define SG_CARDNET_SECRET_LEN 16
+#define SG_CARDNET_SENDER_LEN 8
+/* The longest request head that is read. A longer one is not a request. */
+#define SG_CARDNET_HEAD_MAX 2048
+/* How far a request's time may be from the device's, either way. */
+#define SG_CARDNET_WINDOW_MS 300000u
+
+/* SG_CARDNET_SENDER_LEN characters of a-z and 0-9. */
+int sg_cardnet_sender_ok(const char *sender);
+/*
+ * The signature of a request, as 64 lower-case hex digits:
+ *   HMAC-SHA256(secret, "sg-card/v1\n" METHOD " " path "\n" timestamp "\n" sha256hex(body))
+ * `timestamp` is Unix time in milliseconds, in digits. 0, or -1 when a part is malformed.
+ */
+int sg_cardnet_sign(const uint8_t secret[SG_CARDNET_SECRET_LEN], const char *method, const char *path, const char *timestamp,
+                    const uint8_t *body, size_t body_len, char signature[65]);
+
+typedef enum { SG_REQ_MORE, SG_REQ_OK, SG_REQ_BAD } sg_req_state;
+
+typedef struct {
+  int is_delete;
+  char id[SG_CARD_ID_MAX + 1];
+  char sender[SG_CARDNET_SENDER_LEN + 1];
+  char timestamp[14]; /* up to 13 digits */
+  char signature[65];
+  size_t head_len; /* the head, its empty line included: the body starts here */
+  size_t body_len; /* 1 to SG_CARD_BODY_MAX for a PUT, 0 for a DELETE */
+} sg_card_request;
+
+/*
+ * Reads the head of a request: "PUT /cards/<id> HTTP/1.1" or "DELETE /cards/<id> HTTP/1.1", then header lines, each
+ * ended by CR LF, then an empty line. Strict: no other verb, no query, the three X-SG-* headers once each and of
+ * their exact shape, a Content-Length that says 1 to SG_CARD_BODY_MAX for a PUT and nothing but 0 for a DELETE, no
+ * Transfer-Encoding, no folded line. Other headers are skipped.
+ * SG_REQ_MORE: the head has not ended yet and still may. SG_REQ_BAD: this is not a request; `out` is all zero.
+ */
+sg_req_state sg_cardnet_parse_head(const char *buf, size_t len, sg_card_request *out);
+/*
+ * 0 when the request was signed with `secret` over exactly `body` (request->body_len bytes), its time is within
+ * SG_CARDNET_WINDOW_MS of `now_ms`, and later than `*last_ms`; then `*last_ms` becomes its time. Anything else is
+ * -1 and changes nothing. The signature is compared in constant time.
+ */
+int sg_cardnet_verify(const sg_card_request *request, const uint8_t secret[SG_CARDNET_SECRET_LEN], const uint8_t *body,
+                      uint64_t now_ms, uint64_t *last_ms);
 
 #ifdef __cplusplus
 }

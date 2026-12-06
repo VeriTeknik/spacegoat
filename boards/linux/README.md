@@ -70,7 +70,7 @@ Inputs, on any screen (section 8.1 of the device spec):
 
 | Device | Move the focus | Choose | Tap | Hold |
 |---|---|---|---|---|
-| Keyboard | arrows, Tab | Enter | Space | F12 for 5 seconds |
+| Keyboard | arrows, Tab | Enter | Space | F12 for 5 seconds: the device's menu |
 | A single button | a short press | released after 1 to 5 seconds | a short press where there is nothing to choose | 5 seconds |
 | Touch screen | | a touch on a button | a touch elsewhere | 5 seconds |
 
@@ -95,12 +95,36 @@ sg-card clear claude
 - `sg-card` exits 0 when the card service took the card, 1 when it was refused (it says why), 2 when the card service cannot be reached, 64 when the command was not used as it should be. Taken is not shown: a card comes up in its turn, and only while the status is calm.
 - A card lives for `--ttl` seconds, from 60 to 86400; 900 when not given. Send it again under the same id before then to keep it on; there is no need to clear it first.
 - From a service or a timer, give the unit `SupplementaryGroups=spacegoat-cards`; from a shell without logging in again, `sg spacegoat-cards -c 'sg-card ...'`.
-- The card service (`sg-cards`) is a program of its own under its own user. It has no network interface but its own loopback and may open no socket that is not a local one; the device's key and configuration, at the paths the installer uses, are hidden from it by its unit. It can still reach other local sockets of the machine. It listens on two local sockets in `/run/spacegoat`: `cards.sock` for senders (members of the group `spacegoat-cards`), and `display.sock`, on which only the display's user is let in. The display connects to it; the display still listens to nothing.
+- The card service (`sg-cards`) is a program of its own under its own user. It listens on no network port unless a person opened one at the device (see "Cards from another machine"), and then only on that one, for addresses of the local network; the device's key and configuration, at the paths the installer uses, are hidden from it by its unit. It can still reach other local sockets of the machine. It listens on two local sockets in `/run/spacegoat`: `cards.sock` for senders (members of the group `spacegoat-cards`), and `display.sock`, on which only the display's user is let in. The display connects to it; the display still listens to nothing.
 - A card shows only while the status is calm, in turn with it (the status for 20 seconds, a card for 8). Any key or touch brings the status back. A card is never shown on a device that is not paired and confirmed.
 - Whoever is in the group can put any text on the screen. A card looks different from the status (its own frame, a "Local card" label, no face), but its words are the sender's.
 - When a card does not come up: the status is not calm, or the device is not paired and confirmed (then no card is shown, by rule); `spacegoat-cards` is not running; the sender is not in the group (`sg-card` says it cannot reach the socket); the display has not connected to the card service yet (it tries every five seconds). `journalctl -u spacegoat-cards -u spacegoat-display` says which: the display writes when it connects, and the id of each card as it comes up. It writes a card's id and never its text.
 - If the display runs under another user than `spacegoat-display`, give that name to `sg-cards` as its second argument.
 - Tried on a Raspberry Pi 3: two cards took turns as described; a key, a critical status and stopping the card service each brought the status back at once; a user outside the group was refused by the socket.
+
+## Cards from another machine
+
+Closed until you open it at the device ([`spec/device.md`](../../spec/device.md), section 9.5).
+
+1. At the device, hold for five seconds: the device's menu. Choose "Turn on cards from the network (now off)".
+2. Choose "Add a sender". The screen shows a sender name, a secret of 32 hex digits and the device's address, once, until you choose "I wrote it down" or leave the menu alone for a minute. Write the secret into a file on the machine that will send, readable by you alone (`chmod 600`); it may be written as the screen shows it, with its spaces and on two lines.
+3. On that machine, build `sg-card` (the board's build makes it: `cmake -S boards/linux -B build && cmake --build build --target sg-card`), or send the request of section 9.5 with any other program. Then:
+
+```
+sg-card --to 192.168.1.50 --sender k3m9x2pa --secret-file ~/.config/sg-card.secret \
+        set claude --title Claude --value "62%" --bar 62
+```
+
+- While the door is open every screen of the device says so. What you chose is kept across restarts until you close the door in the same menu; the port itself is open only while the display is running and connected to the card service, so that an open door is always one a screen announces. "Remove senders" takes a sender's secret away.
+- One secret for one machine: a sender's times only go up, so two machines sharing a secret refuse each other's requests.
+- At most four senders. The secret is never given on a command line (other users of a machine can read command lines); it comes from the file, or from `$SG_CARD_SECRET`.
+- `sg-card` says "not accepted (401)" for a wrong secret, an unknown sender, and clocks that differ by more than five minutes alike: the device does not say which. Both machines need a synchronised clock, and just after it starts the device believes nobody until its own is. With the door closed nothing answers at all, and `sg-card` says so.
+- The installer sets up no firewall. The card service itself answers only addresses of a local network; if the device is on a network you do not trust, leave the door closed.
+- Anyone on the same network can slow cards from the network down without a secret (section 9.5 says how far that goes); nobody can read anything through the door.
+- The text of a card travels unencrypted and can be read on the network. The secret does not travel.
+- The card service keeps the senders' secrets and the setting in `/var/lib/spacegoat-cards` (its own user, mode 0700). The display never stores a secret; it shows it once.
+- The menu's other item, "Reset device", asks the same question the hold used to ask directly.
+- Tried on a Raspberry Pi 3 from another machine, and on every change by `tests/cards_net_test.py`: a signed card is taken; a replayed one, a wrong secret, an unknown sender and anything that is not a request of section 9.5 get 401; the port is closed with no display connected; four silent connections do not keep a sender out.
 
 ## Known limits
 

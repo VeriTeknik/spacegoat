@@ -146,6 +146,10 @@ jobs:
           set -eu
           cmake -S . -B build-drm -DSG_BACKEND=drm -DCMAKE_BUILD_TYPE=Release
           cmake --build build-drm -j"$(nproc)" --target sg-display sg-cards sg-card
+      - name: The card service's network door, tried from outside
+        # Needs a clock the system calls synchronised: the service believes no request otherwise, and the test says so.
+        working-directory: boards/linux
+        run: python3 tests/cards_net_test.py build-drm/sg-cards
 
   hub:
     name: Hub agent

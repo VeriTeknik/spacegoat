@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# SpaceGoat card service: takes cards from programs on this machine and hands them to the display.
-# It has no network at all, and nothing of the device's key or state: a different user, no state directory.
+# SpaceGoat card service: takes cards from programs on this machine, and, when a person opened that door at the
+# device, from other machines of the same network; hands them to the display. Nothing of the device's key or state
+# is its to read: a different user, a state directory of its own for its senders' secrets.
 [Unit]
 Description=SpaceGoat card service
 Documentation=https://github.com/VeriTeknik/spacegoat
@@ -16,9 +17,17 @@ RestartSec=2
 RuntimeDirectory=spacegoat
 RuntimeDirectoryMode=0755
 
-# Local sockets only: no network interface but its own loopback, no other kind of socket.
-PrivateNetwork=yes
-RestrictAddressFamilies=AF_UNIX
+# Its own secrets (the senders of cards over the network) and whether that door is open. Made here, never by the
+# program.
+StateDirectory=spacegoat-cards
+StateDirectoryMode=0700
+
+# The network door (TCP 8765) is closed until a person opens it at the device. When it is open, only addresses of a
+# local network reach it: the program checks the address of whoever connects, and these lines make the kernel do
+# the same where it can (they need cgroup BPF and do nothing without it).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fe80::/10 fc00::/7
 # The device's key and its configuration are not there for this program at all, whatever their permissions say.
 InaccessiblePaths=-/var/lib/spacegoat-display -/etc/spacegoat
 
@@ -33,7 +42,7 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
-ProtectClock=yes
+# Not ProtectClock: the program asks whether the clock is synchronised before it believes the time of a request.
 ProtectHostname=yes
 ProtectProc=invisible
 RestrictNamespaces=yes
@@ -44,6 +53,9 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources io_uring_setup io_uring_enter io_uring_register
+# Given back after the line above took it away with the privileged calls: asking the clock whether it is
+# synchronised. Setting it needs a capability this program does not have.
+SystemCallFilter=adjtimex clock_adjtime
 LimitCORE=0
 UMask=0077
 
