@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_random.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -17,6 +18,10 @@
 
 static const char *TAG = "sg_setup";
 #define BODY_MAX 1024
+/* The whole body, however it is split, must arrive within this. Each read waits at most recv_wait_timeout; without
+ * a limit on the sum, a client sending a byte every few seconds would hold the only server task, and with it the
+ * closing of the setup network, for over an hour. */
+#define BODY_DEADLINE_US (10 * 1000000LL)
 #define MAX_NETWORKS 20
 #define AP_ADDR_TEXT "192.168.4.1"
 
@@ -227,6 +232,7 @@ static esp_err_t save_post(httpd_req_t *req) {
   static char body[BODY_MAX + 1];
   char type[64] = "", sent_token[80], ssid[SG_SETUP_SSID_MAX], pass[65], lang[8];
   size_t got = 0;
+  int64_t until = esp_timer_get_time() + BODY_DEADLINE_US;
   int ssid_len, pass_len, i;
   esp_err_t result;
 
@@ -237,6 +243,7 @@ static esp_err_t save_post(httpd_req_t *req) {
     int n = httpd_req_recv(req, body + got, req->content_len - got);
     if (n <= 0) { sg_wipe(body, sizeof body); return ESP_FAIL; }
     got += (size_t)n;
+    if (got < req->content_len && esp_timer_get_time() > until) { sg_wipe(body, sizeof body); return ESP_FAIL; }
   }
   body[got] = 0;
   if (!own_host(req) || !own_origin(req)) { sg_wipe(body, sizeof body); return refuse(req, "403 Forbidden", "forbidden"); }
