@@ -53,6 +53,16 @@ static void test_start(void) {
   CHECK_INT(sg_enroll_next(&e, 0, 0), SG_ENROLL_NEED_CLOCK);
   CHECK_INT(e.view, SG_VIEW_NO_CLOCK);
   CHECK_INT(sg_enroll_next(&e, 0, 1), SG_ENROLL_POLL);
+  /* Once the clock is known the screen no longer says it is not, while the request it allows is on its way. */
+  CHECK_INT(e.view, SG_VIEW_STARTING);
+  {
+    /* A request the hub holds keeps its code on the screen when the clock comes back. */
+    sg_enroll p = pending_at(0);
+    CHECK_INT(sg_enroll_next(&p, 1, 0), SG_ENROLL_NEED_CLOCK);
+    CHECK_INT(p.view, SG_VIEW_NO_CLOCK);
+    CHECK_INT(sg_enroll_next(&p, 2, 1), SG_ENROLL_WAIT);
+    CHECK_INT(p.view, SG_VIEW_PAIRING);
+  }
 
   /* A stored device id is the end state; a malformed one is not trusted. */
   sg_enroll_init(&e, "ACDEFGHJ", ID);
