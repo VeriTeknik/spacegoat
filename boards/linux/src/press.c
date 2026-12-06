@@ -98,6 +98,16 @@ sg_raw_input sg_press_touch(sg_press *finger, int down, int32_t x, int32_t y, ui
   }
 }
 
+sg_raw_input sg_press_touch_report(sg_press *finger, int down, int32_t x, int32_t y, int gesture, uint64_t now_ms) {
+  sg_raw_input in;
+  /* Spent before the report is read: the second finger may have come in the report that lifts the first. */
+  if (gesture && finger->down) finger->spent = 1;
+  in = sg_press_touch(finger, down, x, y, now_ms);
+  /* And after: when both fingers came down in this one report, the touch that has just begun is already spent. */
+  if (gesture && finger->down) finger->spent = 1;
+  return in;
+}
+
 sg_input sg_press_view_input(sg_raw_kind kind) {
   switch (kind) {
     case SG_RAW_SWIPE_NEXT:

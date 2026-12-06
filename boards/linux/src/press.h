@@ -36,6 +36,10 @@ sg_raw_input sg_press_keyboard(sg_press *hold_key, sg_key_class key, int value, 
 sg_raw_input sg_press_button(sg_press *button, int value, uint64_t now_ms);
 /* `down`: the finger is on the glass at x, y (already in screen pixels). Call it for every report. */
 sg_raw_input sg_press_touch(sg_press *finger, int down, int32_t x, int32_t y, uint64_t now_ms);
+/* One whole report of a touch screen: sg_press_touch, with `gesture` set when a second finger was on the glass at any
+ * moment of this touch. A gesture is nothing here: the touch is spent, so that lifting the fingers in any order
+ * touches no button, whatever else the same report says. */
+sg_raw_input sg_press_touch_report(sg_press *finger, int down, int32_t x, int32_t y, int gesture, uint64_t now_ms);
 /* Call often: reports the hold at the moment it becomes one, once. */
 sg_raw_input sg_press_tick(sg_press *press, uint64_t now_ms);
 /* What an input means on the screen that is up (spec/device.md, section 8.1). `hit`: for a touch, 1 on the primary

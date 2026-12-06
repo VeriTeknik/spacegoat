@@ -76,6 +76,21 @@ int main(void) {
   /* The next touch is a touch again. */
   CHECK(KIND(sg_press_touch(&p, 1, 5, 5, 8000)) == SG_RAW_NONE);
   CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 8100)) == SG_RAW_TOUCH);
+  /* A second finger is a gesture, and a gesture touches nothing: not when both came down in one report, not when
+   * it came later, and not when it came in the very report in which the first finger was lifted. */
+  memset(&p, 0, sizeof p);
+  CHECK(KIND(sg_press_touch_report(&p, 1, 5, 5, 1, 0)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch_report(&p, 0, 0, 0, 1, 100)) == SG_RAW_NONE);
+  memset(&p, 0, sizeof p);
+  CHECK(KIND(sg_press_touch_report(&p, 1, 5, 5, 0, 0)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch_report(&p, 1, 5, 5, 1, 50)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch_report(&p, 0, 0, 0, 1, 100)) == SG_RAW_NONE);
+  memset(&p, 0, sizeof p);
+  CHECK(KIND(sg_press_touch_report(&p, 1, 5, 5, 0, 0)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch_report(&p, 0, 0, 0, 1, 100)) == SG_RAW_NONE);
+  /* One finger alone is still a touch. */
+  CHECK(KIND(sg_press_touch_report(&p, 1, 5, 5, 0, 200)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch_report(&p, 0, 0, 0, 0, 300)) == SG_RAW_TOUCH);
 
   /* Five seconds is never a choice, even when nobody looked at the clock while it was held. */
   memset(&p, 0, sizeof p);

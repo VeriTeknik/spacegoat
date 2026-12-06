@@ -39,7 +39,7 @@ typedef struct {
   sg_press press;
   /* touch */
   int32_t min_x, max_x, min_y, max_y, raw_x, raw_y;
-  int touching, multi, slot;
+  int touching, multi, slot, slots; /* slots: the device names its fingers by slot, whichever axes are read */
   int extra; /* a second finger was on the glass during this touch: it is a gesture, not a touch */
   int lost; /* the kernel dropped events: nothing is believed until the next whole report */
 } device;
@@ -171,7 +171,10 @@ static void try_open(const char *node) {
      * says it is. */
     d->raw_x = ax.value;
     d->raw_y = ay.value;
-    if (mt) {
+    /* Which finger the device talks about now, also when its single-touch axes are read: a second finger is told
+     * apart by its slot, and the device does not say the slot again until it changes. */
+    d->slots = has_bit(abs_bits, ABS_MT_SLOT);
+    if (d->slots) {
       struct input_absinfo slot;
       if (ioctl(fd, EVIOCGABS(ABS_MT_SLOT), &slot) == 0) d->slot = slot.value;
     }
@@ -234,7 +237,7 @@ static void on_event(device *d, const struct input_event *e) {
   if (d->lost) {
     if (e->type == EV_SYN && e->code == SYN_REPORT) {
       d->lost = 0;
-      if (d->multi) {
+      if (d->slots) {
         /* Which finger the device is talking about may have changed in what was lost. */
         struct input_absinfo slot;
         if (ioctl(d->fd, EVIOCGABS(ABS_MT_SLOT), &slot) == 0) d->slot = slot.value;
@@ -260,9 +263,8 @@ static void on_event(device *d, const struct input_event *e) {
       else if (e->type == EV_KEY && e->code == BTN_TOUCH) d->touching = e->value != 0;
       else if (e->type == EV_SYN && e->code == SYN_REPORT) {
         /* One report: the position and whether the finger is down belong together. */
-        push(sg_press_touch(&d->press, d->touching, sg_touch_place(d->raw_x, d->min_x, d->max_x, screen_w), sg_touch_place(d->raw_y, d->min_y, d->max_y, screen_h), now));
-        /* Also when both fingers came down in this one report: the touch that has just begun is already spent. */
-        if (d->extra && d->press.down) d->press.spent = 1;
+        push(sg_press_touch_report(&d->press, d->touching, sg_touch_place(d->raw_x, d->min_x, d->max_x, screen_w),
+                                   sg_touch_place(d->raw_y, d->min_y, d->max_y, screen_h), d->extra, now));
         if (!d->touching) d->extra = 0;
       }
       break;
