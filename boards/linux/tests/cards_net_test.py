@@ -134,8 +134,53 @@ class Display:
         self.s.close()
 
 
+def split_answer(card):
+    """sg-card reads a status line that comes in pieces, and writes its whole request before it reads."""
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    got = {}
+
+    def serve():
+        c, _ = listener.accept()
+        c.settimeout(3.0)
+        data = b""
+        try:
+            while b"\r\n\r\n" not in data:
+                more = c.recv(4096)
+                if not more:
+                    break
+                data += more
+            head, _, body = data.partition(b"\r\n\r\n")
+            length = [int(l.split(b":")[1]) for l in head.split(b"\r\n") if l.lower().startswith(b"content-length:")]
+            while length and len(body) < length[0]:
+                more = c.recv(4096)
+                if not more:
+                    break
+                body += more
+            got["whole"] = bool(length) and len(body) == length[0]
+            c.sendall(b"HTTP/1.1 2")
+            time.sleep(0.3)
+            c.sendall(b"04 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        finally:
+            c.close()
+
+    th = threading.Thread(target=serve)
+    th.start()
+    env = dict(os.environ, SG_CARD_SECRET="00" * 16)
+    run = subprocess.run([card, "--to", "127.0.0.1:%d" % port, "--sender", "abcdefgh", "set", "split", "--title", "A", "--value", "1"],
+                         env=env, capture_output=True, text=True, timeout=20)
+    th.join()
+    listener.close()
+    check("sg-card writes its whole request", got.get("whole", False))
+    check("sg-card reads a status line that came in two pieces (%d: %s)" % (run.returncode, run.stderr.strip()), run.returncode == 0)
+
+
 def main():
     binary = sys.argv[1]
+    split_answer(os.path.join(os.path.dirname(binary), "sg-card"))
     home = tempfile.mkdtemp(prefix="sg-cards-test-")
     run, state = os.path.join(home, "run"), os.path.join(home, "state")
     os.mkdir(run, 0o755)

@@ -107,13 +107,29 @@ static int over_network(const char *to, const char *sender, const uint8_t *secre
   }
   freeaddrinfo(list);
   if (fd < 0) return NO_CONNECTION;
-  /* The answer is read even when the request could not be written whole: a device that has had enough of this
-   * address says so before it reads anything. */
-  (void)!write(fd, request, (size_t)n);
-  got = read(fd, answer, sizeof answer - 1);
-  if (got > 12) {
-    answer[got] = 0;
-    if (strncmp(answer, "HTTP/1.1 ", 9) == 0) status = atoi(answer + 9);
+  /* All of the request, in as many writes as it takes. The answer is read even when it could not be written whole:
+   * a device that has had enough of this address says so before it reads anything. */
+  {
+    size_t sent = 0;
+    while (sent < (size_t)n) {
+      ssize_t w = write(fd, request + sent, (size_t)n - sent);
+      if (w < 0 && errno == EINTR) continue;
+      if (w <= 0) break;
+      sent += (size_t)w;
+    }
+  }
+  /* The status line, however many pieces it comes in, until its end, the end of the connection or the wait. */
+  {
+    size_t have = 0;
+    answer[0] = 0;
+    while (have < sizeof answer - 1 && !strstr(answer, "\r\n")) {
+      got = read(fd, answer + have, sizeof answer - 1 - have);
+      if (got < 0 && errno == EINTR) continue;
+      if (got <= 0) break;
+      have += (size_t)got;
+      answer[have] = 0;
+    }
+    if (have > 12 && strncmp(answer, "HTTP/1.1 ", 9) == 0) status = atoi(answer + 9);
   }
   sg_wipe(request, sizeof request);
   close(fd);
