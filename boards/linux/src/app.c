@@ -2,6 +2,7 @@
 #include "app.h"
 #include "setup_form.h"
 
+#include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -175,7 +176,11 @@ static int net_up(void) {
   if (getifaddrs(&list) != 0) return 0;
   for (it = list; it && !up; it = it->ifa_next) {
     if (!it->ifa_addr || !(it->ifa_flags & IFF_UP) || (it->ifa_flags & IFF_LOOPBACK)) continue;
-    if (it->ifa_addr->sa_family == AF_INET) up = 1;
+    if (it->ifa_addr->sa_family == AF_INET) {
+      /* 169.254.0.0/16 is what a machine gives itself when no DHCP server answered: no network yet. */
+      const struct sockaddr_in *a = (const struct sockaddr_in *)(const void *)it->ifa_addr;
+      if ((ntohl(a->sin_addr.s_addr) & 0xffff0000u) != 0xa9fe0000u) up = 1;
+    }
     if (it->ifa_addr->sa_family == AF_INET6) {
       const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)(const void *)it->ifa_addr;
       if (!IN6_IS_ADDR_LINKLOCAL(&a->sin6_addr)) up = 1;
