@@ -279,8 +279,12 @@ static void http_close(void) {
 static void ap_down(void) {
   const char *args[] = {"stop", AP_UNIT, NULL};
   char path[128];
+  int tries;
   http_close();
-  (void)run_tool(systemctl, args, NULL, 0, 30);
+  /* Asked again when it did not stop; if it still has not, it ends by itself (RuntimeMaxSec), and the setup network
+   * is not opened over it before then (ap_up). */
+  for (tries = 0; tries < 3 && run_tool(systemctl, args, NULL, 0, 30) != 0; tries++) {}
+  if (tries == 3) fprintf(stderr, "sg-setup: the access point's unit did not stop\n");
   if ((size_t)snprintf(path, sizeof path, "%s/ap-request", run_dir) < sizeof path) unlink(path);
   own[0] = 0;
 }
@@ -292,6 +296,15 @@ static int ap_up(void) {
   int fd, yes = 1, ok;
   uint64_t until;
   if ((size_t)snprintf(path, sizeof path, "%s/ap-request", run_dir) >= sizeof path) return -1;
+  /* A unit that is still up is one this opening did not start: its network has the password of an earlier opening,
+   * and "start" would leave it as it is. Nothing is served over it. */
+  if (access(hook_file, F_OK) == 0) {
+    ap_down();
+    if (access(hook_file, F_OK) == 0) {
+      fprintf(stderr, "sg-setup: the access point of an earlier opening is still up; nothing was opened\n");
+      return -1;
+    }
+  }
   unlink(path);
   fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
   if (fd < 0) return -1;
