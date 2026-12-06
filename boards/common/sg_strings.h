@@ -71,6 +71,7 @@ typedef enum {
   SG_T_STOPPED,
   SG_T_STORAGE_FAULT_HOST,
   SG_T_CONFIG_FAULT,
+  SG_T_CARD_LABEL, /* on every card, so that a card is never taken for the status */
   SG_T_COUNT
 } sg_text;
 

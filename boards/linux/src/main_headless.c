@@ -5,7 +5,8 @@
  * Inputs are lines on standard input, one acted on per turn: focus, select, tap, hold, touch X Y, short, long, quit.
  * The end of the input is not the end of the program: it runs until "quit" or a signal.
  * Standard output: "screen <name>" when the screen becomes another one, "frame <n>" for every change of what is
- * drawn (a countdown, a flashing frame) and with --shots one PPM image per frame, "tone <bits>", "erased".
+ * drawn (a countdown, a flashing frame) and with --shots one PPM image per frame, "tone <bits>", "erased",
+ * "card <id>" when a card takes the screen and "card -" when the status has it back.
  */
 #include <fcntl.h>
 #include <stdio.h>
@@ -48,6 +49,7 @@ int main(int argc, char **argv) {
   size_t used = 0;
   int skipping = 0, input_open = 1;
   const char *screen = "";
+  char card[SG_CARD_ID_MAX + 1] = "";
   uint8_t *rgb;
   lv_display_t *disp;
   uint64_t last = 0;
@@ -63,6 +65,10 @@ int main(int argc, char **argv) {
     if (strcmp(argv[i], "--state") == 0) snprintf(config.state_dir, sizeof config.state_dir, "%s", argv[i + 1]);
     else if (strcmp(argv[i], "--hub") == 0) snprintf(config.hub.origin, sizeof config.hub.origin, "%s", argv[i + 1]);
     else if (strcmp(argv[i], "--ca") == 0) snprintf(config.hub.ca_file, sizeof config.hub.ca_file, "%s", argv[i + 1]);
+    else if (strcmp(argv[i], "--cards") == 0) {
+      if (strlen(argv[i + 1]) >= sizeof config.cards_socket) { fprintf(stderr, "%s: the value of --cards is too long\n", argv[0]); return 2; }
+      memcpy(config.cards_socket, argv[i + 1], strlen(argv[i + 1]) + 1);
+    }
     else if (strcmp(argv[i], "--lang") == 0) config.lang = strcmp(argv[i + 1], "en") == 0 ? SG_LANG_EN : SG_LANG_TR;
     else if (strcmp(argv[i], "--size") == 0) sscanf(argv[i + 1], "%dx%d", &w, &h);
     else if (strcmp(argv[i], "--shots") == 0) shots = argv[i + 1];
@@ -118,6 +124,11 @@ int main(int argc, char **argv) {
     sg_app_turn(&input);
     lv_timer_handler();
     lv_refr_now(disp);
+    if (strcmp(card, sg_app_card_id()) != 0) {
+      snprintf(card, sizeof card, "%s", sg_app_card_id());
+      printf("card %s\n", card[0] ? card : "-");
+      fflush(stdout);
+    }
     sum = frame_sum(rgb, (size_t)(w * h) * 3u);
     if (sum != last) {
       char where[64] = "";

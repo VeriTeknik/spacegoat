@@ -89,3 +89,15 @@ if(SG_BACKEND STREQUAL "drm")
   target_link_libraries(sg-display sg_board PkgConfig::DRM PkgConfig::ALSA m)
   target_compile_options(sg-display PRIVATE -Wall -Wextra -Werror -Wshadow)
 endif()
+
+# The command that puts a card on this machine's display.
+add_executable(sg-card src/card_cli.c)
+target_link_libraries(sg-card sg_core)
+target_compile_options(sg-card PRIVATE -Wall -Wextra -Werror -Wshadow)
+# The card service: Linux only (it asks the kernel who connected).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(sg-cards src/cards_daemon.c)
+  target_link_libraries(sg-cards sg_core)
+  target_compile_options(sg-cards PRIVATE -Wall -Wextra -Werror -Wshadow)
+  target_compile_definitions(sg-cards PRIVATE _GNU_SOURCE)
+endif()

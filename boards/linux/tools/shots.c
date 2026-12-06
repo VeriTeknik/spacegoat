@@ -13,7 +13,7 @@
 #define FP "1234-5678-9ABC-DEF0"
 #define NOW 1796116530u
 
-typedef struct { const char *name; sg_flow_view view; sg_status_body body; const char *company; int focus_secondary; } shot;
+typedef struct { const char *name; sg_flow_view view; sg_status_body body; const char *company; int focus_secondary; sg_card card; int has_card; } shot;
 
 static sg_status_body status(sg_level level, sg_label label, unsigned count, unsigned items, int names, const char *company) {
   sg_status_body b;
@@ -156,6 +156,31 @@ static size_t make_shots(shot *out) {
   s.view.flash_on = 1;
   out[n++] = s;
   out[n++] = plain("halt-rng", SG_SCREEN_HALT, SG_REASON_RNG);
+  s = plain("card", SG_SCREEN_STATUS, SG_REASON_NONE);
+  s.body = status(SG_LEVEL_CALM, SG_LABEL_ALL_CALM, 7, 0, 1, "Örnek Bilişim A.Ş.");
+  s.has_card = 1;
+  snprintf(s.card.title, sizeof s.card.title, "Claude");
+  snprintf(s.card.value, sizeof s.card.value, "%%62");
+  snprintf(s.card.note, sizeof s.card.note, "14:00'te yenilenir");
+  s.card.bar = 62;
+  out[n++] = s;
+  s.name = "card-longest";
+  snprintf(s.card.title, sizeof s.card.title, "WMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWM");
+  snprintf(s.card.value, sizeof s.card.value, "WMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞ");
+  snprintf(s.card.note, sizeof s.card.note, "WMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞWMŞ");
+  s.card.bar = 100;
+  out[n++] = s;
+  s.name = "card-bare";
+  snprintf(s.card.title, sizeof s.card.title, "Derleme");
+  snprintf(s.card.value, sizeof s.card.value, "geçti");
+  s.card.note[0] = 0;
+  s.card.bar = -1;
+  out[n++] = s;
+  s.name = "card-says-it-is-the-status";
+  snprintf(s.card.title, sizeof s.card.title, "Örnek Bilişim A.Ş.");
+  snprintf(s.card.value, sizeof s.card.value, "7 hizmet çalışıyor");
+  s.card.bar = 0;
+  out[n++] = s;
   out[n++] = plain("halt-storage", SG_SCREEN_HALT, SG_REASON_STORAGE);
   return n;
 }
@@ -187,6 +212,7 @@ int main(int argc, char **argv) {
         frame.wall_unix = NOW;
         frame.dev_mode = dev;
         frame.focus_secondary = s->focus_secondary;
+        frame.card = s->has_card ? &s->card : NULL;
         sg_ui_draw(&frame);
         drawn++;
         if (sg_ui_overflowing(where, sizeof where)) {
@@ -200,6 +226,18 @@ int main(int argc, char **argv) {
           const char *tail = lang == SG_LANG_EN ? (s->view.item_index == 2 ? "5 h 7 min" : "12 min") : (s->view.item_index == 2 ? "5 sa 7 dk" : "12 dk");
           if (!sg_ui_text_of("item", got, sizeof got) || strlen(got) < strlen(tail) || strcmp(got + strlen(got) - strlen(tail), tail) != 0) {
             printf("ITEM LINE LOST ITS TIME %dx%d %s: \"%s\"\n", w, h, s->name, got);
+            failures++;
+          }
+        }
+        if (s->has_card) {
+          /* A card always says that it is one, and never wears the status's face. */
+          char got[320];
+          if (!sg_ui_text_of("card-label", got, sizeof got) || strcmp(got, lang == SG_LANG_EN ? "Local card" : "Yerel kart") != 0) {
+            printf("A CARD WITHOUT ITS LABEL %dx%d %s: \"%s\"\n", w, h, s->name, got);
+            failures++;
+          }
+          if (sg_ui_has("face")) {
+            printf("A CARD WITH THE STATUS FACE %dx%d %s\n", w, h, s->name);
             failures++;
           }
         }

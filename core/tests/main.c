@@ -12,6 +12,7 @@ int main(void) {
   test_status_parse();
   test_status();
   test_flow();
+  test_cards();
   printf("%d checks, %d failed\n", t_checked, t_failed);
   return t_failed ? 1 : 0;
 }

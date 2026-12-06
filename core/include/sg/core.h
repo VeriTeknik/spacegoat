@@ -443,6 +443,71 @@ unsigned sg_flow_take_tones(sg_flow *f);
 const char *sg_flow_code(const sg_flow *f);
 const char *sg_flow_device_id(const sg_flow *f);
 
+/* ---- cards: small things of the device's owner shown beside the status (spec/device.md, "Cards") ---- */
+
+/* The longest body of a card. A longer one is not parsed. */
+#define SG_CARD_BODY_MAX 1024
+#define SG_CARD_ID_MAX 24
+/* Code points; a code point is at most four bytes. */
+#define SG_CARD_TITLE_POINTS 32
+#define SG_CARD_VALUE_POINTS 24
+#define SG_CARD_NOTE_POINTS 48
+#define SG_CARD_TTL_MIN_S 60u
+#define SG_CARD_TTL_MAX_S 86400u
+#define SG_CARDS_MAX 8
+/* The status stands this long, then one card this long, then the status again. */
+#define SG_CARDS_STATUS_MS 20000u
+#define SG_CARDS_CARD_MS 8000u
+
+typedef struct {
+  char id[SG_CARD_ID_MAX + 1];
+  char title[SG_CARD_TITLE_POINTS * 4 + 1];
+  char value[SG_CARD_VALUE_POINTS * 4 + 1];
+  char note[SG_CARD_NOTE_POINTS * 4 + 1]; /* empty: none */
+  int16_t bar;                            /* 0..100, or -1: none */
+  uint32_t ttl_s;
+  uint64_t expires_s; /* set by sg_cards_set, on its clock */
+} sg_card;
+
+/* 1 to SG_CARD_ID_MAX characters of a-z, 0-9 and '-'. */
+int sg_card_id_ok(const char *id);
+/*
+ * Reads a card body: {"title":..,"value":..,"note":..,"bar":..,"ttl_s":..}. Strict: "title", "value" and "ttl_s" must
+ * be there once; "note" and "bar" may be; anything else, or anything twice, is refused. Texts are valid UTF-8
+ * without control characters; only \" and \\ are unescaped. 0, or -1 with `out` all zero. `id` and `expires_s` are
+ * not set here.
+ */
+int sg_card_parse(const char *body, size_t len, sg_card *out);
+
+typedef struct {
+  sg_card cards[SG_CARDS_MAX];
+  uint8_t count;
+  /* internal */
+  uint8_t showing, counting;
+  uint64_t since_ms;
+  char shown_id[SG_CARD_ID_MAX + 1]; /* the card on the screen, or the one that last was: turns go by id */
+} sg_cards;
+
+typedef enum { SG_CARDS_OK, SG_CARDS_FULL, SG_CARDS_BAD } sg_cards_result;
+
+void sg_cards_init(sg_cards *t);
+/* Puts a parsed card under `id`, in place of one with the same id. It lives until now_s + ttl_s. Cards that have
+ * had their time are forgotten first, so a table is full only of cards that are alive. */
+sg_cards_result sg_cards_set(sg_cards *t, const char *id, const sg_card *card, uint64_t now_s);
+/* The same for a card handed on by someone who has held it for a while: it lives for `left_s` more seconds, at
+ * least 1 and at most its own ttl_s. */
+sg_cards_result sg_cards_set_left(sg_cards *t, const char *id, const sg_card *card, uint64_t now_s, uint32_t left_s);
+/* 1 when there was such a card. */
+int sg_cards_clear(sg_cards *t, const char *id);
+void sg_cards_expire(sg_cards *t, uint64_t now_s);
+/*
+ * Which card stands on the screen now, or NULL: the status does. `may_show`: the screen is the status screen, of a
+ * confirmed company, read within its time, and calm; asked on every frame, and the moment it is 0 there is no card.
+ * `input`: the person did something since the last call; it brings the status back and is nothing else.
+ * `now_s` is the clock cards expire on, `mono_ms` the one the turns are counted on.
+ */
+const sg_card *sg_cards_showing(sg_cards *t, uint64_t now_s, uint64_t mono_ms, int may_show, int input);
+
 #ifdef __cplusplus
 }
 #endif
