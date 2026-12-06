@@ -568,7 +568,7 @@ static const sg_ui_menu *menu_build(void) {
   memset(m, 0, sizeof *m);
   m->big_line = -1;
   if (app.menu == MENU_SECRET) {
-    char address[32];
+    char address[64]; /* "[" a whole IPv6 address "]:8765" fits */
     own_address(address, sizeof address);
     m->title = sg_text_of(lang, SG_T_SENDER_NEW_TITLE);
     m->lines[0] = sg_text_of(lang, SG_T_SENDER_NEW_BODY);
