@@ -643,10 +643,12 @@ static void consider_wanting(uint64_t now) {
   if (++looks < 4) return;
   saved = has_saved_wifi();
   if (saved < 0 || (saved == 1 && now - started_ms < (uint64_t)SAVED_WIFI_WAIT_S * 1000u)) return;
-  auto_done = 1;
   state.phase = SG_SETUP_WANTED;
   tell();
   state.phase = SG_SETUP_CLOSED;
+  /* Asked once it reached the display: a display that was gone by then (tell closed it) is asked again when it is
+   * back. */
+  if (display_fd >= 0) auto_done = 1;
 }
 
 int main(int argc, char **argv) {
