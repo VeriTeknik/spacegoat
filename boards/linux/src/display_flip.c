@@ -6,6 +6,7 @@ void sg_flip_init(sg_flip *f, int shown) {
   f->pending = -1;
   f->copying = 0;
   f->copy_all = 0;
+  f->blanked = 0;
 }
 
 static void stop_flipping(sg_flip *f) {
@@ -17,6 +18,7 @@ static void stop_flipping(sg_flip *f) {
 sg_show sg_flip_frame(sg_flip *f, int done) {
   /* A flip asked for one frame ago and still not seen: the screen does not answer in time. */
   if (!f->copying && f->pending >= 0) stop_flipping(f);
+  if (f->blanked) return SG_SHOW_DROP;
   if (done == f->shown) {
     /* Drawn on the glass itself: the glass holds the whole frame. */
     f->copy_all = 0;
@@ -48,4 +50,7 @@ void sg_flip_copied(sg_flip *f) { f->copy_all = 0; }
 void sg_flip_blanked(sg_flip *f) {
   /* Flipping shows a whole frame each time; a copy must then carry all of it. */
   if (f->copying) f->copy_all = 1;
+  f->blanked = 1;
 }
+
+void sg_flip_redrawn(sg_flip *f) { f->blanked = 0; }

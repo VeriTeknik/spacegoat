@@ -46,13 +46,15 @@ typedef struct {
   int clip_count, clip_all;
 } drm_out;
 
-static drm_out out = {-1, 0, 0, 0, {{0, 0, NULL}, {0, 0, NULL}}, 0, NULL, {1, -1, 0, 0}, {{0, 0, 0, 0}}, 0, 0};
+static drm_out out = {-1, 0, 0, 0, {{0, 0, NULL}, {0, 0, NULL}}, 0, NULL, {1, -1, 0, 0, 0}, {{0, 0, 0, 0}}, 0, 0};
 /* The buffers are blanked from a second thread and drawn, shown and given back from the first: never both at once.
  * Only the wait for a flip is outside the lock, so a blank never waits for the screen. */
 static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
 /* The two buffers as LVGL knows them: a mapping starts on a page, so each picture starts where its buffer does. */
 static lv_draw_buf_t draw_buf[2];
 static int said_flipping, said_slow;
+
+static void black_both(void);
 
 static uint64_t now_ms(void) {
   struct timespec ts;
@@ -181,7 +183,11 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
     show = sg_flip_asked(&out.flip, done, ok);
   }
   all = out.flip.copy_all;
-  if (show == SG_SHOW_COPY) {
+  if (show == SG_SHOW_DROP) {
+    /* Begun before a blank, or only part of a screen on black: not shown. Drawn on the glass itself, it is taken
+     * off again. The whole screen is drawn anew next (sg_backend_drm_redrawn). */
+    black_both();
+  } else if (show == SG_SHOW_COPY) {
     copy_frame(done, out.flip.shown, all);
     sg_flip_copied(&out.flip);
     tell_changed(out.flip.shown, all);
@@ -322,6 +328,12 @@ void sg_backend_drm_blank(void) {
   pthread_mutex_lock(&out_lock);
   black_both();
   sg_flip_blanked(&out.flip);
+  pthread_mutex_unlock(&out_lock);
+}
+
+void sg_backend_drm_redrawn(void) {
+  pthread_mutex_lock(&out_lock);
+  sg_flip_redrawn(&out.flip);
   pthread_mutex_unlock(&out_lock);
 }
 

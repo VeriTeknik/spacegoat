@@ -16,7 +16,8 @@ typedef enum {
   SG_SHOW_FLIP,    /* ask the kernel to show the finished buffer */
   SG_SHOW_FLIPPED, /* the flip was asked for: nothing more to do now */
   SG_SHOW_COPY,    /* copy the finished frame onto the buffer on the glass */
-  SG_SHOW_ALREADY  /* the finished buffer is the one on the glass */
+  SG_SHOW_ALREADY, /* the finished buffer is the one on the glass */
+  SG_SHOW_DROP     /* a frame begun before a blank: not shown, and both buffers made black again */
 } sg_show;
 
 typedef struct {
@@ -24,6 +25,7 @@ typedef struct {
   int pending;  /* the buffer a flip was asked for and not yet seen, or -1 */
   int copying;  /* flipping has ended: frames are copied */
   int copy_all; /* the buffer on the glass may not hold the frame before: the next copy is the whole frame */
+  int blanked;  /* blanked from outside, and not yet drawn anew whole: no frame is shown until it is */
 } sg_flip;
 
 void sg_flip_init(sg_flip *f, int shown);
@@ -37,6 +39,9 @@ void sg_flip_arrived(sg_flip *f, int buffer);
 int sg_flip_must_wait(const sg_flip *f);
 /* The whole frame, or only what was drawn, was copied onto the buffer on the glass. */
 void sg_flip_copied(sg_flip *f);
-/* Both buffers were made black from outside the drawing. */
+/* Both buffers were made black from outside the drawing. Frames finished after this are dropped until
+ * sg_flip_redrawn: they were begun on what stood before the blank, or draw only part of the screen on black. */
 void sg_flip_blanked(sg_flip *f);
+/* Everything is drawn anew from the next frame on: frames are shown again. */
+void sg_flip_redrawn(sg_flip *f);
 #endif

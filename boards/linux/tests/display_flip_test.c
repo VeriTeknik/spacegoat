@@ -26,10 +26,19 @@ int main(void) {
   sg_flip_arrived(&f, 1);
   CHECK(f.shown == 1 && !f.copying);
 
-  /* A blank while flipping changes nothing about which buffer shows: both are black. */
+  /* A blank while flipping changes nothing about which buffer shows: both are black. A frame finished after it was
+   * begun before it, or draws only what changed onto black: it is dropped, until the screen is drawn anew whole. */
   sg_flip_blanked(&f);
   CHECK(f.shown == 1 && !f.copying);
+  CHECK(sg_flip_frame(&f, 0) == SG_SHOW_DROP);
+  CHECK(sg_flip_frame(&f, 1) == SG_SHOW_DROP);
+  sg_flip_redrawn(&f);
   CHECK(sg_flip_frame(&f, 0) == SG_SHOW_FLIP);
+  CHECK(sg_flip_asked(&f, 0, 1) == SG_SHOW_FLIPPED);
+  sg_flip_arrived(&f, 0);
+  CHECK(sg_flip_frame(&f, 1) == SG_SHOW_FLIP);
+  CHECK(sg_flip_asked(&f, 1, 1) == SG_SHOW_FLIPPED);
+  sg_flip_arrived(&f, 1);
 
   /* A flip the kernel refuses ends flipping: the finished frame is copied, all of it, onto the glass. */
   sg_flip_init(&f, 1);
@@ -46,8 +55,11 @@ int main(void) {
   /* Never a flip again, and never a wait. */
   CHECK(sg_flip_frame(&f, 0) == SG_SHOW_COPY);
   CHECK(!sg_flip_must_wait(&f));
-  /* A blank while copying: the next copy is the whole frame. */
+  /* A blank while copying: nothing is shown until the screen is drawn anew, and then the next copy is the whole
+   * frame. */
   sg_flip_blanked(&f);
+  CHECK(sg_flip_frame(&f, 1) == SG_SHOW_DROP);
+  sg_flip_redrawn(&f);
   CHECK(sg_flip_frame(&f, 0) == SG_SHOW_COPY && f.copy_all);
   sg_flip_copied(&f);
 

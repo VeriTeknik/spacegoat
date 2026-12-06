@@ -112,4 +112,7 @@ lv_display_t *sg_backend_drm(void);
 void sg_backend_drm_close(void);
 /* Black, at once, from any thread: for a watcher that finds the loop not turning. */
 void sg_backend_drm_blank(void);
+/* After a blank: the screen is drawn anew whole from the next frame, which may be shown again. Until this is called,
+ * no frame finished after the blank is shown. */
+void sg_backend_drm_redrawn(void);
 #endif

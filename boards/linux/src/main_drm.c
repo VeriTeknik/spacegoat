@@ -204,6 +204,7 @@ int main(int argc, char **argv) {
       /* The watcher made the screen black while this loop stood still: whatever is true now is drawn anew. */
       blanked = 0;
       sg_ui_forget();
+      sg_backend_drm_redrawn();
     }
     sg_app_turn(&input);
     lv_timer_handler();
