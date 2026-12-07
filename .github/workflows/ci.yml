@@ -141,6 +141,7 @@ jobs:
           ./build/store_test
           ./build/press_test
           ./build/setup_form_test
+          ./build/status_view_test
       - name: The device program builds (a real screen, input devices, sound)
         working-directory: boards/linux
         run: |

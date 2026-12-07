@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * Cards (spec/device.md, "Cards"): a few small things of the device's owner that take turns with the status on the
- * screen. A card is of one fixed shape, lives for a time it names, and is never on the screen unless the status is
- * calm, fresh and of a confirmed company. Pure: the clocks come from the caller.
+ * screen. A card is kept as the local view it is drawn as (sg_view.c reads its body), lives for a time it names, and
+ * is never on the screen unless the status is calm, fresh and of a confirmed company. Pure: the clocks come from the
+ * caller.
  */
 #include <string.h>
 
 #include "sg/core.h"
-#include "sg_json.h"
+#include "sg_view_card.h"
 
 int sg_card_id_ok(const char *id) {
   size_t i;
@@ -16,68 +17,20 @@ int sg_card_id_ok(const char *id) {
     if (i >= SG_CARD_ID_MAX) return 0;
     if (!((id[i] >= 'a' && id[i] <= 'z') || (id[i] >= '0' && id[i] <= '9') || id[i] == '-')) return 0;
   }
-  return 1;
-}
-
-enum { F_TITLE = 1, F_VALUE = 2, F_NOTE = 4, F_BAR = 8, F_TTL = 16 };
-
-static int read_card(const char *body, size_t len, sg_card *out) {
-  cursor c;
-  unsigned seen = 0;
-  int more;
-  if (!body || len > SG_CARD_BODY_MAX || !is_utf8(body, len)) return 0;
-  c.p = body;
-  c.end = body + len;
-  out->bar = -1;
-  more = object_open(&c);
-  while (more == 1) {
-    const char *key;
-    size_t key_len;
-    unsigned field;
-    if (!object_key(&c, &key, &key_len)) return 0;
-    if (is_word(key, key_len, "title")) field = F_TITLE;
-    else if (is_word(key, key_len, "value")) field = F_VALUE;
-    else if (is_word(key, key_len, "note")) field = F_NOTE;
-    else if (is_word(key, key_len, "bar")) field = F_BAR;
-    else if (is_word(key, key_len, "ttl_s")) field = F_TTL;
-    else return 0; /* a card says nothing this software does not show */
-    if (seen & field) return 0;
-    seen |= field;
-    switch (field) {
-      case F_TITLE:
-        if (!read_text(&c, out->title, sizeof out->title, SG_CARD_TITLE_POINTS)) return 0;
-        break;
-      case F_VALUE:
-        if (!read_text(&c, out->value, sizeof out->value, SG_CARD_VALUE_POINTS)) return 0;
-        break;
-      case F_NOTE:
-        /* A note may be empty; the other texts may not. */
-        if (take(&c, "\"\"")) out->note[0] = 0;
-        else if (!read_text(&c, out->note, sizeof out->note, SG_CARD_NOTE_POINTS)) return 0;
-        break;
-      case F_BAR: {
-        uint32_t bar;
-        if (take(&c, "null")) break;
-        if (!read_uint(&c, &bar) || bar > 100u) return 0;
-        out->bar = (int16_t)bar;
-        break;
-      }
-      default: {
-        uint32_t ttl;
-        if (!read_uint(&c, &ttl) || ttl < SG_CARD_TTL_MIN_S || ttl > SG_CARD_TTL_MAX_S) return 0;
-        out->ttl_s = ttl;
-        break;
-      }
-    }
-    more = object_next(&c);
-  }
-  if (more != 0 || !at_end(&c)) return 0;
-  return (seen & (F_TITLE | F_VALUE | F_TTL)) == (F_TITLE | F_VALUE | F_TTL);
+  /* The status view's id names no card. */
+  return strcmp(id, SG_VIEW_STATUS_ID) != 0;
 }
 
 int sg_card_parse(const char *body, size_t len, sg_card *out) {
   memset(out, 0, sizeof *out);
-  if (read_card(body, len, out)) return 0;
+  if (sg_view_read_card(body, len, &out->view, &out->ttl_s)) {
+    /* The same card in the first format's names, for the screens that draw it so. */
+    memcpy(out->title, out->view.eyebrow, sizeof out->title);
+    memcpy(out->value, out->view.line, sizeof out->value);
+    memcpy(out->note, out->view.more, sizeof out->note);
+    out->bar = (int16_t)(out->view.shape.kind == SG_SHAPE_RING ? out->view.shape.fill : -1);
+    return 0;
+  }
   sg_wipe(out, sizeof *out);
   return -1;
 }
@@ -104,19 +57,31 @@ sg_cards_result sg_cards_set(sg_cards *t, const char *id, const sg_card *card, u
 
 sg_cards_result sg_cards_set_left(sg_cards *t, const char *id, const sg_card *card, uint64_t now_s, uint32_t left_s) {
   int i;
+  sg_card held;
   if (!sg_card_id_ok(id) || !card || !card->title[0] || !card->value[0] || card->bar < -1 || card->bar > 100 ||
       card->ttl_s < SG_CARD_TTL_MIN_S || card->ttl_s > SG_CARD_TTL_MAX_S || left_s < 1 || left_s > card->ttl_s) return SG_CARDS_BAD;
+  /* The card as it would be held, under its id: a card is a local view, whole, or it is not taken. */
+  held = *card;
+  memset(held.id, 0, sizeof held.id);
+  memcpy(held.id, id, strlen(id));
+  memcpy(held.view.id, held.id, sizeof held.view.id);
+  if (held.view.source != SG_VIEW_LOCAL || !sg_view_ok(&held.view)) {
+    sg_wipe(&held, sizeof held);
+    return SG_CARDS_BAD;
+  }
   /* A place held by a card that has had its time is free. */
   sg_cards_expire(t, now_s);
   i = find(t, id);
   if (i < 0) {
-    if (t->count >= SG_CARDS_MAX) return SG_CARDS_FULL;
+    if (t->count >= SG_CARDS_MAX) {
+      sg_wipe(&held, sizeof held);
+      return SG_CARDS_FULL;
+    }
     i = t->count++;
   }
-  t->cards[i] = *card;
-  memset(t->cards[i].id, 0, sizeof t->cards[i].id);
-  memcpy(t->cards[i].id, id, strlen(id));
-  t->cards[i].expires_s = now_s + left_s;
+  held.expires_s = now_s + left_s;
+  t->cards[i] = held;
+  sg_wipe(&held, sizeof held);
   return SG_CARDS_OK;
 }
 

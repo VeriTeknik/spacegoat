@@ -33,6 +33,8 @@ file(GLOB CORE_SRC CONFIGURE_DEPENDS ${ROOT}/core/src/*.c)
 add_library(sg_core STATIC ${CORE_SRC} ${ROOT}/core/third_party/monocypher/monocypher.c ${ROOT}/core/third_party/monocypher/monocypher-ed25519.c)
 target_include_directories(sg_core PUBLIC ${ROOT}/core/include PRIVATE ${ROOT}/core/third_party/monocypher)
 # The core's own warnings are the core's test build's business (core/Makefile); the vendored library has none.
+# The shapes and the face use libm.
+target_link_libraries(sg_core PUBLIC m)
 
 # The font is built into the program: a device has no source tree to read it from.
 set(SG_FONT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/IBMPlexSans.ttf)
@@ -40,7 +42,8 @@ set(SG_FONT_C ${CMAKE_CURRENT_BINARY_DIR}/sg_font_ttf.c)
 add_custom_command(OUTPUT ${SG_FONT_C}
   COMMAND ${CMAKE_COMMAND} -DIN=${SG_FONT} -DOUT=${SG_FONT_C} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
   DEPENDS ${SG_FONT} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
-add_library(sg_ui STATIC src/ui.c src/backend_headless.c ${SG_FONT_C} ${ROOT}/boards/common/sg_strings.c)
+add_library(sg_ui STATIC src/ui.c src/backend_headless.c ${SG_FONT_C} ${ROOT}/boards/common/sg_strings.c
+  ${ROOT}/boards/common/sg_status_view.c)
 target_include_directories(sg_ui PUBLIC src ${ROOT}/boards/common)
 target_link_libraries(sg_ui PUBLIC sg_core lvgl)
 target_compile_options(sg_ui PRIVATE -Wall -Wextra -Werror -Wshadow)
@@ -66,6 +69,10 @@ target_compile_options(sg_setup_form PRIVATE -Wall -Wextra -Werror -Wshadow)
 add_executable(setup_form_test tests/setup_form_test.c)
 target_link_libraries(setup_form_test sg_setup_form)
 target_compile_options(setup_form_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+add_executable(status_view_test tests/status_view_test.c)
+target_link_libraries(status_view_test sg_ui)
+target_compile_options(status_view_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 
 add_executable(press_test tests/press_test.c)
 target_link_libraries(press_test sg_board)

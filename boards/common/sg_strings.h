@@ -94,6 +94,20 @@ typedef enum {
   SG_T_SETUP_JOINED,
   SG_T_SETUP_UNAVAILABLE,
   SG_T_SETUP_OPENING,
+  /* The status as a view (spec/device.md 10.7). A line's emphasised part sits between two asterisks; `%s` is a
+   * number of at most eight code points. */
+  SG_T_VIEW_EYEBROW,
+  SG_T_VIEW_CALM,          /* %s */
+  SG_T_VIEW_DECISIONS,     /* %s */
+  SG_T_VIEW_DOWN,          /* %s */
+  SG_T_VIEW_NO_MONITORING,
+  SG_T_VIEW_PAUSED,        /* %s */
+  SG_T_VIEW_STALE,
+  SG_T_VIEW_ITEM_NAMED,    /* kind, name */
+  SG_T_VIEW_AND_MORE,      /* %s, after the item */
+  SG_T_VIEW_FIG_MONITORED, /* figure labels: at most 12 code points */
+  SG_T_VIEW_FIG_REACHABLE,
+  SG_T_VIEW_FIG_UNREACHABLE,
   SG_T_COUNT
 } sg_text;
 
