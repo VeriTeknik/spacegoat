@@ -72,6 +72,97 @@ static inline int raw_string(cursor *c, const char **start, size_t *len) {
   return 1;
 }
 
+static inline unsigned hex4(const char *p) {
+  unsigned v = 0;
+  int i;
+  for (i = 0; i < 4; i++) {
+    char ch = p[i];
+    v = v * 16u + (unsigned)(ch <= '9' ? ch - '0' : (ch | 0x20) - 'a' + 10);
+  }
+  return v;
+}
+
+/* The next code point of a string token that raw_string accepted, its escapes decoded (a pair of surrogates is
+ * one code point); the body is UTF-8, so a byte above 0x7f starts a whole sequence. */
+static inline unsigned long next_point(const char **at_p, const char *end) {
+  const unsigned char *p = (const unsigned char *)*at_p;
+  unsigned long cp;
+  if (*p == '\\') {
+    char e = (char)p[1];
+    if (e != 'u') {
+      *at_p += 2;
+      switch (e) {
+        case 'b': return 8;
+        case 'f': return 12;
+        case 'n': return 10;
+        case 'r': return 13;
+        case 't': return 9;
+        default: return (unsigned char)e;
+      }
+    }
+    cp = hex4((const char *)p + 2);
+    *at_p += 6;
+    if (cp >= 0xd800 && cp <= 0xdbff && end - *at_p >= 6 && (*at_p)[0] == '\\' && (*at_p)[1] == 'u') {
+      unsigned long low = hex4(*at_p + 2);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        *at_p += 6;
+        return 0x10000ul + ((cp - 0xd800ul) << 10) + (low - 0xdc00ul);
+      }
+    }
+    return cp;
+  }
+  if (*p < 0x80) { *at_p += 1; return *p; }
+  if (*p < 0xe0) { *at_p += 2; return ((unsigned long)(p[0] & 0x1f) << 6) | (p[1] & 0x3f); }
+  if (*p < 0xf0) { *at_p += 3; return ((unsigned long)(p[0] & 0x0f) << 12) | ((unsigned long)(p[1] & 0x3f) << 6) | (p[2] & 0x3f); }
+  *at_p += 4;
+  return ((unsigned long)(p[0] & 0x07) << 18) | ((unsigned long)(p[1] & 0x3f) << 12) | ((unsigned long)(p[2] & 0x3f) << 6) | (p[3] & 0x3f);
+}
+
+/* A string token whose text, its escapes decoded, is printable ASCII (0x20 to 0x7e) of at most `cap` - 1 bytes,
+ * copied NUL-terminated into `out` with its length. Anything else, a lone surrogate among it, is refused: for a
+ * contract whose every name and text value is ASCII. */
+static inline int read_ascii(cursor *c, char *out, size_t cap, size_t *out_len) {
+  const char *s, *end;
+  size_t len, n = 0;
+  if (!raw_string(c, &s, &len)) return 0;
+  end = s + len;
+  while (s < end) {
+    unsigned long cp = next_point(&s, end);
+    if (cp < 0x20 || cp > 0x7e || n + 1 >= cap) return 0;
+    out[n++] = (char)cp;
+  }
+  out[n] = 0;
+  *out_len = n;
+  return 1;
+}
+
+/* The largest integer a signed payload may hold, 2^53 - 1 (protocol.md section 2). */
+#define JSON_INT_MAX 9007199254740991LL
+
+/* An integer as the value rules allow it: an optional '-', digits with no leading zero, no fraction, no exponent,
+ * within +-(2^53 - 1); "-0" is a second spelling of 0 and is refused. */
+static inline int read_int53(cursor *c, int64_t *out) {
+  int negative = 0;
+  int64_t v = 0;
+  const char *start;
+  if (at(c, '-')) { negative = 1; c->p++; }
+  start = c->p;
+  /* Each digit is refused before it is added if it would take v past 2^53 - 1, so v * 10 + digit never comes near
+   * the int64_t limit however many digits follow. */
+  while (c->p < c->end && *c->p >= '0' && *c->p <= '9') {
+    int64_t digit = (int64_t)(*c->p - '0');
+    if (v > (JSON_INT_MAX - digit) / 10) return 0;
+    v = v * 10 + digit;
+    c->p++;
+  }
+  if (c->p == start) return 0;
+  if (c->p - start > 1 && *start == '0') return 0;
+  if (negative && v == 0) return 0;
+  if (c->p < c->end && (*c->p == '.' || *c->p == 'e' || *c->p == 'E')) return 0;
+  *out = negative ? -v : v;
+  return 1;
+}
+
 static inline int is_word(const char *s, size_t len, const char *word) {
   return strlen(word) == len && memcmp(s, word, len) == 0;
 }
