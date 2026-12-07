@@ -10,3 +10,11 @@ lang = tr
 # A single button: the name of its input device, as `cat /proc/bus/input/devices` shows it. It must report exactly
 # one key, and not the power key. Without this line no device is taken for a button.
 # button = button@11
+# A touch panel that does not say it is a screen (a resistive panel on SPI, such as the ADS7846 / XPT2046 of the
+# common 5 inch HDMI displays): the name of its input device. Without this line such a device is left alone, since
+# it could as well be a touch pad. A panel that says it is a screen needs no line here.
+# touch = ADS7846 Touchscreen
+# For that panel, the values it reports at the screen's left, right, top and bottom edges (touch the corners while
+# `evtest` runs on the device to find them). Without this line the range the kernel reports is used. A panel
+# mounted the other way round has its two numbers the other way round.
+# touch_range = 200 3900 470 3900

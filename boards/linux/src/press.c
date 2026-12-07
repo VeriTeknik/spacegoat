@@ -113,3 +113,35 @@ sg_input sg_press_meaning(sg_raw_kind kind, int has_primary, int has_secondary, 
     default: return SG_IN_NONE;
   }
 }
+
+int32_t sg_touch_place(int32_t raw, int32_t from, int32_t to, int32_t size) {
+  int64_t span = (int64_t)to - from, at = (int64_t)raw - from;
+  if (span == 0 || size <= 0) return 0;
+  /* Counted from `from` in the direction of `to`, whichever way that is. */
+  if (span < 0) {
+    span = -span;
+    at = -at;
+  }
+  if (at < 0) at = 0;
+  if (at > span) at = span;
+  return (int32_t)(at * (size - 1) / span);
+}
+
+int sg_touch_range_parse(const char *text, int32_t out[4]) {
+  int i;
+  if (!text) return -1;
+  for (i = 0; i < 4; i++) {
+    int32_t v = 0;
+    int digits = 0;
+    while (*text == ' ' || *text == '\t') text++;
+    for (; *text >= '0' && *text <= '9'; text++) {
+      v = v * 10 + (*text - '0');
+      if (++digits > 5) return -1;
+    }
+    if (digits == 0 || v > 65535) return -1;
+    out[i] = v;
+  }
+  while (*text == ' ' || *text == '\t') text++;
+  if (*text || out[0] == out[1] || out[2] == out[3]) return -1;
+  return 0;
+}

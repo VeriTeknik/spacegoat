@@ -127,6 +127,25 @@ sg-card --to 192.168.1.50 --sender k3m9x2pa --secret-file ~/.config/sg-card.secr
 - The menu's other item, "Reset device", asks the same question the hold used to ask directly.
 - Tried on a Raspberry Pi 3 from another machine, and on every change by `tests/cards_net_test.py`: a signed card is taken; a replayed one, a wrong secret, an unknown sender and anything that is not a request of section 9.5 get 401; the port is closed with no display connected; four silent connections do not keep a sender out.
 
+## A touch screen
+
+A panel that says it is a screen (most capacitive ones, over USB or I2C) is taken as it is.
+A resistive panel on SPI, such as the ADS7846 / XPT2046 of the common 5 inch HDMI displays, does not say so, and the program leaves alone what could be a touch pad; name it in `/etc/spacegoat/display.conf`:
+
+```
+touch = ADS7846 Touchscreen
+touch_range = 200 3900 470 3895
+```
+
+`touch` is the device's name as `cat /proc/bus/input/devices` shows it.
+`touch_range` is what the panel reports at the screen's left, right, top and bottom edges: the kernel gives the range of the panel's converter, not of the glass, and on the display this was tried with the vertical axis was off by about a tenth of the screen without it.
+To find the four numbers, run `sudo evtest` on the device and touch the corners.
+A panel mounted the other way round has its two numbers the other way round.
+The display's own overlay goes in `/boot/firmware/config.txt` as its maker says (for the one above: `dtparam=spi=on` and `dtoverlay=ads7846,cs=1,penirq=25,...`).
+
+- A touch counts where the finger leaves the glass; five seconds on the glass opens the device's menu, as holding the hold key does.
+- Tried on a Raspberry Pi 4 with a 5 inch 800x480 HDMI display (ADS7846): the company question answered by touch, the menu opened by holding and its items chosen by touch.
+
 ## The setup network
 
 For a device with no keyboard, with or without a cable: the device opens a short-lived WiFi network of its own, and a phone that joins it is shown one form for the name and password of the network the device should use ([`spec/device.md`](../../spec/device.md), section 5).
