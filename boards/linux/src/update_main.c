@@ -201,10 +201,14 @@ static int read_display_config(const char *path) {
 /* ---- the session, under --run ---- */
 
 static int write_session(const sg_upd_session *s) {
-  char text[SG_UPD_REPORT_MAX + 256];
-  int n = snprintf(text, sizeof text, "start_done %d\nrestart_pending %d\nstatus_seen %d\nlast_result %s\nwait %lld %llu\nclock_base %llu\nreported %s\n",
-               s->start_done, s->restart_pending, s->status_seen, s->last_result, (long long)s->wait_counter,
-               (unsigned long long)s->wait_until_s, (unsigned long long)u.clock_base, s->reported);
+  char text[SG_UPD_REPORT_MAX + 512], waits[SG_UPD_WAIT_SLOTS * 44 + 1];
+  size_t i, at = 0;
+  int n;
+  waits[0] = 0;
+  for (i = 0; i < SG_UPD_WAIT_SLOTS; i++)
+    at += (size_t)snprintf(waits + at, sizeof waits - at, " %lld %llu", (long long)s->wait_counter[i], (unsigned long long)s->wait_until_s[i]);
+  n = snprintf(text, sizeof text, "start_done %d\nrestart_pending %d\nstatus_seen %d\nlast_result %s\nwait%s\nclock_base %llu\nreported %s\n",
+               s->start_done, s->restart_pending, s->status_seen, s->last_result, waits, (unsigned long long)u.clock_base, s->reported);
   return n > 0 && (size_t)n < sizeof text && sg_upd_file_write(u.run_fd, "session", text, (size_t)n) == 0 ? 0 : -1;
 }
 
@@ -228,22 +232,30 @@ static int room_for(void *ctx, uint64_t bytes) {
 
 /* 0 read, 1 absent (a new start), -1 unreadable. */
 static int load_session(sg_upd_session *s) {
-  char text[SG_UPD_REPORT_MAX + 256], last[24];
-  long long wait_counter;
-  unsigned long long wait_until, base;
-  const char *rep;
+  char text[SG_UPD_REPORT_MAX + 512], last[24];
+  unsigned long long base;
+  const char *rep, *p;
   ssize_t n;
-  int a, b, c;
+  int a, b, c, used;
+  size_t i;
   struct stat st;
   sg_upd_session_init(s);
   /* Absent only when there is no such name at all: anything else that cannot be read is not a new start. */
   if (fstatat(u.run_fd, "session", &st, AT_SYMLINK_NOFOLLOW) != 0) return errno == ENOENT ? 1 : -1;
   n = read_small_as(u.run_fd, "session", text, sizeof text, 1);
   if (n < 0) return -1;
-  if (sscanf(text, "start_done %d\nrestart_pending %d\nstatus_seen %d\nlast_result %23s\nwait %lld %llu\nclock_base %llu\n", &a, &b, &c, last,
-             &wait_counter, &wait_until, &base) != 7)
-    return -1;
-  rep = strstr(text, "\nreported ");
+  if (sscanf(text, "start_done %d\nrestart_pending %d\nstatus_seen %d\nlast_result %23s\nwait%n", &a, &b, &c, last, &used) != 4) return -1;
+  p = text + used;
+  for (i = 0; i < SG_UPD_WAIT_SLOTS; i++) {
+    long long counter;
+    unsigned long long until;
+    if (sscanf(p, " %lld %llu%n", &counter, &until, &used) != 2 || counter < -1) return -1;
+    s->wait_counter[i] = counter;
+    s->wait_until_s[i] = until;
+    p += used;
+  }
+  if (sscanf(p, "\nclock_base %llu\n", &base) != 1) return -1;
+  rep = strstr(p, "\nreported ");
   if (!rep) return -1;
   rep += 10;
   if (strlen(rep) == 0 || rep[strlen(rep) - 1] != '\n' || strlen(rep) - 1 > SG_UPD_REPORT_MAX) return -1;
@@ -253,8 +265,6 @@ static int load_session(sg_upd_session *s) {
   s->restart_pending = b;
   s->status_seen = c;
   snprintf(s->last_result, sizeof s->last_result, "%s", last);
-  s->wait_counter = wait_counter;
-  s->wait_until_s = wait_until;
   u.clock_base = base;
   return 0;
 }

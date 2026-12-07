@@ -96,6 +96,7 @@ typedef struct {
   enum { SAVE_OK, SAVE_FAILS_START_DONE, SAVE_FAILS_SWITCHING, SAVE_FAILS_CLEARING } save_fault;
   int save_failures, boot_target_calls;
   int room;
+  uint32_t status_takes;
   int logs;
   char last_log[160];
 } world;
@@ -158,7 +159,12 @@ static int f_set_boot_target(void *c, const char *slot) {
 }
 static int f_mark_good(void *c) { (void)c; step(); w.primary = w.running; return 0; }
 static int f_restart(void *c) { (void)c; step(); w.restarted = 1; return 0; }
-static int f_status(void *c) { (void)c; return w.online; }
+/* A status request takes `status_takes` seconds of the boot clock before its answer is read. */
+static int f_status(void *c) {
+  (void)c;
+  w.now += w.status_takes;
+  return w.online;
+}
 static sg_upd_answer f_release(void *c, uint8_t *buf, size_t cap) {
   sg_upd_answer a = {0, 0};
   int status = w.release_calls < w.release_count ? w.release_status[w.release_calls] : w.release_default;
@@ -527,7 +533,8 @@ static void hint_rules(void) {
   d = device();
   run1(&d);
   CHECK_I(w.release_calls, 2); /* 12, then 13 once the first ended; then 13 waits as well */
-  CHECK_I(w.session.wait_counter, 13);
+  CHECK_I(w.session.wait_counter[0], 12);
+  CHECK_I(w.session.wait_counter[1], 13);
   CHECK_I(w.slept_total, 0);
 }
 
@@ -833,7 +840,7 @@ static void cannot_ask(void) {
   CHECK_I(run1(&d), SG_UPD_DONE);
   CHECK_I(w.release_calls, 0);
   CHECK(w.logs >= 1);
-  CHECK_I(w.session.wait_counter, -1);
+  CHECK_I(w.session.wait_counter[0], -1);
   /* The marker results that are not acted on are logged: here a marker that cannot be written. */
 }
 
@@ -880,6 +887,78 @@ static void space_and_backoff(void) {
   CHECK_I(w.sleeps[2], 120);
 }
 
+/* ---- round 2: the trial deadline at the answer, and the wait per counter ---- */
+
+static void late_confirm(void) {
+  sg_upd_device d;
+  /* The status request starts before the deadline and its 200 is read after it: the trial has failed. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.hint = -1;
+  w.status_takes = 30;
+  d = device();
+  d.trial_s = 600;
+  w.now = 590;
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.values.confirmed, 11);
+  CHECK_I(w.values.trying, 12);
+  CHECK_I(w.primary, 0); /* never marked good */
+  /* Read in time it confirms. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.hint = -1;
+  w.status_takes = 5;
+  d = device();
+  w.now = 590;
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.values.confirmed, 12);
+}
+
+static void alternating_hints(void) {
+  sg_upd_device d;
+  /* 12, then 13, then 12 again within 60 minutes: the second 12 asks nothing. */
+  fresh_world();
+  w.release_default = 204;
+  d = device();
+  run1(&d);
+  CHECK_I(w.release_calls, 1);
+  w.hint = 13;
+  w.now += 60;
+  run1(&d);
+  CHECK_I(w.release_calls, 2);
+  w.hint = 12;
+  w.now += 60;
+  run1(&d);
+  CHECK_I(w.release_calls, 2);
+  w.hint = 13;
+  run1(&d);
+  CHECK_I(w.release_calls, 2);
+  /* Each counter's own 60 minutes: 12 waits until its own end. */
+  w.hint = 12;
+  w.now = SG_UPD_SAME_HINT_WAIT_S + 1;
+  run1(&d);
+  CHECK_I(w.release_calls, 3);
+  /* Many counters in turn: at most SG_UPD_WAIT_SLOTS are asked about within an hour, whatever the hub hints. */
+  fresh_world();
+  w.release_default = 204;
+  d = device();
+  {
+    int64_t c;
+    int round;
+    for (round = 0; round < 3; round++)
+      for (c = 12; c < 12 + 2 * SG_UPD_WAIT_SLOTS; c++) {
+        w.hint = c;
+        w.now += 1;
+        run1(&d);
+      }
+  }
+  CHECK_I(w.release_calls, SG_UPD_WAIT_SLOTS);
+}
+
 int main(void) {
   key_of(&keys[0], "test-release-primary", "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg");
   key_of(&keys[1], "test-release-backup", "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc");
@@ -895,6 +974,8 @@ int main(void) {
   cannot_ask();
   marker_logged();
   space_and_backoff();
+  late_confirm();
+  alternating_hints();
   printf("%d/%d checks passed\n", checked - failed, checked);
   return failed ? 1 : 0;
 }

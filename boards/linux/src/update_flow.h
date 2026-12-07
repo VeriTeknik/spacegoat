@@ -17,6 +17,9 @@
 #define SG_UPD_REPORT_MAX 512
 /* After an attempt for a hint that ended without an installation (update.md section 6). */
 #define SG_UPD_SAME_HINT_WAIT_S 3600u
+/* How many counters wait their 60 minutes at once. A hint of yet another counter, while every slot still waits, waits
+ * too until the first slot frees: alternating hints never ask the release endpoint more often than this an hour. */
+#define SG_UPD_WAIT_SLOTS 4
 /* "Not now" (update.md section 7): 60 seconds, doubling to 10 minutes, each lengthened by up to a quarter. */
 #define SG_UPD_NOT_NOW_MIN_S 60u
 #define SG_UPD_NOT_NOW_MAX_S 600u
@@ -44,8 +47,8 @@ typedef struct {
   int status_seen;     /* a status answer was read since the device started (update.md section 9) */
   char last_result[24];                 /* update.md section 9, `lastResult`; "none" at start */
   char reported[SG_UPD_REPORT_MAX + 1]; /* the last body the hub service recorded (or refused with 400) */
-  int64_t wait_counter;                 /* the hint asked about last without an installation, -1: none */
-  uint64_t wait_until_s;                /* ... and when it may be asked about again, on the boot clock */
+  int64_t wait_counter[SG_UPD_WAIT_SLOTS]; /* hints asked about without an installation, -1: a free slot */
+  uint64_t wait_until_s[SG_UPD_WAIT_SLOTS]; /* ... each until it may be asked about again, on the boot clock */
 } sg_upd_session;
 
 /* How an answer to the release, report or status request came back. */

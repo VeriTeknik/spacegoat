@@ -12,7 +12,7 @@
 void sg_upd_session_init(sg_upd_session *s) {
   memset(s, 0, sizeof *s);
   snprintf(s->last_result, sizeof s->last_result, "%s", "none");
-  s->wait_counter = -1;
+  { size_t i; for (i = 0; i < SG_UPD_WAIT_SLOTS; i++) s->wait_counter[i] = -1; }
 }
 
 int sg_upd_slot_ok(const char *text) {
@@ -167,8 +167,12 @@ static sg_upd_outcome start_up(const sg_upd_ops *ops, const sg_upd_device *dev, 
 static sg_upd_outcome confirm(const sg_upd_ops *ops, const sg_upd_device *dev, sg_upd_values *v, sg_upd_session *s) {
   uint32_t wait = SG_UPD_TRIAL_RETRY_MIN_S;
   for (;;) {
-    uint64_t now = ops->now_s(ops->ctx);
-    if (ops->status(ops->ctx)) {
+    uint64_t now;
+    int answered = ops->status(ops->ctx);
+    /* The trial time is judged when the answer is read, not when it was asked for: a 200 read after the deadline
+     * comes too late, and the trial has failed as the contract says. */
+    now = ops->now_s(ops->ctx);
+    if (answered && now < dev->trial_s) {
       s->status_seen = 1;
       if (ops->mark_good(ops->ctx) == 0) {
         v->confirmed = v->trying;
@@ -179,7 +183,6 @@ static sg_upd_outcome confirm(const sg_upd_ops *ops, const sg_upd_device *dev, s
         return set_result(ops, s, "installed") == 0 ? SG_UPD_DONE : SG_UPD_FAULT;
       }
     }
-    now = ops->now_s(ops->ctx);
     if (now >= dev->trial_s) {
       /* The trial time is over: the device starts again, and the platform returns to the previous image. */
       s->restart_pending = 1;
@@ -454,6 +457,34 @@ static sg_upd_outcome attempt(const sg_upd_ops *ops, const sg_upd_device *dev, s
   return install(ops, v, s, m.counter);
 }
 
+/* 1 while `hint` waits its 60 minutes, or while every slot holds another counter that still waits. */
+static int hint_waits(const sg_upd_session *s, int64_t hint, uint64_t now) {
+  size_t i, live = 0;
+  for (i = 0; i < SG_UPD_WAIT_SLOTS; i++) {
+    if (s->wait_counter[i] < 0 || now >= s->wait_until_s[i]) continue;
+    if (s->wait_counter[i] == hint) return 1;
+    live++;
+  }
+  return live == SG_UPD_WAIT_SLOTS;
+}
+
+/* `hint` waits from now: in its own slot, else a free or expired one. */
+static void hint_wait_from(sg_upd_session *s, int64_t hint, uint64_t now) {
+  size_t i, at = SG_UPD_WAIT_SLOTS;
+  for (i = 0; i < SG_UPD_WAIT_SLOTS && at == SG_UPD_WAIT_SLOTS; i++)
+    if (s->wait_counter[i] == hint) at = i;
+  for (i = 0; i < SG_UPD_WAIT_SLOTS && at == SG_UPD_WAIT_SLOTS; i++)
+    if (s->wait_counter[i] < 0 || now >= s->wait_until_s[i]) at = i;
+  if (at == SG_UPD_WAIT_SLOTS) {
+    /* Only reached by a run that ignored hint_waits: the slot that frees first is taken. */
+    at = 0;
+    for (i = 1; i < SG_UPD_WAIT_SLOTS; i++)
+      if (s->wait_until_s[i] < s->wait_until_s[at]) at = i;
+  }
+  s->wait_counter[at] = hint;
+  s->wait_until_s[at] = now + SG_UPD_SAME_HINT_WAIT_S;
+}
+
 static int hint_wanted(const sg_upd_values *v, int64_t hint) {
   return hint >= 1 && hint <= COUNTER_MAX && v->trying < 0 && hint > v->confirmed && (v->last_failed < 0 || v->last_failed < hint);
 }
@@ -477,7 +508,7 @@ sg_upd_outcome sg_upd_run(const sg_upd_ops *ops, const sg_upd_device *dev, sg_up
     int64_t hint = ops->hint(ops->ctx);
     uint64_t now = ops->now_s(ops->ctx);
     if (!hint_wanted(&v, hint)) break;
-    if (hint == s->wait_counter && now < s->wait_until_s) break;
+    if (hint_waits(s, hint, now)) break;
     if (!dev->can_ask) {
       ops->log(ops->ctx, "a release is hinted, but without the device's identity or a hub address nothing is asked");
       break;
@@ -487,8 +518,7 @@ sg_upd_outcome sg_upd_run(const sg_upd_ops *ops, const sg_upd_device *dev, sg_up
     if (out == SG_UPD_RESTARTED || out == SG_UPD_FAULT) return out;
     /* Ended without an installation: the same counter is not asked about for 60 minutes. A hint seen meanwhile is
      * judged now, by the same rules. */
-    s->wait_counter = hint;
-    s->wait_until_s = ops->now_s(ops->ctx) + SG_UPD_SAME_HINT_WAIT_S;
+    hint_wait_from(s, hint, ops->now_s(ops->ctx));
     if (save(ops, s) != 0 || report_if_due(ops, dev, &v, s) != 0) return SG_UPD_FAULT;
   }
   return SG_UPD_DONE;
