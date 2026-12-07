@@ -507,4 +507,6 @@ out = {
     "artifacts": artifacts,
 }
 
-sys.stdout.write(json.dumps(out, indent=2, ensure_ascii=True) + "\n")
+# Bytes, not text: text-mode stdout would turn "\n" into "\r\n" on Windows.
+sys.stdout.buffer.write((json.dumps(out, indent=2, ensure_ascii=True) + "\n").encode("utf-8"))
+sys.stdout.buffer.flush()
