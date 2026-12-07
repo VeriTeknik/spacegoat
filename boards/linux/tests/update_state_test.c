@@ -136,6 +136,26 @@ int main(void) {
   CHECK(sg_upd_marker_read(&gm) == -1);
   CHECK(sg_upd_marker_remove() == 0);
 
+  /* The confirming mark: one counter, written whole, read back, removed; anything else is a fault. */
+  {
+    int64_t c = 0;
+    static const char *bad[] = {"confirming 12", "confirming 0\n", "confirming 012\n", "confirming -\n", "confirming  12\n",
+                                "Confirming 12\n", "confirming 9007199254740992\n", "confirming 12 \n"};
+    size_t i;
+    CHECK(sg_upd_confirming_read(&c) == 1);
+    CHECK(sg_upd_confirming_write(12) == 0);
+    CHECK(sg_upd_confirming_read(&c) == 0 && c == 12);
+    snprintf(path, sizeof path, "%s/confirming", dir);
+    CHECK(stat(path, &st) == 0 && (st.st_mode & 022) == 0);
+    CHECK(sg_upd_confirming_remove() == 0 && sg_upd_confirming_read(&c) == 1 && sg_upd_confirming_remove() == 0);
+    CHECK(sg_upd_confirming_write(0) == -1 && sg_upd_confirming_read(&c) == 1);
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+      put_file("confirming", bad[i]);
+      CHECK(sg_upd_confirming_read(&c) == -1);
+    }
+    CHECK(sg_upd_confirming_remove() == 0);
+  }
+
   sg_upd_state_close();
   snprintf(path, sizeof path, "%s/state", dir);
   unlink(path);

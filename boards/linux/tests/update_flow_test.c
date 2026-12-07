@@ -64,6 +64,8 @@ typedef struct {
 typedef struct {
   /* disk */
   int have_values, values_fault, have_marker;
+  int64_t confirming; /* the confirming mark's counter, -1: none */
+  int platform_says_good; /* the boot path reads every slot good (RAUC's U-Boot and GRUB backends) */
   sg_upd_values values;
   sg_upd_marker marker;
   /* platform: two slots, the counter of the image each holds, the primary one and a one-shot target */
@@ -127,6 +129,9 @@ static int f_write_values(void *c, const sg_upd_values *v) { (void)c; step(); w.
 static int f_read_marker(void *c, sg_upd_marker *m) { (void)c; if (!w.have_marker) return 1; *m = w.marker; return 0; }
 static int f_write_marker(void *c, const sg_upd_marker *m) { (void)c; step(); w.marker = *m; w.have_marker = 1; return 0; }
 static int f_remove_marker(void *c) { (void)c; step(); w.have_marker = 0; return 0; }
+static int f_read_confirming(void *c, int64_t *n) { (void)c; if (w.confirming < 0) return 1; *n = w.confirming; return 0; }
+static int f_write_confirming(void *c, int64_t n) { (void)c; w.confirming = n; return 0; }
+static int f_remove_confirming(void *c) { (void)c; w.confirming = -1; return 0; }
 /* A save fails when it would record the step named by `save_fault`; the kept session then stays as it was. */
 static int f_save_session(void *c, const sg_upd_session *s) {
   (void)c;
@@ -180,7 +185,7 @@ static int f_boot_target(void *c, char out[SG_UPD_SLOT_MAX]) {
   return 0;
 }
 /* Good: the primary, which a start goes to whenever no trial is set. */
-static int f_running_good(void *c) { (void)c; return w.readback_fails ? -1 : w.primary == w.running; }
+static int f_running_good(void *c) { (void)c; return w.readback_fails ? -1 : w.platform_says_good || w.primary == w.running; }
 static int f_restart(void *c) { (void)c; step(); w.restarted = 1; return 0; }
 /* A status request takes `status_takes` seconds of the boot clock before its answer is read. */
 static int f_status(void *c) {
@@ -276,6 +281,7 @@ static uint32_t f_random(void *c) { (void)c; return 0; }
 static int64_t f_hint(void *c) { (void)c; return w.hint; }
 
 static const sg_upd_ops ops = {NULL, f_read_values, f_write_values, f_read_marker, f_write_marker, f_remove_marker,
+                               f_read_confirming, f_write_confirming, f_remove_confirming,
                                f_save_session, f_running_slot, f_install, f_set_boot_target, f_mark_good, f_boot_target,
                                f_running_good, f_restart,
                                f_status, f_release, f_report, f_artifact, f_part_open, f_part_reset, f_part_append,
@@ -298,6 +304,7 @@ static void fresh_world(void) {
   w.release_default = 200;
   w.hint = 12;
   w.hint_during_attempt = -1;
+  w.confirming = -1;
   w.room = 1;
   sg_upd_session_init(&w.session);
 }
@@ -1143,6 +1150,77 @@ static void lost_values(void) {
   CHECK_I(w.release_calls, 0);
 }
 
+/* The confirming mark: the platform's good state finishes a confirmation only for the counter this updater was
+ * confirming after a status answer, never on its own (a boot path may read a fresh trial slot as good). */
+static void confirming_mark(void) {
+  sg_upd_device d;
+  /* The slot reads good, no mark: a status answer is still needed; without one the trial ends in a restart. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.platform_says_good = 1;
+  w.online = 0;
+  w.hint = -1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.values.trying, 12);
+  CHECK_I(w.values.confirmed, 11);
+  /* ... and with an answer it confirms as usual, the mark written before the mark-good call and removed after. */
+  w.online = 1;
+  boot();
+  w.running = 1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.values.confirmed, 12);
+  CHECK_I(w.confirming, -1);
+  /* The mark for this counter and the slot good: finished after a restart without an answer. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.primary = 1;
+  w.confirming = 12;
+  w.online = 0;
+  w.hint = -1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.values.confirmed, 12);
+  CHECK_I(w.values.trying, -1);
+  CHECK_I(w.confirming, -1);
+  CHECK(strcmp(w.session.last_result, "installed") == 0);
+  /* A mark for another counter is ignored: a status answer is needed. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.primary = 1;
+  w.confirming = 10;
+  w.online = 0;
+  w.hint = -1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.values.trying, 12);
+  CHECK_I(w.values.confirmed, 11);
+  /* The mark, but the slot not good (the mark-good call never reached the platform): a status answer is needed. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.confirming = 12;
+  w.online = 0;
+  w.hint = -1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.values.confirmed, 11);
+  /* An install removes a mark left over. */
+  fresh_world();
+  w.confirming = 9;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.confirming, -1);
+}
+
 int main(void) {
   key_of(&keys[0], "test-release-primary", "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg");
   key_of(&keys[1], "test-release-backup", "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc");
@@ -1164,6 +1242,7 @@ int main(void) {
   confirm_from_platform();
   killed_between_writes();
   lost_values();
+  confirming_mark();
   printf("%d/%d checks passed\n", checked - failed, checked);
   return failed ? 1 : 0;
 }

@@ -76,6 +76,11 @@ typedef struct {
   int (*read_marker)(void *ctx, sg_upd_marker *m);
   int (*write_marker)(void *ctx, const sg_upd_marker *m);
   int (*remove_marker)(void *ctx);
+  /* The confirming mark, `confirming <counter>`: written whole before the running slot is marked good, read back to
+   * finish a confirmation without another status answer only for that counter. Read: 0, 1 absent, -1 a fault. */
+  int (*read_confirming)(void *ctx, int64_t *counter);
+  int (*write_confirming)(void *ctx, int64_t counter);
+  int (*remove_confirming)(void *ctx);
   /* 0 when the session is kept; -1 when it is not, and the run stops (SG_UPD_FAULT) before deciding anything more. */
   int (*save_session)(void *ctx, const sg_upd_session *s);
   /* The platform. `install` writes the downloaded file to the slot that is not running and does not change the boot

@@ -332,6 +332,9 @@ static int write_values(void *ctx, const sg_upd_values *v) { (void)ctx; return s
 static int read_marker(void *ctx, sg_upd_marker *m) { (void)ctx; return sg_upd_marker_read(m); }
 static int write_marker(void *ctx, const sg_upd_marker *m) { (void)ctx; return sg_upd_marker_write(m); }
 static int remove_marker(void *ctx) { (void)ctx; return sg_upd_marker_remove(); }
+static int read_confirming(void *ctx, int64_t *c) { (void)ctx; return sg_upd_confirming_read(c); }
+static int write_confirming(void *ctx, int64_t c) { (void)ctx; return sg_upd_confirming_write(c); }
+static int remove_confirming(void *ctx) { (void)ctx; return sg_upd_confirming_remove(); }
 
 /* ---- the platform ---- */
 
@@ -491,7 +494,8 @@ static int usage(const char *self) {
 }
 
 int main(int argc, char **argv) {
-  static const sg_upd_ops ops = {NULL, read_values, write_values, read_marker, write_marker, remove_marker, save_session, running_slot,
+  static const sg_upd_ops ops = {NULL, read_values, write_values, read_marker, write_marker, remove_marker, read_confirming, write_confirming, remove_confirming,
+                                 save_session, running_slot,
                                  install, set_boot_target, mark_good, boot_target, running_good, restart, status, release, report, artifact, part_open, part_reset,
                                  part_append, part_sha256, part_remove, now_s, sleep_s, random32, hint, room_for, log_line};
   const char *image = "/etc/spacegoat/image", *config = "/etc/spacegoat/display.conf", *identity = getenv("CREDENTIALS_DIRECTORY");
