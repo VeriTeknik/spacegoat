@@ -195,15 +195,17 @@ static int read_display_config(const char *path) {
 
 /* ---- the session, under --run ---- */
 
-static void save_session(void *ctx, const sg_upd_session *s) {
+static int write_session(const sg_upd_session *s) {
   char text[SG_UPD_REPORT_MAX + 256];
-  int n;
-  (void)ctx;
-  n = snprintf(text, sizeof text, "start_done %d\nrestart_pending %d\nstatus_seen %d\nlast_result %s\nwait %lld %llu\nclock_base %llu\nreported %s\n",
+  int n = snprintf(text, sizeof text, "start_done %d\nrestart_pending %d\nstatus_seen %d\nlast_result %s\nwait %lld %llu\nclock_base %llu\nreported %s\n",
                s->start_done, s->restart_pending, s->status_seen, s->last_result, (long long)s->wait_counter,
                (unsigned long long)s->wait_until_s, (unsigned long long)u.clock_base, s->reported);
-  if (n > 0 && (size_t)n < sizeof text && sg_upd_file_write(u.run_fd, "session", text, (size_t)n) != 0)
-    fprintf(stderr, "sg-update: the session could not be written\n");
+  return n > 0 && (size_t)n < sizeof text && sg_upd_file_write(u.run_fd, "session", text, (size_t)n) == 0 ? 0 : -1;
+}
+
+static void save_session(void *ctx, const sg_upd_session *s) {
+  (void)ctx;
+  if (write_session(s) != 0) fprintf(stderr, "sg-update: the session could not be written\n");
 }
 
 /* 0 read, 1 absent (a new start), -1 unreadable. */
@@ -212,10 +214,14 @@ static int load_session(sg_upd_session *s) {
   long long wait_counter;
   unsigned long long wait_until, base;
   const char *rep;
-  ssize_t n = read_small(u.run_fd, "session", text, sizeof text);
+  ssize_t n;
   int a, b, c;
+  struct stat st;
   sg_upd_session_init(s);
-  if (n < 0) return errno == ENOENT ? 1 : -1;
+  /* Absent only when there is no such name at all: anything else that cannot be read is not a new start. */
+  if (fstatat(u.run_fd, "session", &st, AT_SYMLINK_NOFOLLOW) != 0) return errno == ENOENT ? 1 : -1;
+  n = read_small(u.run_fd, "session", text, sizeof text);
+  if (n < 0) return -1;
   if (sscanf(text, "start_done %d\nrestart_pending %d\nstatus_seen %d\nlast_result %23s\nwait %lld %llu\nclock_base %llu\n", &a, &b, &c, last,
              &wait_counter, &wait_until, &base) != 7)
     return -1;
@@ -505,7 +511,12 @@ int main(int argc, char **argv) {
 #else
     u.clock_base = 0;
 #endif
-    save_session(NULL, &session);
+    /* What lasts until the next start must be kept from the first run on: without it a second run in the same boot
+     * would take the switch it made for a failed trial. */
+    if (write_session(&session) != 0) {
+      fprintf(stderr, "sg-update: the session under %s cannot be written\n", u.run_dir);
+      return 1;
+    }
   }
   if (sg_upd_platform_open(&u.platform, platform) != 0) {
     fprintf(stderr, "sg-update: the platform cannot be reached\n");

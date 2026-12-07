@@ -149,10 +149,13 @@ target_include_directories(sg-update-standin PRIVATE src ${ROOT}/boards/common $
 target_compile_definitions(sg-update-standin PRIVATE SG_UPDATE_STANDIN)
 target_link_libraries(sg-update-standin sg_update_flow sg_hub)
 target_compile_options(sg-update-standin PRIVATE -Wall -Wextra -Werror -Wshadow)
-# The updater itself: Linux, RAUC over D-Bus (sd-bus).
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  find_package(PkgConfig REQUIRED)
-  pkg_check_modules(SYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
+# The updater itself: Linux, RAUC over D-Bus (sd-bus), built when libsystemd's headers are there (libsystemd-dev). A
+# build that must have it names the target: `--target sg-update` then fails loudly without them.
+find_package(PkgConfig QUIET)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PkgConfig_FOUND)
+  pkg_check_modules(SYSTEMD IMPORTED_TARGET libsystemd)
+endif()
+if(SYSTEMD_FOUND)
   add_executable(sg-update ${SG_UPDATE_SRC} src/update_rauc.c)
   add_dependencies(sg-update sg_release_keys)
   target_include_directories(sg-update PRIVATE src ${ROOT}/boards/common ${CMAKE_CURRENT_BINARY_DIR}/release-keys)

@@ -329,6 +329,31 @@ def boot_target_fails(build, home):
     hub.close()
 
 
+def same_boot(build, home):
+    dev = Device(build, home)
+    hub = Hub(dev.home, dev.public_key)
+    dev.put(dev.hint, b"12")
+    dev.run(hub)
+    # Run again before the device has started again (the restart is still on its way): nothing is inferred from the
+    # marker it just wrote, and the restart is asked for again.
+    check("a second run in the same boot ends", dev.run(hub) == 0)
+    check("... records no failed trial", dev.read("state", "state") == b"11 12 -\n" and dev.read("state", "marker") == b"switchedTo rootfs.1 12\n")
+    check("... and asks for the restart again", dev.calls()[-2:] == ["restart", "restart"])
+    hub.close()
+    # A session that cannot be kept stops the run before anything is decided. (Root writes through any mode.)
+    if os.geteuid() == 0:
+        print("skip a session that cannot be written: running as root")
+        return
+    dev = Device(build, home)
+    hub = Hub(dev.home, dev.public_key)
+    os.chmod(dev.run_dir, 0o500)
+    try:
+        check("a run whose session cannot be written stops with a fault", dev.run(hub) == 1 and dev.read("state", "state") is None)
+    finally:
+        os.chmod(dev.run_dir, 0o700)
+    hub.close()
+
+
 def main():
     if len(sys.argv) != 2:
         print("usage: update_app_test.py path/to/build", file=sys.stderr)
@@ -341,6 +366,7 @@ def main():
         wrong_total(build, home)
         complete_local_file(build, home)
         boot_target_fails(build, home)
+        same_boot(build, home)
     finally:
         shutil.rmtree(home, ignore_errors=True)
     print("%d failed" % failures if failures else "all passed")
