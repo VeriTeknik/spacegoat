@@ -41,15 +41,23 @@ typedef struct {
   int64_t confirmed, trying, last_failed; /* -1 = empty */
 } sg_release_device;
 
-/* An embedded release key: its id (NUL-terminated) and its 32 public key bytes. The text form of update.md section 3
- * ("ed25519:" and canonical base64url) is the builder's to decode; a key that does not decode is not embedded.
+/* An embedded release key: its id (NUL-terminated) and its 32 public key bytes. sg_release_key_set builds one from the
+ * text form of update.md section 3 ("ed25519:" and canonical base64url). A key text that does not decode keeps its id
+ * and sets `bad_text`: an envelope naming that id is bad_signature, as update.md section 3 says, not unknown_key.
+ * An entry filled by hand with `bad_text` 0 is taken as its bytes.
  * `key_id` holds at most 31 characters. The key id grammar allows 63, but the four ids of update.md section 11 fit;
  * whoever builds the key table refuses an id that does not fit rather than cut it short. An entry whose buffer holds
  * no NUL matches nothing, and an envelope naming a longer id is unknown_key. */
 typedef struct {
   char key_id[32];
   uint8_t public_key[32];
+  uint8_t bad_text; /* 1: the configured key text did not decode; the key verifies nothing */
 } sg_release_key;
+
+/* Fills `out` with the key `key_id` whose text is `text`. Returns 0, leaving `out` as it was, when `key_id` is NULL,
+ * empty or longer than 31 characters: the table is then to be refused. Otherwise returns 1; a `text` that is NULL or
+ * not "ed25519:" and 43 characters of canonical base64url sets `bad_text`. `out` is not NULL. */
+int sg_release_key_set(sg_release_key *out, const char *key_id, const char *text);
 
 /* A manifest that passed, its fields copied (update.md section 2). */
 typedef struct {
@@ -77,8 +85,10 @@ typedef struct {
 sg_release_result sg_release_check(const uint8_t *envelope, size_t len, const sg_release_device *dev,
                                    const sg_release_key *keys, size_t key_count, sg_release_manifest *out);
 
-/* `m` is not NULL. The file checks of update.md section 4, in their order: 1 when `size` bytes were received and their SHA-256 is
- * `sha256`, 0 (`bad_artifact`) otherwise. */
+/* The file checks of update.md section 4, in their order. `size` is the number of bytes received and `sha256` the
+ * SHA-256 of those bytes. Returns 1 when `size` equals `m->size` and `sha256` equals `m->sha256`, 0 (`bad_artifact`)
+ * otherwise. The digest is read only when the size matches. Preconditions: `m` is not NULL, and `sha256` points to 32
+ * readable bytes whenever `size` equals `m->size`. */
 int sg_release_artifact_ok(const sg_release_manifest *m, uint64_t size, const uint8_t sha256[32]);
 
 #ifdef __cplusplus

@@ -17,12 +17,14 @@ static const char PREFIX[] = "spacegoat-release/v1\n";
 
 static int64_t counter(long long v) { return (int64_t)v; }
 
+/* The key table built from the vectors' key texts, as a device's build does; each decodes to the bytes given. */
 static void set_keys(sg_release_key keys[2], const sg_update_key from[2]) {
   int i;
   memset(keys, 0, 2 * sizeof keys[0]);
   for (i = 0; i < 2; i++) {
-    strcpy(keys[i].key_id, from[i].id);
-    memcpy(keys[i].public_key, from[i].key, 32);
+    CHECK(sg_release_key_set(&keys[i], from[i].id, from[i].text));
+    CHECK(!keys[i].bad_text);
+    CHECK(memcmp(keys[i].public_key, from[i].key, 32) == 0);
   }
 }
 
@@ -341,10 +343,39 @@ static void test_codes(void) {
 }
 
 /* The curve constants sg_release.c holds as bytes are those of RFC 8032 section 5.1: d = -121665 / 121666, 2d,
- * sqrt(-1) = 2^((p - 1) / 4) (whose square is -1), and B decoded from its encoding, each derived again. */
+ * sqrt(-1) = 2^((p - 1) / 4) (whose square is -1), and B with y = 4/5 and x even, each derived again. A wrong
+ * constant fails the self-test: B's y replaced by -y (the point (x, -y) is on the curve too, with the same x), and
+ * each other constant with one bit flipped. */
 static void test_constants(void) {
+  static const uint8_t P[32] = {0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f};
   uint8_t base[32], one[32];
+  sg_release_curve_bytes b, bad;
+  int i, borrow = 0;
   CHECK(sg_release_curve_selftest());
+  sg_release_curve_written(&b);
+  CHECK(sg_release_curve_check(&b));
+  bad = b;
+  for (i = 0; i < 32; i++) {
+    int v = P[i] - b.base[i] - borrow;
+    borrow = v < 0;
+    bad.base[i] = (uint8_t)(borrow ? v + 256 : v);
+  }
+  CHECK(borrow == 0 && (bad.base[31] & 0x80) == 0);
+  CHECK(!sg_release_curve_check(&bad));
+  bad = b;
+  bad.base_x[0] ^= 1;
+  CHECK(!sg_release_curve_check(&bad));
+  bad = b;
+  bad.d[0] ^= 1;
+  CHECK(!sg_release_curve_check(&bad));
+  bad = b;
+  bad.d2[0] ^= 1;
+  CHECK(!sg_release_curve_check(&bad));
+  bad = b;
+  bad.sqrt_m1[0] ^= 1;
+  CHECK(!sg_release_curve_check(&bad));
   /* B's encoding is 0x58 and 31 bytes 0x66 (RFC 8032 section 5.1), as Monocypher's [1]B says too. */
   memset(one, 0, sizeof one);
   one[0] = 1;
@@ -394,6 +425,103 @@ static void test_key_ids(void) {
   (void)N_ENVELOPES;
 }
 
+/* The manifest of SG_UPDATE_MANIFESTS[0] with "counter":12 spelled `counter`, signed with the primary test key. */
+static size_t signed_with_counter(const char *counter_text) {
+  const sg_update_manifest *man = &SG_UPDATE_MANIFESTS[0];
+  const char *at = strstr(man->canonical, "\"counter\":12");
+  uint8_t secret[64], public_key[32], signature[64], message[1024];
+  char manifest[600];
+  size_t head, n;
+  CHECK(at != NULL);
+  if (!at) return 0;
+  head = (size_t)(at - man->canonical);
+  memcpy(manifest, man->canonical, head);
+  snprintf(manifest + head, sizeof manifest - head, "\"counter\":%s%s", counter_text, at + strlen("\"counter\":12"));
+  primary_key(secret, public_key);
+  n = message_of(manifest, message, sizeof message);
+  crypto_ed25519_sign(signature, secret, message, n);
+  return make_envelope(manifest, "test-release-primary", signature);
+}
+
+/* An integer beyond 2^53 - 1 is malformed however many digits it has; 2^53 - 1 itself is taken. */
+static void test_large_integers(void) {
+  static const char *const REFUSED[] = {"9007199254740992", "18446744073709551617", "9223372036854775808",
+                                        "1234567890123456789012345678901234567890"};
+  uint8_t secret[64], public_key[32];
+  sg_release_manifest m;
+  size_t i, len;
+  primary_key(secret, public_key);
+  len = signed_with_counter("9007199254740991");
+  CHECK_INT(check_with((const uint8_t *)envelope, len, public_key, &m), SG_REL_OK);
+  CHECK_INT(m.counter, 9007199254740991LL);
+  for (i = 0; i < sizeof REFUSED / sizeof REFUSED[0]; i++) {
+    len = signed_with_counter(REFUSED[i]);
+    CHECK_INT(check_with((const uint8_t *)envelope, len, public_key, &m), SG_REL_MALFORMED);
+  }
+}
+
+/* An embedded key whose text does not decode keeps its id: an envelope naming it is bad_signature (update.md section 3),
+ * after busy, and an id that is not embedded is still unknown_key. */
+static void test_key_text(void) {
+  const sg_update_manifest *man = &SG_UPDATE_MANIFESTS[0];
+  const sg_update_key *vec = SG_UPDATE_CASES[0].keys;
+  static const char *const BAD_TEXT[] = {
+      "ed25519:AA",
+      "ed25519:A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbh",  /* the low bits of the last character set */
+      "ed25519:A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=", /* padded */
+      "ed25519:A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMb+",  /* not base64url */
+      "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",          /* no prefix */
+      "",
+  };
+  uint8_t secret[64], public_key[32], signature[64], message[1024];
+  sg_release_device dev;
+  sg_release_key keys[2], kept;
+  sg_release_manifest m;
+  size_t i, n = message_of(man->canonical, message, sizeof message), len;
+  primary_key(secret, public_key);
+  crypto_ed25519_sign(signature, secret, message, n);
+  len = make_envelope(man->canonical, "test-release-primary", signature);
+  dev.family = man->family;
+  dev.model = man->model;
+  dev.format = man->format;
+  dev.confirmed = man->min_source;
+  dev.trying = -1;
+  dev.last_failed = -1;
+  /* The vectors' primary key text decodes to the key the envelope is signed with. */
+  memset(keys, 0, sizeof keys);
+  CHECK(strcmp(vec[0].id, "test-release-primary") == 0);
+  CHECK(sg_release_key_set(&keys[0], vec[0].id, vec[0].text));
+  CHECK(sg_release_key_set(&keys[1], vec[1].id, vec[1].text));
+  CHECK(memcmp(keys[0].public_key, public_key, 32) == 0);
+  CHECK_INT(sg_release_check((const uint8_t *)envelope, len, &dev, keys, 2, &m), SG_REL_OK);
+  /* The flag alone refuses the key, whatever bytes stand beside it. */
+  keys[0].bad_text = 1;
+  CHECK_INT(sg_release_check((const uint8_t *)envelope, len, &dev, keys, 2, &m), SG_REL_BAD_SIGNATURE);
+  dev.trying = 13;
+  CHECK_INT(sg_release_check((const uint8_t *)envelope, len, &dev, keys, 2, &m), SG_REL_BUSY);
+  dev.trying = -1;
+  for (i = 0; i < sizeof BAD_TEXT / sizeof BAD_TEXT[0]; i++) {
+    CHECK(sg_release_key_set(&keys[0], "test-release-primary", BAD_TEXT[i]));
+    CHECK_INT(keys[0].bad_text, 1);
+    CHECK_STR(keys[0].key_id, "test-release-primary");
+    CHECK_INT(sg_release_check((const uint8_t *)envelope, len, &dev, keys, 2, &m), SG_REL_BAD_SIGNATURE);
+  }
+  CHECK(sg_release_key_set(&keys[0], "test-release-primary", NULL));
+  CHECK_INT(keys[0].bad_text, 1);
+  CHECK_INT(sg_release_check((const uint8_t *)envelope, len, &dev, keys, 2, &m), SG_REL_BAD_SIGNATURE);
+  /* An id that is not embedded at all is unknown_key, a bad key text beside it or not. */
+  len = make_envelope(man->canonical, "test-release-other", signature);
+  CHECK_INT(sg_release_check((const uint8_t *)envelope, len, &dev, keys, 2, &m), SG_REL_UNKNOWN_KEY);
+  /* An id that does not fit, or none, is refused and leaves the entry as it was. */
+  memset(&kept, 0x5a, sizeof kept);
+  CHECK(!sg_release_key_set(&kept, "test-release-primary-0123456789a", vec[0].text));
+  CHECK(!sg_release_key_set(&kept, "", vec[0].text));
+  CHECK(!sg_release_key_set(&kept, NULL, vec[0].text));
+  CHECK_INT(kept.bad_text, 0x5a);
+  CHECK(sg_release_key_set(&kept, "test-release-primary-0123456789", vec[0].text));
+  CHECK_INT(kept.bad_text, 0);
+}
+
 void test_release(void) {
   test_codes();
   test_constants();
@@ -404,4 +532,6 @@ void test_release(void) {
   test_refused_keys();
   test_many_manifests();
   test_key_ids();
+  test_large_integers();
+  test_key_text();
 }

@@ -147,9 +147,12 @@ static inline int read_int53(cursor *c, int64_t *out) {
   const char *start;
   if (at(c, '-')) { negative = 1; c->p++; }
   start = c->p;
+  /* Each digit is refused before it is added if it would take v past 2^53 - 1, so v * 10 + digit never comes near
+   * the int64_t limit however many digits follow. */
   while (c->p < c->end && *c->p >= '0' && *c->p <= '9') {
-    v = v * 10 + (int64_t)(*c->p - '0');
-    if (v > JSON_INT_MAX) return 0;
+    int64_t digit = (int64_t)(*c->p - '0');
+    if (v > (JSON_INT_MAX - digit) / 10) return 0;
+    v = v * 10 + digit;
     c->p++;
   }
   if (c->p == start) return 0;
