@@ -394,6 +394,26 @@ def same_boot(build, home):
     hub.close()
 
 
+def session_flags(build, home):
+    # A session flag is 0 or 1, as the updater writes it: any other number is a session it cannot read, a fault, and
+    # nothing is decided (start_done 2 would skip the start-up rule, restart_pending 2 would restart at every run).
+    dev = Device(build, home)
+    hub = Hub(dev.home, dev.public_key)
+    dev.put(dev.hint, b"12")
+    check("a first run writes a session", dev.run(hub) == 0 and dev.read("run", "session") is not None)
+    good = dev.read("run", "session").decode()
+    path = os.path.join(dev.run_dir, "session")
+    for flag in ("start_done", "restart_pending", "status_seen"):
+        for value in ("2", "-1"):
+            lines = [("%s %s" % (flag, value)) if line.startswith(flag + " ") else line for line in good.split("\n")]
+            dev.put(path, "\n".join(lines).encode())
+            os.chmod(path, 0o600)
+            calls = len(dev.calls())
+            check("a session with %s %s is refused, and nothing is done" % (flag, value),
+                  dev.run(hub) == 1 and "cannot be read" in dev.last_stderr and len(dev.calls()) == calls)
+    hub.close()
+
+
 def main():
     if len(sys.argv) != 2:
         print("usage: update_app_test.py path/to/build", file=sys.stderr)
@@ -407,6 +427,7 @@ def main():
         complete_local_file(build, home)
         boot_target_fails(build, home)
         same_boot(build, home)
+        session_flags(build, home)
         foreign_part(build, home)
         command_line(build, home)
     finally:

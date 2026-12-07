@@ -3,7 +3,8 @@
  * RAUC over the system bus (de.pengutronix.rauc.Installer), and logind for the restart. A thin binding: what it does is
  * decided in update_flow.c; this file only says it to RAUC. It needs, from the image (images/common):
  *   - RAUC's system.conf with `activate-installed=false`: InstallBundle writes the other slot and changes no boot
- *     target; Mark("active", <slot>) is the boot-target call, made after `trying` is stored;
+ *     target; Mark("active", <slot>) is the boot-target call, made after `trying` is stored; when a Mark's reply is
+ *     lost, GetPrimary and the slots' "boot-status" say what it did;
  *   - a D-Bus policy that lets only the updater's user call InstallBundle and Mark;
  *   - a polkit rule that lets the updater's user ask logind for a reboot;
  *   - an install-check that reads the judged counter this binding writes to its runtime directory before each install;
@@ -53,15 +54,18 @@ static int read_slots(rauc *r, sg_upd_slot_seen out[SG_UPD_SLOTS_MAX], size_t *n
     memset(s, 0, sizeof *s);
     if (sd_bus_message_read(reply, "s", &name) < 0 || !name || strlen(name) >= sizeof s->name) goto done;
     snprintf(s->name, sizeof s->name, "%s", name);
+    s->good = -1;
     if (sd_bus_message_enter_container(reply, SD_BUS_TYPE_ARRAY, "{sv}") < 0) goto done;
     while (sd_bus_message_enter_container(reply, SD_BUS_TYPE_DICT_ENTRY, "sv") > 0) {
       const char *key = NULL, *value = NULL;
       uint32_t count = 0;
       if (sd_bus_message_read(reply, "s", &key) < 0) goto done;
-      if ((strcmp(key, "class") == 0 || strcmp(key, "state") == 0 || strcmp(key, "installed.timestamp") == 0) &&
+      if ((strcmp(key, "class") == 0 || strcmp(key, "state") == 0 || strcmp(key, "installed.timestamp") == 0 ||
+           strcmp(key, "boot-status") == 0) &&
           sd_bus_message_read(reply, "v", "s", &value) >= 0) {
         if (strcmp(key, "class") == 0) s->rootfs = strcmp(value, "rootfs") == 0;
         else if (strcmp(key, "state") == 0) s->booted = strcmp(value, "booted") == 0;
+        else if (strcmp(key, "boot-status") == 0) s->good = strcmp(value, "good") == 0 ? 1 : strcmp(value, "bad") == 0 ? 0 : -1;
         else if (strlen(value) < sizeof s->stamp) snprintf(s->stamp, sizeof s->stamp, "%s", value);
         else goto done;
       } else if (strcmp(key, "installed.count") == 0 && sd_bus_message_read(reply, "v", "u", &count) >= 0) {
@@ -175,17 +179,60 @@ static int install(void *ctx, const char *path, int64_t counter, char slot_out[S
   return r;
 }
 
+/* 0 done; -1 RAUC (or the bus, refusing the call) answered with an error, so nothing was done; 1 no answer: a timeout,
+ * a lost connection, or a failure on this side after the call may have gone out. Only an error reply that RAUC or the
+ * bus sent is a refusal: the names sd-bus gives to its own failures are not. */
 static int mark(rauc *r, const char *state, const char *slot) {
+  static const char *no_answer[] = {SD_BUS_ERROR_NO_REPLY, SD_BUS_ERROR_TIMEOUT, SD_BUS_ERROR_TIMED_OUT, SD_BUS_ERROR_DISCONNECTED,
+                                    SD_BUS_ERROR_IO_ERROR, SD_BUS_ERROR_NO_MEMORY};
   sd_bus_error error = SD_BUS_ERROR_NULL;
   sd_bus_message *reply = NULL;
+  size_t i;
   int rc = sd_bus_call_method(r->bus, RAUC, RAUC_PATH, RAUC_INSTALLER, "Mark", &error, &reply, "ss", state, slot);
+  int out = 0;
+  if (rc < 0) {
+    out = sd_bus_error_is_set(&error) ? -1 : 1;
+    for (i = 0; i < sizeof no_answer / sizeof no_answer[0]; i++)
+      if (sd_bus_error_has_name(&error, no_answer[i])) out = 1;
+    /* An errno of this side's own, as sd-bus names it. */
+    if (error.name && strncmp(error.name, "System.Error.", 13) == 0) out = 1;
+  }
   sd_bus_error_free(&error);
   sd_bus_message_unref(reply);
-  return rc < 0 ? -1 : 0;
+  return out;
 }
 
 static int set_boot_target(void *ctx, const char *slot) { return mark(ctx, "active", slot); }
-static int mark_good(void *ctx) { return mark(ctx, "good", "booted"); }
+static int mark_good(void *ctx) { return mark(ctx, "good", "booted") == 0 ? 0 : -1; }
+
+/* RAUC's primary slot: the one the boot path starts next (for a trial when it is not the good one). */
+static int boot_target(void *ctx, char out[SG_UPD_SLOT_MAX]) {
+  rauc *r = ctx;
+  sd_bus_error error = SD_BUS_ERROR_NULL;
+  sd_bus_message *reply = NULL;
+  const char *primary = NULL;
+  int ok = sd_bus_call_method(r->bus, RAUC, RAUC_PATH, RAUC_INSTALLER, "GetPrimary", &error, &reply, "") >= 0 &&
+           sd_bus_message_read(reply, "s", &primary) >= 0 && primary && sg_upd_slot_ok(primary);
+  if (ok) snprintf(out, SG_UPD_SLOT_MAX, "%s", primary);
+  sd_bus_error_free(&error);
+  sd_bus_message_unref(reply);
+  return ok ? 0 : -1;
+}
+
+/* The running root slot's "boot-status", as RAUC reads it from the boot path. */
+static int running_good(void *ctx) {
+  sg_upd_slot_seen slots[SG_UPD_SLOTS_MAX];
+  size_t n, i, found = 0;
+  int good = -1;
+  if (read_slots(ctx, slots, &n) != 0) return -1;
+  for (i = 0; i < n; i++) {
+    if (slots[i].rootfs && slots[i].booted) {
+      found++;
+      good = slots[i].good;
+    }
+  }
+  return found == 1 ? good : -1;
+}
 
 static int restart(void *ctx) {
   rauc *r = ctx;
@@ -205,6 +252,8 @@ int sg_upd_platform_open(sg_upd_platform *p, const char *where) {
   p->install = install;
   p->set_boot_target = set_boot_target;
   p->mark_good = mark_good;
+  p->boot_target = boot_target;
+  p->running_good = running_good;
   p->restart = restart;
   return 0;
 }

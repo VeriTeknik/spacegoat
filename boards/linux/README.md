@@ -332,6 +332,16 @@ That is a denial, not a takeover; the display could as well stop drawing.
 
 Neither installs, confirms or fails a release; each costs one restart that was not needed.
 
+**A platform call whose reply is lost.**
+RAUC may carry out a `Mark` whose answer never reaches the updater (a timeout, a dropped bus connection).
+The updater then reads back what RAUC holds instead of guessing:
+
+- the boot-target call: when `GetPrimary` names the new slot, the switch happened and the attempt goes on as if the call had answered (marker, restart). When RAUC answered with an error and does not name the new slot, the attempt is given up as section 5 of the contract says. When no answer came and RAUC does not name the new slot, `trying` stays, no marker is written (one could record a failed trial that never happened), and the device starts again: the start-up rule then finds the new image (it confirms as usual) or the old one and no marker (`trying` emptied, `lastResult` `none`).
+- marking good: when the running slot's `boot-status` reads `good`, the confirmation is finished. The same read is made at every run with a release on trial, so a run stopped after marking good and before storing `confirmed` is finished by the next run from the slot's state alone, without another status answer (only the updater marks a slot good, and only after a status answer within the trial time).
+
+`lastResult` is kept before the values it goes with, so a run stopped between the two decides the same again at its next run, and a report never carries values without their result.
+The values gone in a boot whose start-up rule already ran are a fault, never a first start: a first start would set `confirmed` to the running image and could lower it.
+
 ## Known limits
 
 - The device key is a plain file. A general Linux board has no hardware to protect it: whoever can read the disk can read the key. Revoking the device at the service is the remedy.

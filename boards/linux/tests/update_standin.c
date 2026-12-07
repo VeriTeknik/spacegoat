@@ -4,7 +4,9 @@
  * that tests/update_app_test.py can play the device's starts. `running` names the running slot (the test writes it
  * when it "starts" the device); install copies the bundle to `slot-<name>` of the other slot; the boot target goes to
  * `boot-target`; mark-good writes `good`; a restart writes `restart`. Every call is appended to `calls`, in order.
- * A file `fail-install` or `fail-boot-target` makes that call fail.
+ * A file `fail-install` or `fail-boot-target` makes that call fail. As RAUC does, an install takes `good` from the slot
+ * it writes; the read-backs say `boot-target` (else the good slot, else the running one) and whether `good` names the
+ * running slot.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -44,12 +46,12 @@ static int put(const char *name, const char *text) {
   return fclose(f) == 0 ? 0 : -1;
 }
 
-static int running_slot(void *ctx, char out[SG_UPD_SLOT_MAX]) {
+/* A file holding one slot name, read into `out`: 0, or -1 when it is missing or not a slot name. */
+static int read_slot(const char *name, char out[SG_UPD_SLOT_MAX]) {
   char path[512];
   FILE *f;
   size_t n;
-  (void)ctx;
-  path_of(path, sizeof path, "running");
+  path_of(path, sizeof path, name);
   f = fopen(path, "r");
   if (!f) return -1;
   n = fread(out, 1, SG_UPD_SLOT_MAX - 1, f);
@@ -57,6 +59,11 @@ static int running_slot(void *ctx, char out[SG_UPD_SLOT_MAX]) {
   out[n] = 0;
   while (n && (out[n - 1] == '\n')) out[--n] = 0;
   return sg_upd_slot_ok(out) ? 0 : -1;
+}
+
+static int running_slot(void *ctx, char out[SG_UPD_SLOT_MAX]) {
+  (void)ctx;
+  return read_slot("running", out);
 }
 
 static int install(void *ctx, const char *source, int64_t counter, char slot_out[SG_UPD_SLOT_MAX]) {
@@ -72,6 +79,13 @@ static int install(void *ctx, const char *source, int64_t counter, char slot_out
     note("install", what);
   }
   if (present("fail-install")) return -1;
+  {
+    char good[SG_UPD_SLOT_MAX];
+    if (read_slot("good", good) == 0 && strcmp(good, slot_out) == 0) {
+      path_of(path, sizeof path, "good");
+      unlink(path);
+    }
+  }
   snprintf(target, sizeof target, "slot-%s", slot_out);
   path_of(path, sizeof path, target);
   in = fopen(source, "rb");
@@ -100,6 +114,17 @@ static int mark_good(void *ctx) {
   return put("good", running);
 }
 
+static int boot_target(void *ctx, char out[SG_UPD_SLOT_MAX]) {
+  if (read_slot("boot-target", out) == 0 || read_slot("good", out) == 0) return 0;
+  return running_slot(ctx, out);
+}
+
+static int running_good(void *ctx) {
+  char running[SG_UPD_SLOT_MAX], good[SG_UPD_SLOT_MAX];
+  if (running_slot(ctx, running) != 0) return -1;
+  return read_slot("good", good) == 0 && strcmp(good, running) == 0;
+}
+
 static int restart(void *ctx) {
   (void)ctx;
   note("restart", NULL);
@@ -114,6 +139,8 @@ int sg_upd_platform_open(sg_upd_platform *p, const char *where) {
   p->install = install;
   p->set_boot_target = set_boot_target;
   p->mark_good = mark_good;
+  p->boot_target = boot_target;
+  p->running_good = running_good;
   p->restart = restart;
   return 0;
 }

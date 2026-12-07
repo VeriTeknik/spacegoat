@@ -17,10 +17,14 @@ typedef struct {
   /* Writes the bundle at `path` to the slot that is not running, leaves the boot target as it is, and says which slot.
    * `counter` is the judged release's: the installer refuses a bundle that carries another. */
   int (*install)(void *ctx, const char *path, int64_t counter, char slot_out[SG_UPD_SLOT_MAX]);
-  /* That slot is started once, for a trial; a start that does not mark it good returns to the other. */
+  /* That slot is started once, for a trial; a start that does not mark it good returns to the other. 0 done, -1 the
+   * platform answered no, 1 no answer came (whether it took effect is not known). */
   int (*set_boot_target)(void *ctx, const char *slot);
-  /* The running slot is good: the platform no longer returns to the other. */
+  /* The running slot is good: the platform no longer returns to the other. 0 done, anything else not known done. */
   int (*mark_good)(void *ctx);
+  /* Read back: the slot the next start goes to (0, -1 unknown); whether the running slot is good (1, 0, -1 unknown). */
+  int (*boot_target)(void *ctx, char out[SG_UPD_SLOT_MAX]);
+  int (*running_good)(void *ctx);
   /* The device starts again. */
   int (*restart)(void *ctx);
 } sg_upd_platform;

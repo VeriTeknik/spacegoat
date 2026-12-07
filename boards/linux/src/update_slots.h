@@ -22,6 +22,7 @@ typedef struct {
   int has_count;
   uint32_t count;                  /* "installed.count": how many times RAUC has written this slot */
   char stamp[SG_UPD_STAMP_MAX];    /* "installed.timestamp", empty when RAUC has none */
+  int good;                        /* "boot-status": 1 "good", 0 "bad", -1 not said */
 } sg_upd_slot_seen;
 
 /*

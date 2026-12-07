@@ -8,6 +8,8 @@
  *                                 slot RAUC wrote, read back from its status
  *   rauc_probe active <slot>      makes <slot> the boot target for one trial start
  *   rauc_probe good               marks the running slot good
+ *   rauc_probe primary            prints the slot the next start goes to (RAUC's primary), read back
+ *   rauc_probe is-good            prints 1 when the running slot is marked good, 0 when not (read back)
  *   rauc_probe restart            asks logind for a restart
  * `install` keeps the bundle open for writing while RAUC reads it, as sg-update does (the downloaded file stays open).
  * Exit 0 when the call succeeded, 1 when it failed, 2 for a wrong command line.
@@ -39,6 +41,12 @@ int main(int argc, char **argv) {
     rc = p.set_boot_target(p.ctx, argv[2]);
   } else if (strcmp(argv[1], "good") == 0 && argc == 2) {
     rc = p.mark_good(p.ctx);
+  } else if (strcmp(argv[1], "primary") == 0 && argc == 2) {
+    rc = p.boot_target(p.ctx, slot);
+  } else if (strcmp(argv[1], "is-good") == 0 && argc == 2) {
+    int good = p.running_good(p.ctx);
+    if (good >= 0) printf("%d\n", good);
+    rc = good >= 0 ? 0 : -1;
   } else if (strcmp(argv[1], "restart") == 0 && argc == 2) {
     rc = p.restart(p.ctx);
   } else {

@@ -70,6 +70,9 @@ typedef struct {
   int64_t slot_counter[2];
   int primary, oneshot, running;
   int fail_boot_target, fail_install;
+  /* A platform call whose reply is lost: 1 it took effect, 2 it did not; either way the call returns "no answer". */
+  int boot_target_lost, mark_good_lost;
+  int readback_fails; /* the platform cannot say its boot target or the running slot's state */
   int64_t installing; /* the counter of the file handed to install */
   int64_t install_counter; /* the counter install was told, the judged one */
   /* hub */
@@ -92,6 +95,8 @@ typedef struct {
   int64_t hint, hint_during_attempt;
   /* power */
   int steps, cut, restarted, outcome_up;
+  int kill_only;         /* the cut stops the program, not the power: the next run is in the same boot */
+  int offline_after_cut; /* after the cut the hub service is never reached again */
   jmp_buf power;
   sg_upd_session session; /* what was kept: a run starts from it, and only a save changes it */
   enum { SAVE_OK, SAVE_FAILS_START_DONE, SAVE_FAILS_SWITCHING, SAVE_FAILS_CLEARING } save_fault;
@@ -156,10 +161,26 @@ static int f_set_boot_target(void *c, const char *slot) {
   step();
   w.boot_target_calls++;
   if (w.fail_boot_target) return -1;
+  if (w.boot_target_lost == 2) return 1;
   w.oneshot = slot_index(slot);
+  return w.boot_target_lost ? 1 : 0;
+}
+static int f_mark_good(void *c) {
+  (void)c;
+  step();
+  if (w.mark_good_lost == 2) return 1;
+  w.primary = w.running;
+  return w.mark_good_lost ? 1 : 0;
+}
+/* What the next start takes: the one-shot target, else the primary. */
+static int f_boot_target(void *c, char out[SG_UPD_SLOT_MAX]) {
+  (void)c;
+  if (w.readback_fails) return -1;
+  snprintf(out, SG_UPD_SLOT_MAX, "%s", slot_name(w.oneshot >= 0 ? w.oneshot : w.primary));
   return 0;
 }
-static int f_mark_good(void *c) { (void)c; step(); w.primary = w.running; return 0; }
+/* Good: the primary, which a start goes to whenever no trial is set. */
+static int f_running_good(void *c) { (void)c; return w.readback_fails ? -1 : w.primary == w.running; }
 static int f_restart(void *c) { (void)c; step(); w.restarted = 1; return 0; }
 /* A status request takes `status_takes` seconds of the boot clock before its answer is read. */
 static int f_status(void *c) {
@@ -255,7 +276,8 @@ static uint32_t f_random(void *c) { (void)c; return 0; }
 static int64_t f_hint(void *c) { (void)c; return w.hint; }
 
 static const sg_upd_ops ops = {NULL, f_read_values, f_write_values, f_read_marker, f_write_marker, f_remove_marker,
-                               f_save_session, f_running_slot, f_install, f_set_boot_target, f_mark_good, f_restart,
+                               f_save_session, f_running_slot, f_install, f_set_boot_target, f_mark_good, f_boot_target,
+                               f_running_good, f_restart,
                                f_status, f_release, f_report, f_artifact, f_part_open, f_part_reset, f_part_append,
                                f_part_sha256, f_part_remove, f_now, f_sleep, f_random, f_hint, f_room_for, f_log};
 
@@ -326,6 +348,9 @@ static sg_upd_outcome run_device(int cut, int outcome_up) {
     if (setjmp(w.power) == 0) {
       out = run1(&d);
       if (out != SG_UPD_RESTARTED) return out;
+    } else {
+      if (w.offline_after_cut) w.online = 0;
+      if (w.kill_only) continue; /* the same boot: the session is what was kept */
     }
     w.hint = -1;
     boot();
@@ -963,6 +988,161 @@ static void alternating_hints(void) {
   CHECK_I(w.release_calls, SG_UPD_WAIT_SLOTS);
 }
 
+/* ---- round 3: replies lost on the way back, a program stopped between two writes ---- */
+
+static void lost_replies(void) {
+  sg_upd_device d;
+  /* The boot-target call took effect and its reply was lost: the platform names the new slot, so the switch happened,
+   * the marker is written and the device starts again; the new image confirms. */
+  fresh_world();
+  w.boot_target_lost = 1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.values.trying, 12);
+  CHECK(w.have_marker && w.marker.counter == 12 && strcmp(w.marker.slot, "rootfs.1") == 0);
+  CHECK(w.restarted);
+  w.hint = -1;
+  w.outcome_up = 1;
+  boot();
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.values.confirmed, 12);
+  CHECK(strcmp(w.session.last_result, "installed") == 0);
+  /* ... and when that image falls back, it is recorded as a failed trial. */
+  fresh_world();
+  w.boot_target_lost = 1;
+  d = device();
+  run1(&d);
+  w.hint = -1;
+  w.outcome_up = 0;
+  boot();
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.values.last_failed, 12);
+  CHECK(strcmp(w.session.last_result, "rolled_back") == 0);
+  /* No reply, and the platform cannot say: trying stays, no marker, the restart decides. Whichever image then starts,
+   * nothing is confirmed without a status answer and no failed trial is recorded. */
+  {
+    int took;
+    for (took = 1; took <= 2; took++) {
+      fresh_world();
+      w.boot_target_lost = took;
+      w.readback_fails = 1;
+      d = device();
+      CHECK_I(run1(&d), SG_UPD_RESTARTED);
+      CHECK_I(w.values.trying, 12);
+      CHECK(!w.have_marker);
+      CHECK(w.restarted);
+      w.readback_fails = 0;
+      w.hint = -1;
+      w.outcome_up = 1;
+      boot();
+      d = device();
+      CHECK_I(run1(&d), SG_UPD_DONE);
+      CHECK_I(w.values.trying, -1);
+      CHECK_I(w.values.last_failed, -1);
+      CHECK_I(w.values.confirmed, took == 1 ? 12 : 11);
+      CHECK(strcmp(w.session.last_result, took == 1 ? "installed" : "none") == 0);
+    }
+  }
+  /* A refusal the platform answered, and the slot not named: given up as before, no restart. */
+  fresh_world();
+  w.fail_boot_target = 1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK(!w.restarted);
+  CHECK_I(w.values.trying, -1);
+  /* Mark good took effect and its reply was lost: confirmed in the same run, the platform's record says good. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.hint = -1;
+  w.mark_good_lost = 1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.values.confirmed, 12);
+  CHECK_I(w.values.trying, -1);
+  CHECK(strcmp(w.session.last_result, "installed") == 0);
+  /* Mark good did not take effect: asked again until the trial time is over, then the restart; nothing stored. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.hint = -1;
+  w.mark_good_lost = 2;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.values.trying, 12);
+  CHECK_I(w.values.confirmed, 11);
+}
+
+static void confirm_from_platform(void) {
+  sg_upd_device d;
+  /* Power lost after mark good and before confirmed was stored (cut 8), and no status answer ever again: the next
+   * start finishes the confirmation from the slot's good state. */
+  fresh_world();
+  w.offline_after_cut = 1;
+  CHECK_I(run_device(8, 1), SG_UPD_DONE);
+  CHECK_I(w.values.confirmed, 12);
+  CHECK_I(w.values.trying, -1);
+  CHECK(!w.have_marker);
+  CHECK(strcmp(w.session.last_result, "installed") == 0);
+  CHECK_I(w.slot_counter[w.running], 12);
+  /* A slot on trial that is not good is never confirmed that way: without an answer it restarts at the trial's end. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.online = 0;
+  w.hint = -1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.values.trying, 12);
+}
+
+/* The program stopped (not the power) at every durable step and run again in the same boot: the values and lastResult
+ * end as an uncut run leaves them, so a report never carries a result the values do not go with. */
+static void killed_between_writes(void) {
+  int cut, up;
+  for (up = 0; up <= 1; up++) {
+    for (cut = 1; cut <= 9; cut++) {
+      sg_upd_outcome out;
+      /* Stopped at the boot-target call (4) the switch never happened; stopped before the marker (5), a fall back is the
+       * accepted unrecorded trial: both end with nothing changed and lastResult none. */
+      int nothing = cut == 4 || (cut == 5 && !up);
+      const char *result = nothing ? "none" : up ? "installed" : "rolled_back";
+      char said[48];
+      snprintf(said, sizeof said, "\"lastResult\":\"%s\"", result);
+      fresh_world();
+      w.kill_only = 1;
+      out = run_device(cut, up);
+      if (out != SG_UPD_DONE || w.values.confirmed != (up && !nothing ? 12 : 11) || w.values.trying != -1 ||
+          w.values.last_failed != (up || nothing ? -1 : 12) || strcmp(w.session.last_result, result) != 0 ||
+          strstr(w.last_report, said) == NULL) {
+        failed++;
+        printf("FAIL killed at %d %s: outcome %d, confirmed %lld trying %lld lastFailed %lld lastResult %s report %s\n", cut,
+               up ? "up" : "fallback", (int)out, (long long)w.values.confirmed, (long long)w.values.trying,
+               (long long)w.values.last_failed, w.session.last_result, w.last_report);
+      }
+      checked++;
+    }
+  }
+}
+
+static void lost_values(void) {
+  sg_upd_device d;
+  /* The values disappear after this boot's start-up rule ran: a fault, never a first start that would lower confirmed. */
+  fresh_world();
+  w.values.confirmed = 15;
+  w.session.start_done = 1;
+  w.have_values = 0;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_FAULT);
+  CHECK(!w.have_values);
+  CHECK_I(w.release_calls, 0);
+}
+
 int main(void) {
   key_of(&keys[0], "test-release-primary", "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg");
   key_of(&keys[1], "test-release-backup", "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc");
@@ -980,6 +1160,10 @@ int main(void) {
   space_and_backoff();
   late_confirm();
   alternating_hints();
+  lost_replies();
+  confirm_from_platform();
+  killed_between_writes();
+  lost_values();
   printf("%d/%d checks passed\n", checked - failed, checked);
   return failed ? 1 : 0;
 }

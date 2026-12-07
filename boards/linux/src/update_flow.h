@@ -84,8 +84,15 @@ typedef struct {
   /* `counter` is the counter of the release judged (section 4): the platform hands it to the installer, which refuses a
    * file whose own counter is another (images/README.md, install-check). */
   int (*install)(void *ctx, int64_t counter, char slot_out[SG_UPD_SLOT_MAX]);
+  /* 0 done; -1 the platform answered that it did not do it; 1 no answer came (a lost reply, a timeout), so whether it
+   * took effect is not known. */
   int (*set_boot_target)(void *ctx, const char *slot);
+  /* 0 done; anything else: not known to be done (the running slot's state is read back, `running_good`). */
   int (*mark_good)(void *ctx);
+  /* What the platform holds now, read back after a call whose answer was lost: the slot the next start goes to (0, or
+   * -1 when it cannot be read), and whether the running slot is marked good (1 good, 0 not, -1 cannot be read). */
+  int (*boot_target)(void *ctx, char out[SG_UPD_SLOT_MAX]);
+  int (*running_good)(void *ctx);
   int (*restart)(void *ctx);
   /* The hub service (update.md sections 7 to 9, and the status request of device.md). `status` returns 1 when a 200
    * was read whose body is a valid version 1 status, else 0. `release` reads at most `cap` + 1 bytes into `buf`.

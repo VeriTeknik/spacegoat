@@ -117,6 +117,12 @@ static int report_if_due(const sg_upd_ops *ops, const sg_upd_device *dev, const 
 static sg_upd_outcome start_up(const sg_upd_ops *ops, const sg_upd_device *dev, sg_upd_values *v, sg_upd_session *s) {
   int r = ops->read_values(ops->ctx, v);
   if (r < 0) return SG_UPD_FAULT;
+  if (r == 1 && s->start_done) {
+    /* The values were there when this boot's rule ran: gone now, they were lost, and starting over from the running
+     * image could lower `confirmed`. A fault, never a first start. */
+    ops->log(ops->ctx, "the stored values are gone since this start: nothing is guessed");
+    return SG_UPD_FAULT;
+  }
   if (r == 1) {
     /* First start. */
     v->confirmed = dev->image_counter;
@@ -143,17 +149,19 @@ static sg_upd_outcome start_up(const sg_upd_ops *ops, const sg_upd_device *dev, 
       if (ops->running_slot(ops->ctx, running) != 0) return SG_UPD_FAULT;
       switched = m.counter == v->trying && strcmp(m.slot, running) != 0;
     }
+    /* The result is kept before the values it goes with: a run stopped between the two finds `trying` still set and
+     * decides the same again, never values without their result. */
     if (switched) {
+      if (set_result(ops, s, "rolled_back") != 0) return SG_UPD_FAULT;
       v->last_failed = v->trying;
       v->trying = -1;
       if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
       /* One left behind belongs to no attempt: the next one removes it first. */
       marker_step(ops, ops->remove_marker(ops->ctx), "removed after a rollback");
-      if (set_result(ops, s, "rolled_back") != 0) return SG_UPD_FAULT;
     } else {
+      if (set_result(ops, s, "none") != 0) return SG_UPD_FAULT;
       v->trying = -1;
       if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
-      if (set_result(ops, s, "none") != 0) return SG_UPD_FAULT;
     }
   }
   /* Kept before anything else is decided: a second run in this boot that ran the rule again could take the switch
@@ -164,24 +172,36 @@ static sg_upd_outcome start_up(const sg_upd_ops *ops, const sg_upd_device *dev, 
 
 /* ---- confirming a release on trial (update.md section 5) ---- */
 
+/* Steps 2 to 4 of confirming, once the platform holds the running slot good. `installed` is kept before the values, so
+ * that a run stopped between the two finds the slot good and `trying` still set, and finishes the same way. */
+static sg_upd_outcome confirmed_good(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_session *s) {
+  if (set_result(ops, s, "installed") != 0) return SG_UPD_FAULT;
+  v->confirmed = v->trying;
+  v->trying = -1;
+  if (v->last_failed >= 0 && v->last_failed < v->confirmed) v->last_failed = -1;
+  if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
+  marker_step(ops, ops->remove_marker(ops->ctx), "removed after confirming");
+  return SG_UPD_DONE;
+}
+
 static sg_upd_outcome confirm(const sg_upd_ops *ops, const sg_upd_device *dev, sg_upd_values *v, sg_upd_session *s) {
   uint32_t wait = SG_UPD_TRIAL_RETRY_MIN_S;
   for (;;) {
     uint64_t now;
-    int answered = ops->status(ops->ctx);
+    int answered;
+    /* Marked good already (by a run that stopped before it could store `confirmed`, or by another run meanwhile): only
+     * this updater marks a slot good, and only after a status answer within the trial time, so the decision was made;
+     * what is left of it is finished from the platform's own record, without another answer. */
+    if (ops->running_good(ops->ctx) == 1) return confirmed_good(ops, v, s);
+    answered = ops->status(ops->ctx);
     /* The trial time is judged when the answer is read, not when it was asked for: a 200 read after the deadline
      * comes too late, and the trial has failed as the contract says. */
     now = ops->now_s(ops->ctx);
     if (answered && now < dev->trial_s) {
       s->status_seen = 1;
-      if (ops->mark_good(ops->ctx) == 0) {
-        v->confirmed = v->trying;
-        v->trying = -1;
-        if (v->last_failed >= 0 && v->last_failed < v->confirmed) v->last_failed = -1;
-        if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
-        marker_step(ops, ops->remove_marker(ops->ctx), "removed after confirming");
-        return set_result(ops, s, "installed") == 0 ? SG_UPD_DONE : SG_UPD_FAULT;
-      }
+      /* A failed call whose reply was lost may still have marked the slot: the platform's record decides. */
+      if (ops->mark_good(ops->ctx) == 0 || ops->running_good(ops->ctx) == 1) return confirmed_good(ops, v, s);
+      ops->log(ops->ctx, "the running slot could not be marked good: asked again");
     }
     if (now >= dev->trial_s) {
       /* The trial time is over: the device starts again, and the platform returns to the previous image. */
@@ -370,11 +390,18 @@ static dl_result fetch(const sg_upd_ops *ops, const sg_release_manifest *m) {
 
 /* ---- installing (update.md section 5) ---- */
 
-/* trying emptied after an install that does not go ahead: written, then lastResult none. */
+/* trying emptied after an install that does not go ahead: lastResult none kept first, then trying written, and only then
+ * the restart no longer pending. A run stopped on the way still asks for the restart, and the next start finds `trying`
+ * with no marker and reports none: the same outcome. */
 static sg_upd_outcome give_up_trying(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_session *s) {
+  if (set_result(ops, s, "none") != 0) return SG_UPD_FAULT;
   v->trying = -1;
   if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
-  return set_result(ops, s, "none") == 0 ? SG_UPD_DONE : SG_UPD_FAULT;
+  if (s->restart_pending) {
+    s->restart_pending = 0;
+    if (save(ops, s) != 0) return SG_UPD_FAULT;
+  }
+  return SG_UPD_DONE;
 }
 
 static sg_upd_outcome install(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_session *s, int64_t counter) {
@@ -406,12 +433,24 @@ static sg_upd_outcome install(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_se
     (void)give_up_trying(ops, v, s);
     return SG_UPD_FAULT;
   }
-  /* 3. The boot target, for one trial start. */
-  if (ops->set_boot_target(ops->ctx, slot) != 0) {
-    ops->log(ops->ctx, "the boot target could not be switched");
-    s->restart_pending = 0;
-    if (give_up_trying(ops, v, s) != SG_UPD_DONE) return SG_UPD_FAULT;
-    return SG_UPD_DONE;
+  /* 3. The boot target, for one trial start. A call that failed is checked against what the platform now names as the
+   * next start: the switch may have happened and only its reply been lost. */
+  r = ops->set_boot_target(ops->ctx, slot);
+  if (r != 0) {
+    char target[SG_UPD_SLOT_MAX];
+    if (ops->boot_target(ops->ctx, target) == 0 && strcmp(target, slot) == 0) {
+      ops->log(ops->ctx, "the boot-target call reported no success, but the platform names the new slot: the switch happened");
+    } else if (r < 0) {
+      ops->log(ops->ctx, "the boot target could not be switched");
+      return give_up_trying(ops, v, s);
+    } else {
+      /* No answer, and the platform does not name the new slot: the call may still take effect. `trying` stays and no
+       * marker is written (a marker could record a failed trial that never happened); after the restart the start-up
+       * rule finds either the new image (it confirms as usual) or the old one and no marker (trying emptied, none). */
+      ops->log(ops->ctx, "the boot-target call got no answer and the platform does not show it done: the next start decides");
+      if (ops->restart(ops->ctx) != 0) ops->log(ops->ctx, "the restart could not be asked for: the next run asks again");
+      return SG_UPD_RESTARTED;
+    }
   }
   /* 4. The marker, at once. One that cannot be written leaves a failed trial unrecorded, which errs toward retrying. */
   snprintf(m.slot, sizeof m.slot, "%s", slot);
