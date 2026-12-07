@@ -95,6 +95,7 @@ static struct {
   lv_obj_t *canvas;
   uint32_t *buf;
   int32_t buf_w, buf_h;
+  int cloud_said; /* 1: that there is no memory for the canvas was said, and it has not been had since */
   /* What moves on every frame. */
   lv_obj_t *marks[SG_SHAPE_LABELS_MAX]; /* the numbered mark beside each body or node */
   int32_t mark_d;                       /* its size */
@@ -562,6 +563,10 @@ static void build(const text_model *m, int density) {
     vd.buf = calloc((size_t)w * (size_t)h, sizeof *vd.buf);
     vd.buf_w = vd.buf ? w : 0;
     vd.buf_h = vd.buf ? h : 0;
+    /* The texts and figures still say the view; the cloud is asked for again at the next layout. Said once, until a
+     * cloud is had again, so that a lasting shortage is one line and not one a frame. */
+    if (!vd.buf && !vd.cloud_said) fprintf(stderr, "sg: no memory for the cloud of %dx%d; the views are drawn without it\n", (int)w, (int)h);
+    vd.cloud_said = vd.buf ? 0 : 1;
     vd.settled = 0;
     vd.clear = 1;
   }
