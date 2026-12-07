@@ -73,7 +73,7 @@ typedef struct {
   int primary, oneshot, running;
   int fail_boot_target, fail_install;
   /* A platform call whose reply is lost: 1 it took effect, 2 it did not; either way the call returns "no answer". */
-  int boot_target_lost, mark_good_lost;
+  int boot_target_lost, mark_good_lost, fail_mark_good;
   int readback_fails; /* the platform cannot say its boot target or the running slot's state */
   int64_t installing; /* the counter of the file handed to install */
   int64_t install_counter; /* the counter install was told, the judged one */
@@ -173,6 +173,7 @@ static int f_set_boot_target(void *c, const char *slot) {
 static int f_mark_good(void *c) {
   (void)c;
   step();
+  if (w.fail_mark_good) return -1;
   if (w.mark_good_lost == 2) return 1;
   w.primary = w.running;
   return w.mark_good_lost ? 1 : 0;
@@ -1213,6 +1214,18 @@ static void confirming_mark(void) {
   d = device();
   CHECK_I(run1(&d), SG_UPD_RESTARTED);
   CHECK_I(w.values.confirmed, 11);
+  /* A mark-good call the platform refused is not made good by a slot that reads good anyway: nothing is confirmed. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.platform_says_good = 1;
+  w.fail_mark_good = 1;
+  w.hint = -1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.values.confirmed, 11);
+  CHECK_I(w.values.trying, 12);
   /* An install removes a mark left over. */
   fresh_world();
   w.confirming = 9;

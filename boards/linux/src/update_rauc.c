@@ -203,7 +203,7 @@ static int mark(rauc *r, const char *state, const char *slot) {
 }
 
 static int set_boot_target(void *ctx, const char *slot) { return mark(ctx, "active", slot); }
-static int mark_good(void *ctx) { return mark(ctx, "good", "booted") == 0 ? 0 : -1; }
+static int mark_good(void *ctx) { return mark(ctx, "good", "booted"); }
 
 /* RAUC's primary slot: the one the boot path starts next (for a trial when it is not the good one). */
 static int boot_target(void *ctx, char out[SG_UPD_SLOT_MAX]) {

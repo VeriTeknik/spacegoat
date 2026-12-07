@@ -20,7 +20,7 @@ typedef struct {
   /* That slot is started once, for a trial; a start that does not mark it good returns to the other. 0 done, -1 the
    * platform answered no, 1 no answer came (whether it took effect is not known). */
   int (*set_boot_target)(void *ctx, const char *slot);
-  /* The running slot is good: the platform no longer returns to the other. 0 done, anything else not known done. */
+  /* The running slot is good: the platform no longer returns to the other. 0 done, -1 answered no, 1 no answer. */
   int (*mark_good)(void *ctx);
   /* Read back: the slot the next start goes to (0, -1 unknown); whether the running slot is good (1, 0, -1 unknown). */
   int (*boot_target)(void *ctx, char out[SG_UPD_SLOT_MAX]);

@@ -92,7 +92,7 @@ typedef struct {
   /* 0 done; -1 the platform answered that it did not do it; 1 no answer came (a lost reply, a timeout), so whether it
    * took effect is not known. */
   int (*set_boot_target)(void *ctx, const char *slot);
-  /* 0 done; anything else: not known to be done (the running slot's state is read back, `running_good`). */
+  /* As set_boot_target: 0 done, -1 refused, 1 no answer (then the running slot's state is read back, `running_good`). */
   int (*mark_good)(void *ctx);
   /* What the platform holds now, read back after a call whose answer was lost: the slot the next start goes to (0, or
    * -1 when it cannot be read), and whether the running slot is marked good (1 good, 0 not, -1 cannot be read). */

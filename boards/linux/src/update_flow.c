@@ -197,7 +197,7 @@ static sg_upd_outcome confirm(const sg_upd_ops *ops, const sg_upd_device *dev, s
   uint32_t wait = SG_UPD_TRIAL_RETRY_MIN_S;
   for (;;) {
     uint64_t now;
-    int answered;
+    int answered, r;
     /* Marked good already by a run of this updater that stopped before it could store `confirmed` (or by another run
      * meanwhile): its confirming mark names `trying`, so a status answer was read within the trial time and the decision
      * was made; what is left of it is finished without another answer. */
@@ -211,9 +211,15 @@ static sg_upd_outcome confirm(const sg_upd_ops *ops, const sg_upd_device *dev, s
       /* The mark first, on the disk: from then on a stop is finished from the platform's good state. One that cannot be
        * written is said, and the slot is marked all the same: a stop then costs another status answer, nothing more. */
       if (ops->write_confirming(ops->ctx, v->trying) != 0) ops->log(ops->ctx, "the confirming mark could not be written");
-      /* A failed call whose reply was lost may still have marked the slot: with the answer just read, the platform's
-       * record decides. */
-      if (ops->mark_good(ops->ctx) == 0 || ops->running_good(ops->ctx) == 1) return confirmed_good(ops, v, s);
+      /* A call whose reply was lost may still have marked the slot: with the answer just read, the platform's record
+       * decides. One the platform refused did not, whatever the slot reads (a boot path may read any slot good). */
+      r = ops->mark_good(ops->ctx);
+      if (r == 0 || (r > 0 && ops->running_good(ops->ctx) == 1)) return confirmed_good(ops, v, s);
+      /* Refused: the mark names a mark-good that did not happen, and must not finish anything later. */
+      if (r < 0 && ops->remove_confirming(ops->ctx) != 0) {
+        ops->log(ops->ctx, "the confirming mark of a refused mark-good cannot be removed: nothing more is decided in this run");
+        return SG_UPD_FAULT;
+      }
       ops->log(ops->ctx, "the running slot could not be marked good: asked again");
     }
     if (now >= dev->trial_s) {
