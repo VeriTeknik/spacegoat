@@ -140,13 +140,14 @@ A device reports every result of this section (section 9).
 
 ## 5. Counters on the device
 
-A device keeps three values in storage that survives a restart:
+A device keeps four values in storage that survives a restart:
 
 | Value | Content |
 |---|---|
 | `confirmed` | The counter of the highest release that was confirmed on this device |
 | `trying` | The counter of the release installed and not yet confirmed; empty when there is none |
 | `lastFailed` | The counter of the last release that was tried and rolled back; empty when there is none |
+| `trials` | The attempt count: a counter and how many times in a row that counter was stored as `trying` without being confirmed; empty when there is none. A power cut before the switch empties `trying` and keeps `trials`, so that attempt counts too |
 
 Each image knows its own counter: the counter of the release it was built as, or 0 for a build that is not a release.
 The signer signs only a manifest whose `counter` equals the counter embedded in the image the manifest describes; recognising a rollback depends on it.
@@ -159,7 +160,7 @@ When the running image's counter is lower, `confirmed` stays: a lower image reac
 **Installing.** After `ok` and a file that passed (section 4), the device:
 
 1. writes the file to the slot that is not running;
-2. removes any existing `switchedTo` marker, then stores `trying` as the manifest's counter;
+2. removes any existing `switchedTo` marker, then stores, in one write, `trying` as the manifest's counter and `trials` as that counter with a count of one more than `trials` holds when `trials` names the same counter, and of 1 otherwise;
 3. sets the new slot as the boot target for one trial start;
 4. right after the platform call that changes the boot target returns success, writes the marker `switchedTo: <slot> <counter>`, with the slot and the counter of `trying`, in a write that is whole or absent after a power cut: for `esp-app`, an NVS value, written after `esp_ota_set_boot_partition` returns `ESP_OK` (NVS replaces a value whole or not at all); for `rauc-bundle`, a file on the data partition (a temporary file, fsync, rename, then an fsync of the directory that holds the marker, so that the rename itself survives a power cut);
 5. starts again.
@@ -175,7 +176,7 @@ A release on trial does not move `confirmed`, so a failed trial never locks a de
 It then, in this order:
 
 1. marks the running image good with its platform, so that the platform no longer returns to the previous image;
-2. stores `confirmed` as `trying`, and empties `trying`;
+2. stores `confirmed` as `trying`, and empties `trying` and `trials`;
 3. empties `lastFailed` when it is set and less than the new `confirmed`;
 4. removes the `switchedTo` marker.
 
@@ -193,12 +194,13 @@ A device that starts with `trying` set and runs an image whose counter is not `t
 The ESP-IDF OTA data is not evidence of a switch: ESP-IDF numbers a new OTA data entry from the active entry only, so an entry left by an aborted earlier trial can carry the same sequence number the new switch writes, and a trial that rolled back can leave an entry identical to that stale one.
 The state of a partition is not evidence either. Only the marker, written after the switch and removed before the next `trying` is stored, belongs to one attempt.
 
-- When the boot target was switched, the trial failed and the device has rolled back. It stores `lastFailed` as `trying`, empties `trying`, removes the `switchedTo` marker, and reports `lastResult` `rolled_back`.
-- Otherwise (a power cut before the boot target changed), it empties `trying`, leaves `lastFailed` as it is, and reports `lastResult` `none`.
+- When `trials` names `trying` with a count of 3 or more, whatever the evidence says, the release has had three attempts without being confirmed: the device stores `lastFailed` as `trying`, empties `trying` and `trials`, removes any `switchedTo` marker, reports `lastResult` `rolled_back`, and does not try that counter again (section 4, step 8).
+- Otherwise, when the boot target was switched, the trial failed and the device has rolled back. It stores `lastFailed` as `trying`, empties `trying` and `trials`, removes the `switchedTo` marker, and reports `lastResult` `rolled_back`.
+- Otherwise (a power cut before the boot target changed), it empties `trying`, keeps `trials`, leaves `lastFailed` as it is, and reports `lastResult` `none`.
 
-A device decides from the evidence of the table above; it never infers a rollback from `trying` alone.
-For both formats, a power cut after the switch returns and before the marker is written can leave one failed trial unrecorded, so that release may be tried once more: the rule errs toward retrying, never toward recording a failure that did not happen.
-`confirmed` does not change in either case.
+Apart from the attempt count, a device decides from the evidence of the table above; it never infers a rollback from `trying` alone.
+For both formats, a power cut after the switch returns and before the marker is written leaves a failed trial unrecorded by the marker, and such power cuts can repeat; the attempt count bounds them, so a release is tried at most three attempts in all before it is recorded as failed. Within that bound the rule errs toward retrying, never toward recording a failure that did not happen.
+`confirmed` does not change in any of these cases.
 The previous image is the one already in the device; it is not downloaded again, and a rollback is not an exception to step 7 of section 4.
 
 **The failed counter.** A release whose counter is less than or equal to `lastFailed` is never tried (`failed_before`), so offers that alternate between releases cannot retry a broken one.
