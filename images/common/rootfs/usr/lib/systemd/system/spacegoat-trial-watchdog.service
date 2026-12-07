@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Restarts the device when the slot it runs is on trial and was not marked good in time, so that the boot path starts
+# the previous image. Reads RAUC (the boot path's own state), never the data partition.
+[Unit]
+Description=SpaceGoat trial watchdog
+Documentation=https://github.com/VeriTeknik/spacegoat
+After=rauc.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/spacegoat/trial-watchdog
+# Said on the console too: a device that restarts by itself shows why.
+StandardOutput=journal+console

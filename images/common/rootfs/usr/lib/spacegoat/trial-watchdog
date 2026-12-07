@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The trial watchdog (spacegoat-trial-watchdog.timer): when the root slot this device started from is not marked good
+# by now, its trial has run out (the updater marks it good when it confirms, spec/update.md section 5), and the device
+# starts again so that the boot path starts the previous image. A slot that is good is left alone, every time.
+#
+# What it reads is RAUC's view of the boot path, never the data partition: a trial whose data partition failed is
+# still left. When RAUC cannot say, it does nothing but say so: restarting then would restart a good slot every time
+# it runs, at every start, for as long as RAUC cannot answer. A trial in that state is still left at the next start
+# (the boot path starts a trial slot once), and a hang by the hardware watchdog.
+set -u
+say() { echo "spacegoat-trial-watchdog: $1"; }
+
+if ! status=$(rauc status --detailed --output-format=shell 2>&1); then
+  say "RAUC cannot say whether this slot is good ($status); nothing is done"
+  exit 1
+fi
+eval "$status"
+for i in ${RAUC_SLOTS:-}; do
+  eval "class=\${RAUC_SLOT_CLASS_$i:-} state=\${RAUC_SLOT_STATE_$i:-} boot_status=\${RAUC_SLOT_BOOT_STATUS_$i:-} bootname=\${RAUC_SLOT_BOOTNAME_$i:-}"
+  [ "$class" = rootfs ] && [ "$state" = booted ] || continue
+  case $boot_status in
+    good)
+      say "the slot started from ($bootname) is good"
+      exit 0 ;;
+    bad)
+      say "the slot started from ($bootname) is still on trial and was not marked good; starting again for the previous image"
+      exec systemctl reboot ;;
+    *)
+      say "RAUC gives no boot status for the slot started from ($bootname): '$boot_status'; nothing is done"
+      exit 1 ;;
+  esac
+done
+say "no booted root slot in RAUC's status; nothing is done"
+exit 1

@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The root is read-only; /var is the root's /var with a layer in memory over it, gone at the next start. What must
+# last is on the data partition (data.mount and the binds after it). The layer lives under /run, which the initramfs
+# hands over to the system as it is.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case ${1:-} in prereqs) prereqs; exit 0 ;; esac
+. /scripts/functions
+# klibc's tools only: no grep here.
+case " $(cat /proc/cmdline) " in *" sg.root="*) ;; *) exit 0 ;; esac
+mkdir -p /run/spacegoat-var/upper /run/spacegoat-var/work
+mount -t overlay -o "lowerdir=${rootmnt}/var,upperdir=/run/spacegoat-var/upper,workdir=/run/spacegoat-var/work" spacegoat-var "${rootmnt}/var" ||
+  panic "spacegoat: /var could not be mounted"

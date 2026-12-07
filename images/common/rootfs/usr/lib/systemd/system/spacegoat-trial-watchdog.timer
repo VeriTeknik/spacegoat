@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The trial's watchdog, outside the updater (spec/update.md section 5, rolling back): a while after every start, a
+# slot that is still not marked good is left. The updater's trial time is 600 s; this waits longer.
+[Unit]
+Description=SpaceGoat trial watchdog
+Documentation=https://github.com/VeriTeknik/spacegoat
+
+[Timer]
+OnBootSec=15min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

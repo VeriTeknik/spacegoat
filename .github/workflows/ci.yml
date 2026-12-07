@@ -183,6 +183,7 @@ jobs:
           ./build/display_flip_test
           ./build/update_flow_test
           ./build/update_state_test
+          ./build/update_slots_test
       - name: The updater, end to end against a stand-in hub and a stand-in RAUC; its release keys are decoded at build time
         working-directory: boards/linux
         run: |
@@ -231,6 +232,26 @@ jobs:
           set -eu
           sudo sysctl -q net.ipv4.ip_unprivileged_port_start=0
           python3 tests/setup_daemon_test.py build-drm/sg-setup
+
+  image-common:
+    name: Image, common layer (same bytes twice)
+    # An arm64 runner: the image is arm64, built natively.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: RAUC's install-check lets through only a counter above confirmed and lastFailed, and refuses what it cannot read
+        run: sh images/common/tests/install_check_test.sh
+      - name: A production image refuses the test keyring and the test release keys
+        run: sh images/common/tests/production_refusal_test.sh
+      - name: The common root, built twice from the same recipe and snapshot, gives the same bytes
+        # In Debian trixie, as the images are built; root for mmdebstrap's root mode.
+        run: >-
+          docker run --rm --privileged -v "$PWD":/src:ro
+          debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+          sh /src/images/common/tests/reproducible_test.sh /tmp/reproducible
 
   board-linux-lookup:
     name: Board, Linux (a name server that never answers)

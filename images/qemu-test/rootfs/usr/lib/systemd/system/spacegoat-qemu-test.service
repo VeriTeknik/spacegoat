@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The QEMU test's hand inside the guest: runs the step the harness put in the shared directory, writes what it saw
+# there, then the step ends the start itself (poweroff or a restart). Test image only.
+[Unit]
+Description=SpaceGoat QEMU test step
+After=multi-user.target rauc.service dbus.service polkit.service data.mount
+Wants=rauc.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'mkdir -p /run/qemu-test && mount -t 9p -o trans=virtio,version=9p2000.L qtest /run/qemu-test && exec /bin/sh /run/qemu-test/step.sh > /dev/console 2>&1'

@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Puts what scripts/local-top/spacegoat-verity needs into the initramfs: veritysetup and the kernel's dm-verity, and
+# squashfs and overlay for the root and /var.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case ${1:-} in prereqs) prereqs; exit 0 ;; esac
+. /usr/share/initramfs-tools/hook-functions
+copy_exec /usr/sbin/veritysetup /usr/sbin
+manual_add_modules dm-verity squashfs overlay

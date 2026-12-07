@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The updater may ask logind to start the device again (the trial start of an installed image, spec/update.md
+// section 5); no other user without a session may. Nothing else is granted.
+polkit.addRule(function (action, subject) {
+  if (subject.user === "sg-update" &&
+      (action.id === "org.freedesktop.login1.reboot" ||
+       action.id === "org.freedesktop.login1.reboot-multiple-sessions")) {
+    return polkit.Result.YES;
+  }
+  return polkit.Result.NOT_HANDLED;
+});

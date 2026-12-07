@@ -1,0 +1,46 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# RAUC's boot path for the QEMU test model (bootloader=custom), standing in for a board's (tryboot, U-Boot, GRUB): one
+# record of 512 bytes on the partition `bootstate`, `good=<bootname> try=<bootname or -> tried=<0|1>`, which the test
+# harness reads and writes before each start as the board's boot path would:
+#   - a slot made the boot target (set-primary) that is not the good one is started once, for a trial (try=, tried=0);
+#   - a start of a trial slot sets tried=1; a trial slot that was started and not marked good is not started again:
+#     the next start is the good slot (try is emptied);
+#   - set-state <slot> good makes that slot the good one; it is started at every start from then on.
+set -eu
+dev=/dev/disk/by-partlabel/bootstate
+read_record() {
+  rec=$(dd if="$dev" bs=512 count=1 2>/dev/null | tr -d '\000\n')
+  good= try= tried=
+  for kv in $rec; do
+    case $kv in good=*) good=${kv#good=} ;; try=*) try=${kv#try=} ;; tried=*) tried=${kv#tried=} ;; esac
+  done
+  case $good in A | B) ;; *) echo "qemu-boot-backend: no good slot in '$rec'" >&2; exit 1 ;; esac
+  case $try in A | B | -) ;; *) echo "qemu-boot-backend: bad try in '$rec'" >&2; exit 1 ;; esac
+}
+write_record() {
+  printf 'good=%s try=%s tried=%s\n' "$good" "$try" "$tried" | dd of="$dev" bs=512 count=1 conv=sync,fsync 2>/dev/null
+}
+read_record
+case ${1:-} in
+  get-primary)
+    if [ "$try" != - ] && [ "$tried" = 0 ]; then echo "$try"; else echo "$good"; fi ;;
+  set-primary)
+    case ${2:-} in A | B) ;; *) exit 1 ;; esac
+    if [ "$2" = "$good" ]; then try=-; else try=$2; fi
+    tried=0
+    write_record ;;
+  get-state)
+    if [ "${2:-}" = "$good" ]; then echo good; else echo bad; fi ;;
+  set-state)
+    case ${2:-} in A | B) ;; *) exit 1 ;; esac
+    case ${3:-} in
+      good) good=$2; [ "$try" != "$2" ] || { try=-; tried=0; } ;;
+      bad) [ "$2" != "$good" ] || exit 1; [ "$try" != "$2" ] || { try=-; tried=0; } ;;
+      *) exit 1 ;;
+    esac
+    write_record ;;
+  get-current)
+    sed -n 's/.*rauc\.slot=\([^ ]*\).*/\1/p' /proc/cmdline ;;
+  *) exit 1 ;;
+esac

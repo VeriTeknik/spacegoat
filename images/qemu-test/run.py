@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The QEMU test of the common image layer (images/README.md, "The QEMU test").
+
+Boots the disk that build.sh made on an aarch64 `virt` machine (TCG is enough) and, start by start, checks:
+
+  1. RAUC installs a test-signed verity bundle into the other slot, called by sg-update's own RAUC binding as the
+     updater's user; the slot it wrote is read back from RAUC's record; the new slot then starts, on trial.
+  2. A bundle whose counter is not above the device's `confirmed` is refused by the image's install-check.
+  3. Another user cannot install, mark or ask for a restart: refused by the bus policy and by polkit.
+  4. A root with one flipped byte is never used: dm-verity stops the start.
+  and around them: the trial watchdog leaves a trial that is not marked good, and the previous slot starts; it leaves a
+  good slot alone; the updater's unit starts on a device that is not paired; the data partition survives.
+
+The harness is the board's boot path: before each start it reads the record on `bootstate` (the format of
+rootfs/usr/lib/spacegoat/qemu-boot-backend), picks the slot, and starts that slot's kernel and initrd with its command
+line. Inside, spacegoat-qemu-test.service runs the step this harness put in the shared directory.
+
+    run.py <work>      (the directory build.sh filled)
+Exit 0 when every check passed.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+WORK = os.path.abspath(sys.argv[1])
+SHARE = os.path.join(WORK, "share")
+RESULTS = []
+
+
+def parts(disk):
+    out = subprocess.run(["sfdisk", "-J", disk], check=True, capture_output=True, text=True).stdout
+    return {p["name"]: (p["start"] * 512, p["size"] * 512) for p in json.loads(out)["partitiontable"]["partitions"]}
+
+
+def read_bootstate(disk):
+    off, _ = parts(disk)["bootstate"]
+    with open(disk, "rb") as f:
+        f.seek(off)
+        rec = f.read(512).rstrip(b"\0").decode().split()
+    return dict(kv.split("=", 1) for kv in rec)
+
+
+def write_bootstate(disk, st):
+    off, _ = parts(disk)["bootstate"]
+    rec = ("good=%s try=%s tried=%s\n" % (st["good"], st["try"], st["tried"])).encode().ljust(512, b"\0")
+    with open(disk, "r+b") as f:
+        f.seek(off)
+        f.write(rec)
+
+
+def boot_path(disk):
+    """What a board's boot path does at a start: the trial slot once, else the good one."""
+    st = read_bootstate(disk)
+    if st["try"] != "-" and st["tried"] == "0":
+        slot = st["try"]
+        st["tried"] = "1"
+    else:
+        if st["try"] != "-":
+            st["try"], st["tried"] = "-", "0"
+        slot = st["good"]
+    write_bootstate(disk, st)
+    return slot
+
+
+def slot_files(disk, slot):
+    """The kernel, initrd and command line from the slot's boot partition, read as the boot path reads them."""
+    off, _ = parts(disk)["boot-" + slot.lower()]
+    d = os.path.join(WORK, "boot-" + slot.lower())
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    for f in ("vmlinuz", "initrd.img", "cmdline"):
+        subprocess.run(["mcopy", "-n", "-i", "%s@@%d" % (disk, off), "::/" + f, os.path.join(d, f)], check=True)
+    with open(os.path.join(d, "cmdline")) as f:
+        cmdline = f.read().strip()
+    return os.path.join(d, "vmlinuz"), os.path.join(d, "initrd.img"), cmdline
+
+
+def start(disk, step, name, timeout=1500, slot=None):
+    """One start: the step script in the share, QEMU until the guest powers off or restarts. Returns the console."""
+    if os.path.isdir(SHARE):
+        for f in os.listdir(SHARE):
+            if f.startswith("result") or f == "step.sh":
+                os.remove(os.path.join(SHARE, f))
+    os.makedirs(SHARE, exist_ok=True)
+    with open(os.path.join(SHARE, "step.sh"), "w") as f:
+        f.write(STEP_COMMON + step)
+    if slot is None:
+        slot = boot_path(disk)
+    kernel, initrd, cmdline = slot_files(disk, slot)
+    append = "console=ttyAMA0 panic=5 ro root=/dev/mapper/sgroot rootfstype=squashfs sg.root=PARTLABEL=root-%s rauc.slot=%s %s" % (
+        slot.lower(), slot, cmdline)
+    log = os.path.join(WORK, "console-%s.log" % name)
+    cmd = ["qemu-system-aarch64", "-M", "virt", "-cpu", "cortex-a72", "-smp", "4", "-m", "1536", "-nographic",
+           "-no-reboot", "-kernel", kernel, "-initrd", initrd, "-append", append,
+           "-drive", "file=%s,if=virtio,format=raw,cache=unsafe" % disk,
+           "-device", "i6300esb", "-action", "watchdog=reset",
+           "-fsdev", "local,id=qt,path=%s,security_model=none" % SHARE, "-device", "virtio-9p-pci,fsdev=qt,mount_tag=qtest",
+           "-netdev", "user,id=n0,restrict=on", "-device", "virtio-net-pci,netdev=n0"]
+    t0 = time.time()
+    with open(log, "w") as out:
+        p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        try:
+            p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            check(name, "the start ended by itself within %d s" % timeout, False, "QEMU killed")
+    with open(log, errors="replace") as f:
+        console = f.read()
+    print("--- start %s: slot %s, %.0f s, console %s" % (name, slot, time.time() - t0, log), flush=True)
+    for f in ("diag.log", "update-unit.log", "rauc-status-after-install.txt"):
+        if os.path.exists(os.path.join(SHARE, f)):
+            os.replace(os.path.join(SHARE, f), os.path.join(WORK, "%s-%s" % (name, f)))
+    return slot, console
+
+
+def guest_results(name):
+    """The lines `PASS <what>` / `FAIL <what>: <detail>` the step wrote."""
+    path = os.path.join(SHARE, "result")
+    if not os.path.exists(path):
+        check(name, "the step inside the guest ran", False, "no result file")
+        return
+    with open(path) as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if line.startswith("PASS "):
+                check(name, line[5:], True)
+            elif line.startswith("FAIL "):
+                what, _, detail = line[5:].partition(": ")
+                check(name, what, False, detail)
+            elif line.startswith("NOTE "):
+                print("    note: " + line[5:])
+
+
+def check(start_name, what, ok, detail=""):
+    RESULTS.append((start_name, what, ok, detail))
+    print("  %s [%s] %s%s" % ("PASS" if ok else "FAIL", start_name, what, "" if ok else ": " + detail), flush=True)
+
+
+# Shell helpers every step starts with. `as_user` runs a command as another user, without a session and without
+# privileges, as a service would.
+STEP_COMMON = r'''#!/bin/sh
+set -u
+R=/run/qemu-test/result
+: > "$R"
+pass() { echo "PASS $1" >> "$R"; echo "qemu-test: PASS $1"; }
+fail() { echo "FAIL $1: $2" >> "$R"; echo "qemu-test: FAIL $1: $2"; }
+note() { echo "NOTE $1" >> "$R"; }
+expect() { # <what> <command...>: passes when the command succeeds
+  what=$1; shift
+  if out=$("$@" 2>&1); then pass "$what"; else fail "$what" "$(echo "$out" | tail -3 | tr '\n' ' ')"; fi
+}
+as_user() { u=$1; shift; setpriv --reuid="$u" --regid="$u" --clear-groups --inh-caps=-all --bounding-set=-all "$@"; }
+# What the system said, for the report: failed units and their logs, logind and the updater's unit.
+diag() {
+  { systemctl --failed --no-pager; for u in $(systemctl --failed --plain --no-legend | awk '{print $1}') systemd-logind.service spacegoat-update.service; do
+      echo "== $u"; journalctl -u "$u" -b --no-pager | tail -15; done; } > /run/qemu-test/diag.log 2>&1
+}
+probe() { as_user sg-update /usr/local/bin/rauc_probe "$@"; }
+booted() { /usr/local/bin/rauc_probe running | head -1; }
+# A bundle placed where sg-update keeps its download: the updater's file, 0600, as the downloaded file is.
+place() { # <bundle> -> prints the path
+  name=$(sha256sum "/run/qemu-test/$1" | cut -c1-64).part
+  as_user sg-update sh -c "umask 077; cat /run/qemu-test/$1 > /data/spacegoat/update/$name"
+  echo "/data/spacegoat/update/$name"
+}
+'''
+
+STEP_FIRST = r'''
+[ "$(booted)" = rootfs.0 ] && pass "slot A (rootfs.0) is the running slot" || fail "slot A is running" "$(booted)"
+grep -qx 'counter=1' /etc/spacegoat/image && pass "the image embeds counter 1" || fail "image counter" "$(cat /etc/spacegoat/image)"
+[ "$(findmnt -n -o SOURCE /)" = /dev/mapper/sgroot ] && pass "the root is the dm-verity device" || fail "root is verity" "$(findmnt -n -o SOURCE,FSTYPE /)"
+veritysetup status sgroot | grep -q 'status:.*verified' && pass "veritysetup says the root is verified" || fail "verity status" "$(veritysetup status sgroot | tr '\n' ' ')"
+touch /etc/x 2>/dev/null && fail "the root is read-only" "a file could be written in /etc" || pass "the root is read-only"
+findmnt -n /data >/dev/null && pass "the data partition is mounted" || fail "data mounted" "$(systemctl status data.mount | tail -3)"
+[ "$(findmnt -n -o SOURCE /var/lib/spacegoat-display)" = "/dev/vda6[/spacegoat-display]" ] && pass "/var/lib/spacegoat-display is bound from /data" || fail "display state bind" "$(findmnt -n -o SOURCE /var/lib/spacegoat-display)"
+[ "$(id -u sg-update):$(id -g sg-update)" = 850:850 ] && pass "sg-update has its fixed id 850" || fail "sg-update id" "$(id sg-update)"
+[ "$(stat -c '%u %a' /data/spacegoat/update)" = "850 700" ] && pass "/data/spacegoat/update is sg-update's, 0700" || fail "update dir" "$(stat -c '%u %a' /data/spacegoat/update)"
+grep -qx 'activate-installed=false' /etc/rauc/system.conf && pass "RAUC: activate-installed=false" || fail "activate-installed" "$(grep activate /etc/rauc/system.conf)"
+grep -qx 'bundle-formats=-plain' /etc/rauc/system.conf && pass "RAUC: plain bundles are not accepted" || fail "bundle formats" "$(grep bundle-formats /etc/rauc/system.conf)"
+[ -c /dev/watchdog0 ] && [ "$(systemctl show -p RuntimeWatchdogUSec --value)" = 30s ] && pass "the hardware watchdog is armed by systemd (30 s)" || fail "hardware watchdog" "$(ls /dev/watchdog* 2>&1; systemctl show -p RuntimeWatchdogUSec)"
+systemctl is-enabled spacegoat-trial-watchdog.timer >/dev/null && pass "the trial watchdog timer is enabled" || fail "trial watchdog enabled" "$(systemctl is-enabled spacegoat-trial-watchdog.timer)"
+out=$(/usr/lib/spacegoat/trial-watchdog 2>&1) && echo "$out" | grep -q '(A) is good' && pass "the trial watchdog reads RAUC and leaves the good slot A alone ($out)" || fail "trial watchdog on a good slot" "$out"
+[ "$(systemctl is-enabled rauc-mark-good.service 2>&1)" = masked ] && pass "rauc-mark-good is masked" || fail "rauc-mark-good" "$(systemctl is-enabled rauc-mark-good.service 2>&1)"
+
+# The updater's unit on a device that is not paired (no seed, no device_id yet).
+[ ! -e /var/lib/spacegoat-display/seed ] && note "no device key yet: the device is not paired"
+systemctl start spacegoat-update.service; started=$?
+result=$(systemctl show -p Result --value spacegoat-update.service)
+status=$(systemctl show -p ExecMainStatus --value spacegoat-update.service)
+ran=$(systemctl show -p ExecMainStartTimestampMonotonic --value spacegoat-update.service)
+journalctl -u spacegoat-update.service -b --no-pager | tail -12 > /run/qemu-test/update-unit.log
+[ "$started" = 0 ] && [ "$result" = success ] && [ "$status" = 0 ] && [ "${ran:-0}" -gt 0 ] && pass "spacegoat-update.service runs and ends cleanly on an unpaired device" || fail "updater unit unpaired" "start=$started Result=$result ExecMainStatus=$status started-at=$ran: $(tail -4 /run/qemu-test/update-unit.log | tr '\n' ' ')"
+[ -f /data/spacegoat/update/state ] && pass "the updater stored its first state ($(cat /data/spacegoat/update/state))" || {
+  note "the updater stored no state; the step writes the first-start state as sg-update"
+  as_user sg-update sh -c 'printf "1 - -\n" > /data/spacegoat/update/state'
+}
+
+# Another user: refused by the bus policy before RAUC opens anything; reading is allowed.
+B2=$(place bundle-2.raucb)
+out=$(as_user spacegoat-display busctl call de.pengutronix.rauc / de.pengutronix.rauc.Installer InstallBundle 'sa{sv}' /run/qemu-test/bundle-2.raucb 0 2>&1)
+echo "$out" | grep -qi 'access denied\|AccessDenied' && pass "another user's InstallBundle is refused by the bus ($out)" || fail "other user InstallBundle" "$out"
+out=$(as_user spacegoat-display busctl call de.pengutronix.rauc / de.pengutronix.rauc.Installer Install s /run/qemu-test/bundle-2.raucb 2>&1)
+echo "$out" | grep -qi 'access denied\|AccessDenied' && pass "another user's old Install call is refused by the bus" || fail "other user Install" "$out"
+out=$(as_user spacegoat-display busctl call de.pengutronix.rauc / de.pengutronix.rauc.Installer Mark ss active other 2>&1)
+echo "$out" | grep -qi 'access denied\|AccessDenied' && pass "another user's Mark is refused by the bus" || fail "other user Mark" "$out"
+# The CLI with a bundle the other user can read: refused by the bus all the same.
+out=$(as_user spacegoat-display rauc install /run/qemu-test/bundle-2.raucb 2>&1)
+echo "$out" | grep -qi 'access denied\|AccessDenied\|Rejected send message' && pass "another user's 'rauc install' is refused by the bus" || fail "other user rauc install" "$out"
+expect "another user may read the slot status" as_user spacegoat-display busctl call de.pengutronix.rauc / de.pengutronix.rauc.Installer GetSlotStatus
+out=$(as_user spacegoat-display busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager Reboot b false 2>&1)
+echo "$out" | grep -qi 'interactive authentication required\|access denied\|not authorized' && pass "another user cannot ask logind for a restart (polkit) ($out)" || fail "other user reboot" "$out"
+out=$(as_user spacegoat-display busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanReboot 2>&1)
+note "CanReboot for another user: $out; for sg-update: $(as_user sg-update busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanReboot 2>&1)"
+as_user sg-update busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanReboot 2>&1 | grep -q '"yes"' && pass "logind answers sg-update's CanReboot with yes (polkit rule)" || fail "sg-update CanReboot" "$(as_user sg-update busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanReboot 2>&1)"
+
+# A bundle whose counter is the one the device runs: refused by install-check, through the updater's own call.
+B1=$(place bundle-1.raucb)
+since=$(date '+%Y-%m-%d %H:%M:%S')
+if out=$(probe install "$B1" 2>&1); then fail "a bundle with counter 1 (= confirmed) is refused" "it installed: $out"; else
+  msg=$(journalctl -u rauc.service --since "$since" --no-pager | grep 'spacegoat install-check' | tail -1)
+  [ -n "$msg" ] && pass "a bundle with counter 1 (= confirmed) is refused by install-check: ${msg#*: }" || fail "lower counter refused by the hook" "refused, but not by install-check: $(journalctl -u rauc.service --since "$since" --no-pager | tail -4 | tr '\n' ' ')"
+fi
+rm -f "$B1"
+
+# The updater's call: the bundle file is sg-update's, 0600, and still open for writing while RAUC reads it.
+[ "$(stat -c '%U %a' "$B2")" = "sg-update 600" ] && pass "the bundle handed to RAUC is sg-update's, 0600" || fail "bundle file" "$(stat -c '%U %a' "$B2")"
+before=$(rauc status --detailed --output-format=json 2>/dev/null)
+if out=$(probe install "$B2" 2>&1); then
+  slot=$(echo "$out" | head -1)
+  [ "$slot" = rootfs.1 ] && pass "sg-update's RAUC call installs bundle-2 and reads back the slot RAUC wrote: $slot" || fail "install read-back" "$out"
+else
+  fail "sg-update's RAUC call installs bundle-2" "$out $(journalctl -u rauc.service -b --no-pager | tail -6 | tr '\n' ' ')"
+fi
+rauc status --detailed > /run/qemu-test/rauc-status-after-install.txt 2>&1
+[ "$(/usr/lib/spacegoat/qemu-boot-backend get-primary)" = A ] && pass "the install changed no boot target (activate-installed=false)" || fail "boot target unchanged" "$(/usr/lib/spacegoat/qemu-boot-backend get-primary)"
+# As sg-update does between the install and the boot-target call: `trying` stored first, the marker after.
+as_user sg-update sh -c 'printf "1 2 -\n" > /data/spacegoat/update/state'
+expect "sg-update makes rootfs.1 the boot target for one trial" probe active rootfs.1
+as_user sg-update sh -c 'printf "switchedTo rootfs.1 2\n" > /data/spacegoat/update/marker' 
+[ "$(/usr/lib/spacegoat/qemu-boot-backend get-primary)" = B ] && pass "the boot target is now B" || fail "boot target B" "$(/usr/lib/spacegoat/qemu-boot-backend get-primary)"
+echo kept > /data/qemu-test-kept
+sync
+note "restart-asked: sg-update asks logind for the restart"
+diag; sync; probe restart || { fail "sg-update may ask logind for a restart" "refused"; poweroff; }
+sleep 600
+'''
+
+STEP_TRIAL_UNCONFIRMED = r'''
+[ "$(booted)" = rootfs.1 ] && pass "slot B (rootfs.1) starts, on trial" || fail "slot B on trial" "$(booted)"
+grep -qx 'counter=2' /etc/spacegoat/image && pass "slot B embeds counter 2" || fail "image counter" "$(cat /etc/spacegoat/image)"
+[ "$(cat /data/qemu-test-kept 2>/dev/null)" = kept ] && pass "the data partition kept what slot A wrote" || fail "data kept" "missing"
+[ "$(stat -c '%U %a' /data/spacegoat/update)" = "sg-update 700" ] && pass "the updater's state directory is still sg-update's" || fail "state dir" "$(stat -c '%U %a' /data/spacegoat/update)"
+[ "$(/usr/lib/spacegoat/qemu-boot-backend get-state B)" = bad ] && pass "slot B is not marked good" || fail "B not good" "$(/usr/lib/spacegoat/qemu-boot-backend get-state B)"
+note "nothing confirms; the trial watchdog is due 240 s after the start"
+diag
+'''
+
+STEP_FALLBACK = r'''
+[ "$(booted)" = rootfs.0 ] && pass "after the trial ran out, slot A (rootfs.0) starts again" || fail "fallback to A" "$(booted)"
+grep -qx 'counter=1' /etc/spacegoat/image && pass "it is the counter 1 image" || fail "image counter" "$(cat /etc/spacegoat/image)"
+# The updater's start-up rule, on the image it fell back to: the marker says the switch happened, so counter 2 failed.
+systemctl start spacegoat-update.service
+[ "$(cat /data/spacegoat/update/state)" = "1 - 2" ] && pass "sg-update's start-up rule recorded the failed trial: state '1 - 2'" || fail "failed trial recorded" "state '$(cat /data/spacegoat/update/state)'"
+B2=$(place bundle-2.raucb)
+since=$(date '+%Y-%m-%d %H:%M:%S')
+if out=$(probe install "$B2" 2>&1); then fail "the failed counter 2 is refused" "it installed: $out"; else
+  msg=$(journalctl -u rauc.service --since "$since" --no-pager | grep 'spacegoat install-check' | tail -1)
+  [ -n "$msg" ] && pass "bundle-2, the counter that failed, is refused by install-check: ${msg#*: }" || fail "failed counter refused by the hook" "$(journalctl -u rauc.service --since "$since" --no-pager | tail -4 | tr '\n' ' ')"
+fi
+rm -f "$B2"
+B3=$(place bundle-3.raucb)
+if out=$(probe install "$B3" 2>&1); then
+  [ "$(echo "$out" | head -1)" = rootfs.1 ] && pass "bundle-3 installs; RAUC wrote rootfs.1, read back" || fail "install bundle-3" "$out"
+else fail "bundle-3 installs" "$out"; fi
+as_user sg-update sh -c 'printf "1 3 2\n" > /data/spacegoat/update/state'
+expect "sg-update makes rootfs.1 the boot target" probe active rootfs.1
+as_user sg-update sh -c 'printf "switchedTo rootfs.1 3\n" > /data/spacegoat/update/marker'
+diag; sync; probe restart || { fail "restart" "refused"; poweroff; }
+sleep 600
+'''
+
+STEP_TRIAL_CONFIRMED = r'''
+[ "$(booted)" = rootfs.1 ] && pass "slot B starts on trial again" || fail "slot B" "$(booted)"
+grep -qx 'counter=3' /etc/spacegoat/image && pass "slot B now holds counter 3" || fail "image counter" "$(cat /etc/spacegoat/image)"
+expect "sg-update marks the running slot good" probe good
+[ "$(/usr/lib/spacegoat/qemu-boot-backend get-state B)" = good ] && pass "slot B is good" || fail "B good" "$(/usr/lib/spacegoat/qemu-boot-backend get-state B)"
+up=$(cut -d. -f1 /proc/uptime)
+while [ "$up" -lt 300 ]; do sleep 5; up=$(cut -d. -f1 /proc/uptime); done
+line=$(journalctl -u spacegoat-trial-watchdog.service -b --no-pager | grep 'spacegoat-trial-watchdog:' | tail -1)
+echo "$line" | grep -q '(B) is good' && pass "the trial watchdog ran and left the good slot alone: ${line#*spacegoat-trial-watchdog: }" || fail "watchdog leaves good slot" "$line"
+diag; poweroff
+sleep 600
+'''
+
+STEP_GOOD_STAYS = r'''
+[ "$(booted)" = rootfs.1 ] && pass "the good slot B starts again at the next start" || fail "B stays" "$(booted)"
+[ "$(cat /data/qemu-test-kept 2>/dev/null)" = kept ] && pass "the data partition still holds what slot A wrote" || fail "data kept" "missing"
+diag; poweroff
+sleep 600
+'''
+
+STEP_NOTHING = r'''
+fail "the system started" "a root with a flipped byte was used"
+poweroff
+'''
+
+
+def main():
+    clean = os.path.join(WORK, "disk.img")
+    disk = os.path.join(WORK, "run-disk.img")
+    pristine = os.path.join(WORK, "verity-disk.img")
+    for name in ("bundle-1.raucb", "bundle-2.raucb", "bundle-3.raucb"):
+        os.makedirs(SHARE, exist_ok=True)
+        shutil.copy(os.path.join(WORK, name), os.path.join(SHARE, name))
+    subprocess.run(["cp", "--sparse=always", clean, disk], check=True)
+    subprocess.run(["cp", "--sparse=always", clean, pristine], check=True)
+
+    slot, console = start(disk, STEP_FIRST, "1-first")
+    guest_results("1-first")
+    asked = os.path.exists(os.path.join(SHARE, "result")) and "restart-asked" in open(os.path.join(SHARE, "result")).read()
+    check("1-first", "the start ended in the restart sg-update asked for", asked and "reboot: Restarting system" in console, console[-400:])
+    st = read_bootstate(disk)
+    check("1-first", "the boot path holds B as the trial slot", st["try"] == "B" and st["tried"] == "0", str(st))
+
+    slot, console = start(disk, STEP_TRIAL_UNCONFIRMED, "2-trial")
+    guest_results("2-trial")
+    check("2-trial", "the boot path started B", slot == "B")
+    wd = [l for l in console.splitlines() if "spacegoat-trial-watchdog:" in l]
+    check("2-trial", "the trial watchdog restarted the device for the previous image",
+          any("still on trial" in l for l in wd) and "reboot: Restarting system" in console, "\n".join(wd) or console[-400:])
+
+    slot, console = start(disk, STEP_FALLBACK, "3-fallback")
+    check("3-fallback", "the boot path started A (B's one trial was used)", slot == "A")
+    guest_results("3-fallback")
+
+    slot, console = start(disk, STEP_TRIAL_CONFIRMED, "4-confirm")
+    check("4-confirm", "the boot path started B", slot == "B")
+    guest_results("4-confirm")
+    check("4-confirm", "no restart: the start ended in the poweroff", "reboot: Power down" in console, console[-400:])
+
+    slot, console = start(disk, STEP_GOOD_STAYS, "5-good")
+    check("5-good", "the boot path started B", slot == "B")
+    guest_results("5-good")
+
+    # A flipped byte in slot A's root, at 1024 (inside the squashfs superblock, the first block the kernel reads).
+    root_a, _ = parts(pristine)["root-a"]
+    with open(pristine, "r+b") as f:
+        f.seek(root_a + 1024)
+        b = f.read(1)
+        f.seek(root_a + 1024)
+        f.write(bytes([b[0] ^ 0x01]))
+    slot, console = start(pristine, STEP_NOTHING, "6-verity", timeout=900, slot="A")
+    check("6-verity", "dm-verity reports the corrupted block",
+          "dm-verity" in console and "corrupted" in console,
+          "\n".join(l for l in console.splitlines() if "verity" in l.lower())[-800:] or console[-600:])
+    check("6-verity", "the system never started from it (no step ran, the start ended)",
+          not os.path.exists(os.path.join(SHARE, "result")) and "SpaceGoat QEMU test step" not in console)
+
+    failed = [r for r in RESULTS if not r[2]]
+    print("%d/%d checks passed" % (len(RESULTS) - len(failed), len(RESULTS)))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

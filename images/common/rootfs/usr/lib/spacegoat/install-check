@@ -1,0 +1,61 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# RAUC's pre-install handler (system.conf [handlers] pre-install): the image's own check, run by RAUC before it writes
+# any slot, whatever the bundle carries. The updater has already judged the release (spec/update.md section 4); this
+# is the second look RAUC itself takes, so that a bundle the updater did not judge cannot roll the device back:
+#   - the bundle's counter ([meta.spacegoat] counter=, signed with the manifest) is a counter of spec/update.md
+#     section 2 and equals the counter the bundle's own image embeds (etc/spacegoat/image in rootfs.img);
+#   - it is above the device's `confirmed` and above its `lastFailed` when one is stored
+#     (/data/spacegoat/update/state, written by sg-update; section 5).
+# Anything it cannot read refuses. A refusal exits 10 or more with one line on stderr, which RAUC reports.
+set -u
+state_file=${SG_STATE_FILE:-/data/spacegoat/update/state}
+
+refuse() {
+  echo "spacegoat install-check: $1" >&2
+  exit 10
+}
+
+# A counter of section 2: 1 to 2^53 - 1, decimal, no sign, no leading zero.
+is_counter() {
+  case $1 in
+    '' | 0* | *[!0-9]*) return 1 ;;
+  esac
+  [ "${#1}" -lt 16 ] || { [ "${#1}" -eq 16 ] && [ "$1" -le 9007199254740991 ]; }
+}
+
+# `confirmed trying lastFailed`, each a counter or `-` (confirmed: a counter or 0), one line ending in its newline.
+read_state() {
+  [ -f "$state_file" ] && [ -r "$state_file" ] || return 1
+  [ "$(wc -l < "$state_file" | tr -d ' ')" = 1 ] || return 1
+  [ "$(tail -c 1 "$state_file" | od -An -tx1 | tr -d ' ')" = 0a ] || return 1
+  line=$(cat "$state_file") || return 1
+  case $line in
+    *' '*' '*' '* | *'  '* | ' '* | *' ') return 1 ;;
+    *' '*' '*) ;;
+    *) return 1 ;;
+  esac
+  confirmed=${line%% *}
+  rest=${line#* }
+  trying=${rest%% *}
+  last_failed=${rest#* }
+  [ "$confirmed" = 0 ] || is_counter "$confirmed" || return 1
+  [ "$trying" = - ] || is_counter "$trying" || return 1
+  [ "$last_failed" = - ] || is_counter "$last_failed" || return 1
+}
+
+counter=${RAUC_META_SPACEGOAT_COUNTER-}
+is_counter "$counter" || refuse "the bundle carries no counter of the update contract ([meta.spacegoat] counter='$counter')"
+
+[ -n "${RAUC_BUNDLE_MOUNT_POINT:-}" ] && [ -f "$RAUC_BUNDLE_MOUNT_POINT/rootfs.img" ] || refuse "the bundle has no rootfs.img"
+embedded=$(unsquashfs -cat "$RAUC_BUNDLE_MOUNT_POINT/rootfs.img" etc/spacegoat/image 2>/dev/null) ||
+  refuse "the bundle's image has no etc/spacegoat/image"
+embedded_counter=$(printf '%s\n' "$embedded" | sed -n 's/^counter=//p')
+[ "$(printf '%s\n' "$embedded" | grep -c '^counter=')" = 1 ] && [ "$embedded_counter" = "$counter" ] ||
+  refuse "the bundle says counter $counter, its image embeds '$embedded_counter'"
+
+read_state || refuse "the device's update state ($state_file) cannot be read"
+[ "$counter" -gt "$confirmed" ] || refuse "counter $counter is not above the confirmed counter $confirmed"
+[ "$last_failed" = - ] || [ "$counter" -gt "$last_failed" ] ||
+  refuse "counter $counter is not above the counter that failed, $last_failed"
+exit 0

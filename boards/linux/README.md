@@ -17,6 +17,7 @@ What is here:
 | The sounds | `src/tone_alsa.c` |
 | Cards: the service that takes them, the command that sends them, a sender for any number | `src/cards_daemon.c`, `src/card_cli.c`, `tools/sg-send-number` |
 | The service unit, an example configuration, the installer | `deploy/` |
+| The updater: a release's check, its download, RAUC, the trial | `sg-update`: `src/update_main.c`, `src/update_flow.c`, `src/update_state.c`, `src/update_rauc.c`, `src/update_slots.c` |
 | A window on a desktop, for development | `src/main_sdl.c` |
 | No display at all, for tests: inputs on standard input, frames as images | `src/main_headless.c` |
 
@@ -292,6 +293,43 @@ Remove the file and restart to undo it; the setup network then opens, and a phon
 
 - `install.sh` installs the setup network's files only when it is given `--with-setup`; give it again when you install a newer build; a setup service that is running is restarted on the new build (an open setup network closes). To remove it: `systemctl disable --now spacegoat-setup`, then delete `/usr/local/bin/sg-setup`, `/usr/local/lib/spacegoat/setup-ap`, the two units, `/etc/polkit-1/rules.d/49-spacegoat-setup.rules`, `/etc/modprobe.d/spacegoat-brcmfmac.conf` and the user `spacegoat-setup`.
 - Tried on a Raspberry Pi 4 (BCM43455) with an iPhone, from the device's own touch screen: joined by QR, the form opened by itself, the network entered was joined, named on the screen and saved; and with a second device as a client: joined, an address, names resolving to the device, everything taken down afterwards. On a Raspberry Pi 3 (BCM43438) with a second device as a client: the same. An earlier version, with NetworkManager's access point, was tried on that Raspberry Pi 3 with an iPhone; this one was not yet tried there with a phone, and on neither with an Android phone.
+
+## The updater
+
+`sg-update` updates a device that runs a SpaceGoat image ([`../../images/`](../../images/README.md)) by the update contract ([`../../spec/update.md`](../../spec/update.md)).
+One run does what is due and ends: `spacegoat-update.timer` starts it 20 seconds after every start and then every 15 minutes, and `spacegoat-update.path` starts it when the display writes the update hint.
+It runs as its own user, `sg-update`, never as the display's.
+
+What it needs from the image, and where the image gives it:
+
+| Need | Where |
+|---|---|
+| Its state directory, `/data/spacegoat/update`, sg-update's, 0700, made with the data partition | `images/common/make-data.sh`; the unit requires the path |
+| The device key and id, handed over by systemd (`LoadCredential=`) from the display's state on the data partition | `deploy/spacegoat-update.service` |
+| RAUC with `activate-installed=false`, so that an install changes no boot target | `images/common/rootfs/etc/rauc/system.conf.in` |
+| Only `sg-update` may call RAUC's `InstallBundle` and `Mark` | the image's bus policy for RAUC |
+| Only `sg-update` may ask logind for a restart | the image's polkit rule |
+| The counter checked again by RAUC itself before any slot is written | `install-check`, the image's pre-install handler |
+| A trial that is never confirmed is ended from outside | `spacegoat-trial-watchdog.timer` |
+
+The bundle it hands to RAUC is its own download, `<sha256>.part` in its state directory, mode 0600, still open: RAUC (as root) reads it by path.
+The slot RAUC wrote is read back from RAUC's own record (`installed.count` and `installed.timestamp` before and after the install, `src/update_slots.c`), never taken to be "the slot that is not running"; an install after which no slot, more than one, or the running one shows a new record counts as failed.
+
+Before pairing there is no device key: `LoadCredential=` alone would fail the unit for the missing file, so the unit names `-` as the default (`SetCredential=`), and the updater runs, applies the start-up rule, says it has no identity and asks nothing.
+The QEMU test showed the unit failing at its credentials (status 243) without the default, and running cleanly with it.
+
+**What the display can and cannot do to it.**
+The display writes the hint, a counter in a file of its own runtime directory; the updater takes it as a hint only.
+It can never cause an install: every install is judged by the release check under the release keys built into the updater, and RAUC checks the bundle's signature and counter again.
+It can keep a release from confirming, by changing its own identity files (the updater signs as the device with them): the trial then runs out and the previous image starts.
+That is a denial, not a takeover; the display could as well stop drawing.
+
+**Two cases that cost one restart.**
+
+- M1: the updater is killed after it stored that a restart is due and before the boot-target call. The next run asks for the restart; the device starts the same slot, and the start-up rule empties `trying` (no marker, `lastResult` `none`).
+- M2: the boot-target call fails, and clearing the stored "restart due" fails too (the run ends as a fault). The next run asks for the restart in the same way, with the same result.
+
+Neither installs, confirms or fails a release; each costs one restart that was not needed.
 
 ## Known limits
 
