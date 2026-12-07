@@ -431,11 +431,12 @@ int sg_view_read_hub(const char *element, size_t len, sg_view *out) {
 
 static int tone_is_level(int tone) { return tone == SG_TONE_CALM || tone == SG_TONE_ATTENTION || tone == SG_TONE_CRITICAL; }
 
-/* `sphere`: the view is the status view, whose shape it is. */
+/* `sphere`: the view is the status view, whose shape it is, and its only one (10.7). */
 static int shape_ok(const sg_shape *s, int local, int sphere) {
   unsigned i;
+  if (sphere) return (int)s->kind == SG_SHAPE_SPHERE;
   switch ((int)s->kind) {
-    case SG_SHAPE_SPHERE: return sphere;
+    case SG_SHAPE_SPHERE: return 0;
     case SG_SHAPE_HORIZON: return 1;
     case SG_SHAPE_RING: return s->fill <= 100;
     case SG_SHAPE_STREAM: return s->fill <= 100 && s->peak <= 100;

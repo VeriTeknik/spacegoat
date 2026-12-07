@@ -267,9 +267,10 @@ static void test_turkish_card_at_every_limit_is_refused_whole(void) {
   CHECK(found);
 }
 
+/* A hub view with a ring; the status view is its own case below. */
 static void service_view(sg_view *v, sg_tone tone, unsigned fill) {
   memset(v, 0, sizeof *v);
-  memcpy(v->id, "status", 7);
+  memcpy(v->id, "hub-a", 6);
   v->source = SG_VIEW_SERVICE;
   v->tone = tone;
   memcpy(v->eyebrow, "Status", 7);
@@ -304,15 +305,26 @@ static void test_service_fill_thresholds_75_90(void) {
   CHECK_INT(sg_view_fill_tone(&v, 10), SG_TONE_CRITICAL);
   CHECK_INT(sg_view_fill_tone(&v, 80), SG_TONE_ATTENTION);
   service_view(&v, SG_TONE_NONE, 0);
-  CHECK(sg_view_ok(&v)); /* the level "unknown": grey */
+  CHECK(!sg_view_ok(&v)); /* a hub view always says its level */
   CHECK_INT(sg_view_fill_tone(&v, 50), SG_TONE_NONE);
   CHECK_INT(sg_view_fill_tone(&v, 90), SG_TONE_CRITICAL);
-  /* A service view has a level's tone, never the local one; its sphere and its nodes' tones are its own. */
+  /* The status view: id `status`, the sphere and only the sphere (10.7), grey while the level is unknown. */
+  service_view(&v, SG_TONE_NONE, 0);
+  memcpy(v.id, "status", 7);
+  CHECK(!sg_view_ok(&v)); /* a ring */
+  v.shape.kind = SG_SHAPE_HORIZON;
+  CHECK(!sg_view_ok(&v));
+  v.shape.kind = SG_SHAPE_SPHERE;
+  CHECK(sg_view_ok(&v));
+  v.tone = SG_TONE_CALM;
+  CHECK(sg_view_ok(&v));
+  /* A service view has a level's tone, never the local one; the sphere is the status's, and its nodes' tones are its
+   * own. */
   service_view(&v, SG_TONE_LOCAL, 0);
   CHECK(!sg_view_ok(&v));
   service_view(&v, SG_TONE_CALM, 0);
   v.shape.kind = SG_SHAPE_SPHERE;
-  CHECK(sg_view_ok(&v));
+  CHECK(!sg_view_ok(&v));
   v.shape.kind = SG_SHAPE_CONSTELLATION;
   v.shape.count = 2;
   memcpy(v.shape.nodes[0].name, "a", 2);
