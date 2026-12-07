@@ -792,7 +792,8 @@ typedef struct {
 typedef enum { SG_CARDS_OK, SG_CARDS_FULL, SG_CARDS_BAD } sg_cards_result;
 
 void sg_cards_init(sg_cards *t);
-/* Puts a parsed card under `id`, in place of one with the same id. It lives until now_s + ttl_s. Cards that have
+/* Puts a parsed card under `id`, in place of one with the same id. A card whose first-format names do not say what
+ * its view says is refused (SG_CARDS_BAD). It lives until now_s + ttl_s. Cards that have
  * had their time are forgotten first, so a table is full only of cards that are alive. */
 sg_cards_result sg_cards_set(sg_cards *t, const char *id, const sg_card *card, uint64_t now_s);
 /* The same for a card handed on by someone who has held it for a while: it lives for `left_s` more seconds, at

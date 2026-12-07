@@ -65,7 +65,12 @@ sg_cards_result sg_cards_set_left(sg_cards *t, const char *id, const sg_card *ca
   memset(held.id, 0, sizeof held.id);
   memcpy(held.id, id, strlen(id));
   memcpy(held.view.id, held.id, sizeof held.view.id);
-  if (held.view.source != SG_VIEW_LOCAL || !sg_view_ok(&held.view)) {
+  /* The first format's names say what the view says (sg_card_parse fills them so): a card whose two halves disagree
+   * would be one card on a screen that draws the view and another on a screen that draws the names. */
+  if (held.view.source != SG_VIEW_LOCAL || !sg_view_ok(&held.view) ||
+      strncmp(held.title, held.view.eyebrow, sizeof held.title) != 0 || strncmp(held.value, held.view.line, sizeof held.value) != 0 ||
+      strncmp(held.note, held.view.more, sizeof held.note) != 0 ||
+      held.bar != (held.view.shape.kind == SG_SHAPE_RING ? (int16_t)held.view.shape.fill : -1)) {
     sg_wipe(&held, sizeof held);
     return SG_CARDS_BAD;
   }

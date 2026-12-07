@@ -291,6 +291,18 @@ static void test_edges(void) {
   CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
   c = a; c.ttl_s = 86401;
   CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
+  /* The first format's names say what the view says, or the card is not taken: a screen that draws one and a screen
+   * that draws the other would show two different cards. */
+  c = a; c.title[0] = 'Z';
+  CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
+  c = a; c.value[0] = 'Z';
+  CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
+  c = a; memcpy(c.note, "Z", 2);
+  CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
+  c = a; c.bar = (int16_t)(c.bar == 50 ? 51 : 50);
+  CHECK_INT(sg_cards_set_left(&t, "x", &c, 0, 1), SG_CARDS_BAD);
+  c = a; c.view.eyebrow[0] = 'Z';
+  CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
   CHECK_INT(sg_cards_set(&t, "x", NULL, 0), SG_CARDS_BAD);
   CHECK_INT(t.count, 0);
   CHECK_INT(sg_cards_set(&t, "x", &a, 0), SG_CARDS_OK);
@@ -299,8 +311,7 @@ static void test_edges(void) {
 
   /* The limits themselves are allowed here too, as they are in the parser. */
   sg_cards_init(&t);
-  c = card("A", 86400);
-  c.bar = 100;
+  CHECK_INT(parse("{\"title\":\"A\",\"value\":\"1\",\"bar\":100,\"ttl_s\":86400}", &c), 0);
   CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_OK);
   CHECK_INT(sg_cards_set_left(&t, "y", &c, 0, 1), SG_CARDS_OK);
   sg_cards_expire(&t, 0);
