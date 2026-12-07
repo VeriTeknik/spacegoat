@@ -65,8 +65,8 @@ In particular, where the HMAC key's randomness comes from when ESP-IDF generates
 | Joined, not paired | The pairing code (two groups of four), the whole fingerprint, the time left |
 | The hub service is busy, unreachable, not offering pairing, or refuses | The code and fingerprint stay; a line says which, and that it will be tried again |
 | Paired, company not confirmed yet | "This device was paired with", the company's name in full, the fingerprint, "Correct" and "Not my company". Nothing else of the company |
-| Paired and confirmed | The company's name, a face and a colour for the level, one headline line. When critical: the unreachable services in turn (kind, name, for how long), "+N more", a frame that flashes for 10 seconds |
-| The hub cannot be read for a minute | A grey face with closed eyes, "Hub unreachable" and why. No status |
+| Paired and confirmed | A dot in the level's colour and the company's name; the face (two eyes of 16 x 12 dots, in the level's colour: half-lidded, blinking and looking about when calm, lids slanted when a decision waits, slanted and trembling when critical, nearly closed and grey when the level is unknown); under it the status view's eyebrow and line, the same sentences as every other board, the emphasised word in the level's colour. When critical, also: the unreachable services in turn (kind, name, for how long), "+N more", a frame that flashes for 10 seconds |
+| The hub cannot be read for a minute | The face's eyes nearly closed, in grey; "Hub unreachable" and why. No status |
 | Refused (two 401s) | "Connection refused" and "Pair again". No status |
 | The hub answers in a newer version | "Update needed". No status |
 
@@ -83,6 +83,7 @@ If the erase fails the device says so and does not restart.
 - The status of version 1 carries no list of all services, no quiet hours and no volume: the screen shows a count when all is calm, the sounds have one volume, and a critical headline at night sounds until someone touches the screen.
 - The alerts are tones. Spoken phrases are not here yet.
 - The screen fonts hold Latin letters, Turkish included. Any other character in a company or service name is shown as `?`.
+- The eyes are drawn again on their own, at most about 14 times a second, and only while the loop is not waiting on the hub: during a request they stand still. This board takes no cards, so the face is never blue and its views do not turn.
 - The four status colours are placeholders until the panel's palette is fixed; they are in one place in `ui.cpp`.
 - How long a service has been unreachable is counted on the device's clock, which comes from the network.
 - While a request to the hub is under way (up to 10 seconds a read) the screen does not react to a touch.

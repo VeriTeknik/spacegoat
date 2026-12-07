@@ -297,7 +297,8 @@ static void draw(const sg_flow_view *view, const char *fingerprint, uint64_t wal
   if (view->screen != SG_SCREEN_CONFIRM) sg_wipe(drawn.company, sizeof drawn.company);
   switch (view->screen) {
     case SG_SCREEN_STATUS:
-      /* Called on every turn: it redraws only what changed, and the items of a critical headline take turns. */
+      /* Called on every turn: it redraws only what changed, the items of a critical headline take turns, and the
+       * face's eyes move. */
       sg_ui_status(view->status, view->item_index, wall_unix, view->flash_on != 0);
       break;
     case SG_SCREEN_PAIRING:
@@ -472,6 +473,8 @@ void app_main(void) {
     /* What is on the screen ages even while the loop waits in a job. */
     until = sg_flow_shown_until(&flow);
     screen_until_us = until ? (int64_t)until * 1000000 : 0;
-    vTaskDelay(pdMS_TO_TICKS(50));
+    /* While the status screen is on the loop turns faster, so that its eyes, drawn at most every 70 ms, move about
+     * 13 times a second. A turn that waits on the hub still waits as long as it did. */
+    vTaskDelay(pdMS_TO_TICKS(view.screen == SG_SCREEN_STATUS ? 25 : 50));
   }
 }
