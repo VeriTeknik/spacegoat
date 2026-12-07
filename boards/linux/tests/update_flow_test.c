@@ -1,0 +1,758 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * The updater's decisions against a fake device: storage, two slots with a one-shot boot target, the hub and a clock,
+ * all in memory. A power cut is played by cutting the run at its n-th durable step (a write, a removal, a platform
+ * call), for every n, and starting the device again; the new image either comes up or does not (the platform falls
+ * back). Whatever the cut, the device ends in the state spec/update.md section 5 gives, and never records a failed
+ * trial that did not happen.
+ */
+#include <setjmp.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "sg/core.h"
+#include "update_flow.h"
+
+static int failed, checked;
+#define CHECK(cond) do { checked++; if (!(cond)) { failed++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
+#define CHECK_I(got, want) do { long long g_ = (long long)(got), w_ = (long long)(want); checked++; if (g_ != w_) { failed++; \
+  printf("FAIL %s:%d: %s = %lld, want %lld\n", __FILE__, __LINE__, #got, g_, w_); } } while (0)
+
+/* spec/vectors/update.json: the envelope `primary-rauc-12` and the artifact `exact` it describes (64 bytes 0x5a). */
+static const char ENVELOPE_12[] =
+    "{\"manifest\":{\"artifact\":{\"format\":\"rauc-bundle\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},"
+    "\"chipSecurityVersion\":null,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"rpi-display\","
+    "\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},"
+    "\"signature\":\"ed25519:test-release-primary:TubEEnP953VDMRB7agad83D7HAMercjvNibVpiUF2cmt521MH5DCqlopp-a7fDjmoaYOUoV-ZE9yU4V65PclBA\"}";
+static const char SHA_12[] = "cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282";
+#define SIZE_12 64
+
+static sg_release_key keys[2];
+
+static int b64(char ch) {
+  if (ch >= 'A' && ch <= 'Z') return ch - 'A';
+  if (ch >= 'a' && ch <= 'z') return ch - 'a' + 26;
+  if (ch >= '0' && ch <= '9') return ch - '0' + 52;
+  return ch == '-' ? 62 : ch == '_' ? 63 : -1;
+}
+static void key_of(sg_release_key *k, const char *id, const char *text) {
+  unsigned acc = 0;
+  int bits = 0;
+  size_t n = 0;
+  snprintf(k->key_id, sizeof k->key_id, "%s", id);
+  for (; *text && n < 32; text++) {
+    acc = (acc << 6) | (unsigned)b64(*text);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      k->public_key[n++] = (uint8_t)(acc >> bits);
+    }
+  }
+}
+
+/* ---- the fake device ---- */
+
+#define ART_MAX 8
+typedef struct {
+  int status;
+  int64_t length;      /* -1: no Content-Length */
+  const char *range;   /* NULL: no Content-Range */
+  size_t from, to;     /* the bytes of the artifact sent */
+  int cut;             /* the connection is lost after them */
+} art_answer;
+
+typedef struct {
+  /* disk */
+  int have_values, values_fault, have_marker;
+  sg_upd_values values;
+  sg_upd_marker marker;
+  /* platform: two slots, the counter of the image each holds, the primary one and a one-shot target */
+  int64_t slot_counter[2];
+  int primary, oneshot, running;
+  int fail_boot_target, fail_install;
+  int64_t installing; /* the counter of the file handed to install */
+  /* hub */
+  int online;
+  int release_status[8], release_count, release_calls; /* the answers in turn; past them, `release_default` */
+  int release_default;
+  art_answer art[ART_MAX];
+  int art_count, art_calls;
+  int64_t asked[16];
+  int reports;
+  char last_report[SG_UPD_REPORT_MAX + 1];
+  /* the downloaded file */
+  uint8_t part[256];
+  size_t part_len;
+  char part_name[65];
+  /* time and the hint */
+  uint64_t now;
+  uint32_t slept_total, sleeps[32];
+  int sleep_count;
+  int64_t hint, hint_during_attempt;
+  /* power */
+  int steps, cut, restarted, outcome_up;
+  jmp_buf power;
+  sg_upd_session session;
+} world;
+
+static world w;
+
+static void step(void) {
+  if (++w.steps == w.cut) longjmp(w.power, 1);
+}
+
+static const char *slot_name(int i) { return i ? "rootfs.1" : "rootfs.0"; }
+static int slot_index(const char *name) { return strcmp(name, "rootfs.1") == 0; }
+
+static int f_read_values(void *c, sg_upd_values *v) {
+  (void)c;
+  if (w.values_fault) return -1;
+  if (!w.have_values) return 1;
+  *v = w.values;
+  return 0;
+}
+static int f_write_values(void *c, const sg_upd_values *v) { (void)c; step(); w.values = *v; w.have_values = 1; return 0; }
+static int f_read_marker(void *c, sg_upd_marker *m) { (void)c; if (!w.have_marker) return 1; *m = w.marker; return 0; }
+static int f_write_marker(void *c, const sg_upd_marker *m) { (void)c; step(); w.marker = *m; w.have_marker = 1; return 0; }
+static int f_remove_marker(void *c) { (void)c; step(); w.have_marker = 0; return 0; }
+static void f_save_session(void *c, const sg_upd_session *s) { (void)c; w.session = *s; }
+static int f_running_slot(void *c, char out[SG_UPD_SLOT_MAX]) { (void)c; snprintf(out, SG_UPD_SLOT_MAX, "%s", slot_name(w.running)); return 0; }
+static int f_install(void *c, char out[SG_UPD_SLOT_MAX]) {
+  int other = !w.running;
+  (void)c;
+  step();
+  if (w.fail_install) return -1;
+  w.slot_counter[other] = w.installing;
+  snprintf(out, SG_UPD_SLOT_MAX, "%s", slot_name(other));
+  return 0;
+}
+static int f_set_boot_target(void *c, const char *slot) {
+  (void)c;
+  step();
+  if (w.fail_boot_target) return -1;
+  w.oneshot = slot_index(slot);
+  return 0;
+}
+static int f_mark_good(void *c) { (void)c; step(); w.primary = w.running; return 0; }
+static int f_restart(void *c) { (void)c; step(); w.restarted = 1; return 0; }
+static int f_status(void *c) { (void)c; return w.online; }
+static sg_upd_answer f_release(void *c, uint8_t *buf, size_t cap) {
+  sg_upd_answer a = {0, 0};
+  int status = w.release_calls < w.release_count ? w.release_status[w.release_calls] : w.release_default;
+  (void)c;
+  w.release_calls++;
+  if (w.hint_during_attempt >= 0) w.hint = w.hint_during_attempt;
+  /* A device that keeps asking for the same hint has lost its waits: the test says so instead of hanging. */
+  if (w.release_calls > 64) {
+    failed++;
+    printf("FAIL the release endpoint was asked more than 64 times in one run\n");
+    w.hint = -1;
+    status = 204;
+  }
+  a.http_status = status;
+  if (status == 200) {
+    a.body_len = strlen(ENVELOPE_12) < cap + 1 ? strlen(ENVELOPE_12) : cap + 1;
+    memcpy(buf, ENVELOPE_12, a.body_len);
+  }
+  return a;
+}
+static sg_upd_answer f_report(void *c, const char *body, size_t len) {
+  sg_upd_answer a = {204, 0};
+  (void)c;
+  if (!w.online) a.http_status = 0;
+  w.reports++;
+  memcpy(w.last_report, body, len);
+  w.last_report[len] = 0;
+  return a;
+}
+static uint8_t artifact_byte(size_t i) { return i < SIZE_12 ? 0x5a : 0x5b; }
+static int f_artifact(void *c, const char *sha, int64_t start, const sg_upd_sink *sink, void *sc) {
+  art_answer a;
+  char range[64];
+  size_t i;
+  (void)c;
+  CHECK(strcmp(sha, SHA_12) == 0);
+  if (w.art_calls < 16) w.asked[w.art_calls] = start;
+  if (w.art_calls < w.art_count) {
+    a = w.art[w.art_calls];
+  } else if (start < 0) {
+    art_answer whole = {200, SIZE_12, NULL, 0, SIZE_12, 0};
+    a = whole;
+  } else {
+    art_answer rest = {206, SIZE_12 - start, NULL, (size_t)start, SIZE_12, 0};
+    snprintf(range, sizeof range, "bytes %lld-%d/%d", (long long)start, SIZE_12 - 1, SIZE_12);
+    rest.range = range;
+    a = rest;
+  }
+  w.art_calls++;
+  if (a.status == 0) return 0;
+  if (!sink->head(sc, a.status, a.length, a.range)) return !a.cut;
+  for (i = a.from; i < a.to; i++) {
+    uint8_t b = artifact_byte(i);
+    if (!sink->body(sc, &b, 1)) break;
+  }
+  return !a.cut;
+}
+static int f_part_open(void *c, const char *sha, uint64_t *held) {
+  (void)c;
+  if (strcmp(w.part_name, sha) != 0) {
+    w.part_len = 0;
+    snprintf(w.part_name, sizeof w.part_name, "%s", sha);
+  }
+  *held = w.part_len;
+  return 0;
+}
+static int f_part_reset(void *c) { (void)c; w.part_len = 0; return 0; }
+static int f_part_append(void *c, const uint8_t *d, size_t n) {
+  (void)c;
+  if (w.part_len + n > sizeof w.part) return -1;
+  memcpy(w.part + w.part_len, d, n);
+  w.part_len += n;
+  return 0;
+}
+static int f_part_sha256(void *c, uint8_t out[32]) { (void)c; sg_sha256(w.part, w.part_len, out); return 0; }
+static void f_part_remove(void *c) { (void)c; w.part_len = 0; w.part_name[0] = 0; }
+static uint64_t f_now(void *c) { (void)c; return w.now; }
+static void f_sleep(void *c, uint32_t s) {
+  (void)c;
+  if (w.sleep_count < 32) w.sleeps[w.sleep_count] = s;
+  w.sleep_count++;
+  w.slept_total += s;
+  w.now += s;
+}
+static uint32_t f_random(void *c) { (void)c; return 0; }
+static int64_t f_hint(void *c) { (void)c; return w.hint; }
+
+static const sg_upd_ops ops = {NULL, f_read_values, f_write_values, f_read_marker, f_write_marker, f_remove_marker,
+                               f_save_session, f_running_slot, f_install, f_set_boot_target, f_mark_good, f_restart,
+                               f_status, f_release, f_report, f_artifact, f_part_open, f_part_reset, f_part_append,
+                               f_part_sha256, f_part_remove, f_now, f_sleep, f_random, f_hint};
+
+/* A device on image 11 in slot 0, its values stored, online, the hub offering release 12 on a hint. */
+static void fresh_world(void) {
+  memset(&w, 0, sizeof w);
+  w.have_values = 1;
+  w.values.confirmed = 11;
+  w.values.trying = -1;
+  w.values.last_failed = -1;
+  w.slot_counter[0] = 11;
+  w.slot_counter[1] = 9;
+  w.primary = 0;
+  w.oneshot = -1;
+  w.running = 0;
+  w.installing = 12;
+  w.online = 1;
+  w.release_default = 200;
+  w.hint = 12;
+  w.hint_during_attempt = -1;
+  sg_upd_session_init(&w.session);
+}
+
+static sg_upd_device device(void) {
+  sg_upd_device d;
+  d.family = "gosterge";
+  d.model = "rpi-display";
+  d.format = "rauc-bundle";
+  d.version = w.slot_counter[w.running] == 12 ? "1.4.0" : "1.3.0";
+  d.image_counter = w.slot_counter[w.running];
+  d.keys = keys;
+  d.key_count = 2;
+  d.trial_s = 600;
+  return d;
+}
+
+/* The device starts: a one-shot target is taken once; an image that does not come up falls back to the primary. */
+static void boot(void) {
+  if (w.oneshot >= 0) {
+    w.running = w.outcome_up ? w.oneshot : w.primary;
+    w.oneshot = -1;
+  } else {
+    w.running = w.primary;
+  }
+  w.now = 0;
+  w.restarted = 0;
+  sg_upd_session_init(&w.session);
+}
+
+/* Runs the device, start after start, until a run ends with nothing more to do. A cut (power lost at step `cut`) or a
+ * restart starts it again. After the first start the hub hints at nothing: what is left is the start-up rule. */
+static sg_upd_outcome run_device(int cut, int outcome_up) {
+  sg_upd_outcome out = SG_UPD_DONE;
+  int starts;
+  w.cut = cut;
+  w.outcome_up = outcome_up;
+  for (starts = 0; starts < 8; starts++) {
+    sg_upd_device d = device();
+    if (setjmp(w.power) == 0) {
+      out = sg_upd_run(&ops, &d, &w.session);
+      if (out != SG_UPD_RESTARTED) return out;
+    }
+    w.hint = -1;
+    boot();
+  }
+  return out;
+}
+
+/* ---- the table: every cut, both outcomes ---- */
+
+typedef struct {
+  int cut, up;
+  int64_t confirmed, trying, last_failed, running;
+} row;
+
+static void every_cut(void) {
+  /* The durable steps of an uncut install: install, remove marker, store trying, boot target, marker, restart; then
+   * on the new image mark good, store confirmed, remove marker (up), or store lastFailed, remove marker (fallback).
+   * A cut at n loses step n and everything after it. */
+  static const row rows[] = {
+      /* trying never stored: nothing happened */
+      {1, 1, 11, -1, -1, 11}, {2, 1, 11, -1, -1, 11}, {3, 1, 11, -1, -1, 11},
+      {1, 0, 11, -1, -1, 11}, {2, 0, 11, -1, -1, 11}, {3, 0, 11, -1, -1, 11},
+      /* trying stored, boot target unchanged: emptied, never a failed trial */
+      {4, 1, 11, -1, -1, 11}, {4, 0, 11, -1, -1, 11},
+      /* switched, the marker not written: the new image confirms; one that falls back leaves the accepted gap */
+      {5, 1, 12, -1, -1, 12}, {5, 0, 11, -1, -1, 11},
+      /* switched and marked: the new image confirms, or the trial failed */
+      {6, 1, 12, -1, -1, 12}, {6, 0, 11, -1, 12, 11},
+      /* up, cut before mark-good: a power cut during the trial is a failed trial */
+      {7, 1, 11, -1, 12, 11},
+      /* up, marked good before trying cleared: confirms again */
+      {8, 1, 12, -1, -1, 12},
+      /* up, confirmed stored, marker not removed: a stale marker is harmless */
+      {9, 1, 12, -1, -1, 12},
+      /* fallback, cut while recording the rollback, or before the marker went */
+      {7, 0, 11, -1, 12, 11}, {8, 0, 11, -1, 12, 11},
+      /* no cut */
+      {0, 1, 12, -1, -1, 12}, {0, 0, 11, -1, 12, 11},
+  };
+  size_t i;
+  for (i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+    const row *r = &rows[i];
+    sg_upd_outcome out;
+    fresh_world();
+    out = run_device(r->cut, r->up);
+    if (out != SG_UPD_DONE || w.values.confirmed != r->confirmed || w.values.trying != r->trying ||
+        w.values.last_failed != r->last_failed || w.slot_counter[w.running] != r->running) {
+      failed++;
+      printf("FAIL cut %d %s: outcome %d, confirmed %lld trying %lld lastFailed %lld running %lld\n", r->cut,
+             r->up ? "up" : "fallback", (int)out, (long long)w.values.confirmed, (long long)w.values.trying,
+             (long long)w.values.last_failed, (long long)w.slot_counter[w.running]);
+    }
+    checked++;
+  }
+  /* The uncut runs, step by step: the steps are the ones the table counts. */
+  fresh_world();
+  w.cut = 0;
+  w.outcome_up = 1;
+  CHECK_I(run_device(0, 1), SG_UPD_DONE);
+  CHECK_I(w.steps, 9);
+  CHECK(strcmp(w.session.last_result, "installed") == 0);
+  CHECK(!w.have_marker);
+  fresh_world();
+  CHECK_I(run_device(0, 0), SG_UPD_DONE);
+  CHECK_I(w.steps, 8);
+  CHECK(strcmp(w.session.last_result, "rolled_back") == 0);
+  CHECK(!w.have_marker);
+}
+
+/* ---- the start-up rule's evidence, row by row ---- */
+
+static void start_with(int64_t trying, int have_marker, const char *marker_slot, int64_t marker_counter) {
+  fresh_world();
+  w.hint = -1;
+  w.values.trying = trying;
+  w.have_marker = have_marker;
+  if (have_marker) {
+    snprintf(w.marker.slot, sizeof w.marker.slot, "%s", marker_slot);
+    w.marker.counter = marker_counter;
+  }
+}
+
+static void evidence(void) {
+  sg_upd_device d;
+  /* A marker for another counter is not evidence. */
+  start_with(12, 1, "rootfs.1", 10);
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(w.values.trying, -1);
+  CHECK_I(w.values.last_failed, -1);
+  CHECK(strcmp(w.session.last_result, "none") == 0);
+  /* A marker naming the running slot is not evidence. */
+  start_with(12, 1, "rootfs.0", 12);
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(w.values.trying, -1);
+  CHECK_I(w.values.last_failed, -1);
+  /* The marker for this counter on the other slot is. */
+  start_with(12, 1, "rootfs.1", 12);
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(w.values.last_failed, 12);
+  CHECK(!w.have_marker);
+  CHECK(strcmp(w.session.last_result, "rolled_back") == 0);
+  /* trying empty with a marker left over: nothing changes. */
+  start_with(-1, 1, "rootfs.1", 11);
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(w.values.confirmed, 11);
+  CHECK_I(w.values.last_failed, -1);
+  /* The rule runs once per device start: a second run in the same boot infers nothing from the marker. */
+  start_with(12, 1, "rootfs.1", 12);
+  w.session.start_done = 1;
+  d = device();
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK_I(w.values.last_failed, -1);
+  CHECK_I(w.values.trying, 12);
+  /* First start: confirmed is the image's own counter. */
+  fresh_world();
+  w.have_values = 0;
+  w.hint = -1;
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(w.values.confirmed, 11);
+  CHECK_I(w.values.trying, -1);
+  CHECK_I(w.values.last_failed, -1);
+  /* A hand flash raises confirmed and clears a lower lastFailed; a lower image never lowers it. */
+  fresh_world();
+  w.hint = -1;
+  w.values.confirmed = 8;
+  w.values.last_failed = 10;
+  d = device();
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK_I(w.values.confirmed, 11);
+  CHECK_I(w.values.last_failed, -1);
+  fresh_world();
+  w.hint = -1;
+  w.values.confirmed = 15;
+  d = device();
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK_I(w.values.confirmed, 15);
+  /* Storage that cannot be read is a fault, never a first start. */
+  fresh_world();
+  w.values_fault = 1;
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_FAULT);
+  CHECK_I(w.release_calls, 0);
+}
+
+/* ---- attempts ---- */
+
+static void boot_target_fails(void) {
+  sg_upd_device d;
+  fresh_world();
+  w.fail_boot_target = 1;
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(w.values.trying, -1);
+  CHECK_I(w.values.last_failed, -1);
+  CHECK(!w.have_marker);
+  CHECK(!w.restarted);
+  CHECK(strcmp(w.session.last_result, "none") == 0);
+  CHECK(strstr(w.last_report, "\"lastResult\":\"none\"") != NULL);
+  /* The attempt ended without an installation: the same counter waits 60 minutes. */
+  CHECK_I(w.release_calls, 1);
+  w.now += SG_UPD_SAME_HINT_WAIT_S - 1;
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK_I(w.release_calls, 1);
+  w.now += 1;
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK_I(w.release_calls, 2);
+}
+
+static void hint_rules(void) {
+  sg_upd_device d;
+  /* On trial nothing is asked: every envelope would be busy. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[0] = 11;
+  w.online = 0;
+  w.hint = 13;
+  w.session.start_done = 1; /* the rule already ran in this boot */
+  d = device();
+  d.trial_s = 0;
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK_I(w.release_calls, 0);
+  {
+    sg_release_device rd = {"gosterge", "rpi-display", "rauc-bundle", 11, 12, -1};
+    sg_release_manifest m;
+    CHECK_I(sg_release_check((const uint8_t *)ENVELOPE_12, strlen(ENVELOPE_12), &rd, keys, 2, &m), SG_REL_BUSY);
+  }
+  /* A hint not above confirmed, or at or below lastFailed, asks nothing. */
+  fresh_world();
+  w.hint = 11;
+  d = device();
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK_I(w.release_calls, 0);
+  fresh_world();
+  w.values.last_failed = 12;
+  d = device();
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK_I(w.release_calls, 0);
+  /* A 204 ends the attempt; the same counter waits, another counter is asked about at once. */
+  fresh_world();
+  w.release_default = 204;
+  w.hint_during_attempt = 13; /* seen during the attempt: it starts nothing until the attempt ends */
+  d = device();
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK_I(w.release_calls, 2); /* 12, then 13 once the first ended; then 13 waits as well */
+  CHECK_I(w.session.wait_counter, 13);
+  CHECK_I(w.slept_total, 0);
+}
+
+static void not_now(void) {
+  sg_upd_device d;
+  /* 429, 503, anything else or no answer keep the attempt open: asked again after 60, 120, 240, 480, 600 s. */
+  fresh_world();
+  w.release_status[0] = 429;
+  w.release_status[1] = 503;
+  w.release_status[2] = 500;
+  w.release_status[3] = 0;
+  w.release_status[4] = 429;
+  w.release_status[5] = 429;
+  w.release_count = 6;
+  w.release_default = 204;
+  d = device();
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK_I(w.release_calls, 7);
+  CHECK_I(w.sleep_count, 6);
+  CHECK_I(w.sleeps[0], 60);
+  CHECK_I(w.sleeps[1], 120);
+  CHECK_I(w.sleeps[2], 240);
+  CHECK_I(w.sleeps[3], 480);
+  CHECK_I(w.sleeps[4], 600);
+  CHECK_I(w.sleeps[5], 600);
+  /* 401 and 404 end it. */
+  fresh_world();
+  w.release_status[0] = 401;
+  w.release_count = 1;
+  d = device();
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK_I(w.release_calls, 1);
+  CHECK_I(w.values.trying, -1);
+}
+
+static void download(void) {
+  sg_upd_device d;
+  /* A cut transfer goes on from the first byte not held; a 206 is checked; the file is checked when it is whole. */
+  fresh_world();
+  {
+    art_answer a0 = {200, SIZE_12, NULL, 0, 20, 1};
+    w.art[0] = a0;
+    w.art_count = 1;
+  }
+  w.outcome_up = 1;
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_RESTARTED);
+  CHECK_I(w.art_calls, 2);
+  CHECK_I(w.asked[0], -1);
+  CHECK_I(w.asked[1], 20);
+  CHECK_I(w.values.trying, 12);
+  /* A 206 whose total is not the size is bad_artifact, and the file goes. */
+  fresh_world();
+  {
+    art_answer a0 = {200, SIZE_12, NULL, 0, 20, 1};
+    art_answer a1 = {206, 44, "bytes 20-64/65", 20, 64, 0};
+    w.art[0] = a0;
+    w.art[1] = a1;
+    w.art_count = 2;
+  }
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK(strcmp(w.session.last_result, "bad_artifact") == 0);
+  CHECK_I(w.part_len, 0);
+  CHECK_I(w.values.trying, -1);
+  /* A 206 without Content-Range, or one that cannot be read, is bad_artifact. */
+  fresh_world();
+  {
+    art_answer a0 = {200, SIZE_12, NULL, 0, 20, 1};
+    art_answer a1 = {206, 44, NULL, 20, 64, 0};
+    w.art[0] = a0;
+    w.art[1] = a1;
+    w.art_count = 2;
+  }
+  d = device();
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK(strcmp(w.session.last_result, "bad_artifact") == 0);
+  fresh_world();
+  {
+    art_answer a0 = {200, SIZE_12, NULL, 0, 20, 1};
+    art_answer a1 = {206, 44, "bytes 20-63", 20, 64, 0};
+    w.art[0] = a0;
+    w.art[1] = a1;
+    w.art_count = 2;
+  }
+  d = device();
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK(strcmp(w.session.last_result, "bad_artifact") == 0);
+  /* A start other than asked: discard and start from 0; twice in a row is bad_artifact. */
+  fresh_world();
+  {
+    art_answer a0 = {200, SIZE_12, NULL, 0, 20, 1};
+    art_answer a1 = {206, 54, "bytes 10-63/64", 10, 64, 0};
+    w.art[0] = a0;
+    w.art[1] = a1;
+    w.art_count = 2;
+  }
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_RESTARTED);
+  CHECK_I(w.asked[2], -1);
+  fresh_world();
+  {
+    art_answer a0 = {200, SIZE_12, NULL, 0, 20, 1};
+    art_answer a1 = {206, 54, "bytes 10-63/64", 10, 64, 0};
+    art_answer a2 = {206, 54, "bytes 10-63/64", 10, 64, 0};
+    w.art[0] = a0;
+    w.art[1] = a1;
+    w.art[2] = a2;
+    w.art_count = 3;
+  }
+  d = device();
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK(strcmp(w.session.last_result, "bad_artifact") == 0);
+  /* A 200 without a Content-Length equal to the size, a 416, or more bytes than the size: bad_artifact. */
+  {
+    static const art_answer bad[] = {{200, -1, NULL, 0, SIZE_12, 0}, {200, SIZE_12 + 1, NULL, 0, SIZE_12 + 1, 0},
+                                     {416, -1, "bytes */64", 0, 0, 0}, {200, SIZE_12, NULL, 0, SIZE_12 + 1, 0}};
+    size_t i;
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+      fresh_world();
+      w.art[0] = bad[i];
+      w.art_count = 1;
+      d = device();
+      sg_upd_run(&ops, &d, &w.session);
+      CHECK(strcmp(w.session.last_result, "bad_artifact") == 0);
+      CHECK_I(w.values.trying, -1);
+    }
+  }
+  /* A whole answer shorter than the size is bad_artifact; the same bytes cut short are continued. */
+  fresh_world();
+  {
+    art_answer a0 = {200, SIZE_12, NULL, 0, 20, 0};
+    w.art[0] = a0;
+    w.art_count = 1;
+  }
+  d = device();
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK(strcmp(w.session.last_result, "bad_artifact") == 0);
+  /* A file already whole is checked before any request. */
+  fresh_world();
+  snprintf(w.part_name, sizeof w.part_name, "%s", SHA_12);
+  memset(w.part, 0x5a, SIZE_12);
+  w.part_len = SIZE_12;
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_RESTARTED);
+  CHECK_I(w.art_calls, 0);
+  /* A whole file with other bytes is bad_artifact, and no request is made for it either. */
+  fresh_world();
+  snprintf(w.part_name, sizeof w.part_name, "%s", SHA_12);
+  memset(w.part, 0x5b, SIZE_12);
+  w.part_len = SIZE_12;
+  d = device();
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK_I(w.art_calls, 0);
+  CHECK(strcmp(w.session.last_result, "bad_artifact") == 0);
+  /* A 200 to a Range request replaces what was held. */
+  fresh_world();
+  {
+    art_answer a0 = {200, SIZE_12, NULL, 0, 20, 1};
+    art_answer a1 = {200, SIZE_12, NULL, 0, SIZE_12, 0};
+    w.art[0] = a0;
+    w.art[1] = a1;
+    w.art_count = 2;
+  }
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_RESTARTED);
+  CHECK_I(w.part_len, 0); /* handed to the installer, then removed */
+  /* 401 or 404 abandons the download: no result, the attempt ends. */
+  fresh_world();
+  {
+    art_answer a0 = {404, -1, NULL, 0, 0, 0};
+    w.art[0] = a0;
+    w.art_count = 1;
+  }
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK(strcmp(w.session.last_result, "ok") == 0);
+  CHECK_I(w.values.trying, -1);
+  /* 503 or no answer: wait and continue. */
+  fresh_world();
+  {
+    art_answer a0 = {503, -1, NULL, 0, 0, 0};
+    art_answer a1 = {0, -1, NULL, 0, 0, 0};
+    w.art[0] = a0;
+    w.art[1] = a1;
+    w.art_count = 2;
+  }
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_RESTARTED);
+  CHECK_I(w.sleep_count, 2);
+  CHECK_I(w.sleeps[0], 60);
+  CHECK_I(w.sleeps[1], 120);
+}
+
+static void trial(void) {
+  sg_upd_device d;
+  /* A release on trial that cannot read a status within the trial time asks for a restart; the platform falls back. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.online = 0;
+  w.hint = -1;
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_RESTARTED);
+  CHECK(w.now >= 600 && w.now < 600 + SG_UPD_TRIAL_RETRY_MAX_S);
+  CHECK_I(w.values.trying, 12);
+  CHECK_I(w.primary, 0);
+  /* Read in time: confirmed, reported as installed. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.hint = -1;
+  d = device();
+  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(w.values.confirmed, 12);
+  CHECK_I(w.values.trying, -1);
+  CHECK_I(w.primary, 1);
+  CHECK(strcmp(w.last_report,
+               "{\"confirmed\":12,\"family\":\"gosterge\",\"lastFailed\":null,\"lastResult\":\"installed\","
+               "\"model\":\"rpi-display\",\"trying\":null,\"version\":\"1.4.0\"}") == 0);
+}
+
+static void reports(void) {
+  sg_upd_device d;
+  /* Sent after the first status answer, then only when one of the seven values changes. */
+  fresh_world();
+  w.hint = -1;
+  d = device();
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK_I(w.reports, 1);
+  CHECK(strcmp(w.last_report,
+               "{\"confirmed\":11,\"family\":\"gosterge\",\"lastFailed\":null,\"lastResult\":\"none\","
+               "\"model\":\"rpi-display\",\"trying\":null,\"version\":\"1.3.0\"}") == 0);
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK_I(w.reports, 1);
+  /* No status answer since the start: no report. */
+  fresh_world();
+  w.hint = -1;
+  w.online = 0;
+  d = device();
+  sg_upd_run(&ops, &d, &w.session);
+  CHECK_I(w.reports, 0);
+}
+
+int main(void) {
+  key_of(&keys[0], "test-release-primary", "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg");
+  key_of(&keys[1], "test-release-backup", "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc");
+  every_cut();
+  evidence();
+  boot_target_fails();
+  hint_rules();
+  not_now();
+  download();
+  trial();
+  reports();
+  printf("%d/%d checks passed\n", checked - failed, checked);
+  return failed ? 1 : 0;
+}

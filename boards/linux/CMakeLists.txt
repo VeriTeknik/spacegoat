@@ -115,6 +115,18 @@ add_executable(display_flip_test tests/display_flip_test.c src/display_flip.c)
 target_include_directories(display_flip_test PRIVATE src)
 target_compile_options(display_flip_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 
+# The updater's decisions and its files (spec/update.md, sections 4 to 9): no LVGL, no display.
+add_library(sg_update_flow STATIC src/update_flow.c src/update_state.c)
+target_include_directories(sg_update_flow PUBLIC src)
+target_link_libraries(sg_update_flow PUBLIC sg_core)
+target_compile_options(sg_update_flow PRIVATE -Wall -Wextra -Werror -Wshadow)
+add_executable(update_flow_test tests/update_flow_test.c)
+target_link_libraries(update_flow_test sg_update_flow)
+target_compile_options(update_flow_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+add_executable(update_state_test tests/update_state_test.c)
+target_link_libraries(update_state_test sg_update_flow)
+target_compile_options(update_state_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+
 # For the tests only, not installed: the hub requests timed on their own (tests/silent_lookup_test.py).
 add_executable(hub_probe tests/hub_probe.c)
 target_link_libraries(hub_probe sg_board)
