@@ -101,8 +101,10 @@ static int read_counter(const char **p, const char *end, int64_t min, int empty_
   }
   if (s >= end || *s < '0' || *s > '9' || (*s == '0' && s + 1 < end && s[1] >= '0' && s[1] <= '9')) return 0;
   while (s < end && *s >= '0' && *s <= '9') {
-    v = v * 10 + (*s - '0');
-    if (v > COUNTER_MAX) return 0;
+    int64_t d = *s - '0';
+    /* Checked before it is added: v stays at most 2^53 - 1, never near the edge of int64_t. */
+    if (v > (COUNTER_MAX - d) / 10) return 0;
+    v = v * 10 + d;
     s++;
   }
   if (v < min) return 0;

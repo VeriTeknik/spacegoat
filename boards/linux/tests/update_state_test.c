@@ -37,7 +37,9 @@ static void text_forms(void) {
   char buf[64];
   static const char *bad_states[] = {"", "12", "12 - -", "12 - - \n", " 12 - -\n", "012 - -\n", "12 0 -\n", "12 - 0\n",
                                      "-1 - -\n", "12 -- -\n", "12 - -\n\n", "9007199254740992 - -\n", "12  - -\n",
-                                     "12 - -\r\n", "1e3 - -\n", "12 +1 -\n"};
+                                     "12 - -\r\n", "1e3 - -\n", "12 +1 -\n",
+                                     /* far past 2^63: refused, never wrapped into a value in range */
+                                     "18446744073709551627 - -\n", "12 92233720368547758079 -\n", "12 - 1000000000000000000000000000001\n"};
   static const char *bad_markers[] = {"switchedTo rootfs.1 12", "switchedTo  12\n", "switchedTo rootfs.1 0\n",
                                       "switchedTo: rootfs.1 12\n", "switchedTo root/fs 12\n", "switchedTo rootfs.1 012\n",
                                       "switchedTo rootfs.1 12 \n", "switchedto rootfs.1 12\n"};
