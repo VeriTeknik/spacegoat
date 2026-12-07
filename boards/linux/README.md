@@ -321,6 +321,8 @@ The QEMU test showed the unit failing at its credentials (status 243) without th
 
 **What the display can and cannot do to it.**
 The display writes the hint, a counter in a file of its own runtime directory; the updater takes it as a hint only.
+The file is 0640 whatever the display's umask; on an image its directory is `/run/spacegoat-hint`, setgid to the group `spacegoat-hint` that only the updater is given, so the updater can read it and no other user can (images/common: `tmpfiles.d/spacegoat-hint.conf`, the units' `image.conf`).
+A status whose hint field is malformed, or there twice, leaves a hint already written as it is.
 It can never cause an install: every install is judged by the release check under the release keys built into the updater, and RAUC checks the bundle's signature and counter again.
 It can keep a release from confirming, by changing its own identity files (the updater signs as the device with them): the trial then runs out and the previous image starts.
 That is a denial, not a takeover; the display could as well stop drawing.

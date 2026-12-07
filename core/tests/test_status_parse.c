@@ -61,16 +61,21 @@ static void test_update_hint(void) {
   hint_body("");
   CHECK_INT(parse(buf), SG_PARSE_OK);
   CHECK_INT(out.update_counter, 0);
+  CHECK_INT(out.update_malformed, 0);
   hint_body(",\"update\":{\"counter\":13}");
   CHECK_INT(parse(buf), SG_PARSE_OK);
   CHECK_INT(out.update_counter, 13);
+  CHECK_INT(out.update_malformed, 0);
   hint_body(", \"update\" : { \"counter\" : 9007199254740991 } ");
   CHECK_INT(parse(buf), SG_PARSE_OK);
   CHECK_INT(out.update_counter, 9007199254740991LL);
+  CHECK_INT(out.update_malformed, 0);
+  /* A skipped field is told apart from an absent one: a hint already held is not dropped for it. */
   for (i = 0; i < sizeof skipped / sizeof skipped[0]; i++) {
     hint_body(skipped[i]);
     CHECK_INT(parse(buf), SG_PARSE_OK);
     CHECK_INT(out.update_counter, 0);
+    CHECK_INT(out.update_malformed, 1);
   }
   /* A value that is not JSON at all still makes the body malformed, as for any field. */
   hint_body(",\"update\":{\"counter\":13");

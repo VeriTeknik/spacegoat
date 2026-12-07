@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -133,7 +134,10 @@ static void hand_to_worker(sg_job job) {
 
 /* The counter of a status answer's hint goes to the file the updater watches: written beside it and renamed over it,
  * so that the updater never reads half of one; removed when a status answer carries no hint. Only a 200 whose body is
- * a status counts. Written only when it changed: the updater's timer looks again at a hint it is waiting on. */
+ * a status counts, and a hint field that was there but skipped (malformed, or twice) changes nothing: it says neither
+ * a counter nor that there is none. Written only when it changed: the updater's timer looks again at a hint it is
+ * waiting on. The file is 0640 whatever the umask: the updater, another user, reads it through the group of the
+ * directory (on an image a setgid directory of the group spacegoat-hint, images/common), and no one else does. */
 static void tell_updater(const sg_status_reply *reply) {
   static int64_t told = -1; /* -1: nothing said since this program started */
   static int said_fault = 0;
@@ -141,7 +145,7 @@ static void tell_updater(const sg_status_reply *reply) {
   char fresh[sizeof app.config.update_hint + 8], text[24];
   int fd, ok;
   if (!app.config.update_hint[0] || reply->transport != SG_TRANSPORT_OK || reply->http_status != 200 ||
-      sg_status_parse(reply->body, reply->body_len, &body) != SG_PARSE_OK || body.update_counter == told)
+      sg_status_parse(reply->body, reply->body_len, &body) != SG_PARSE_OK || body.update_malformed || body.update_counter == told)
     return;
   if (body.update_counter == 0) {
     ok = unlink(app.config.update_hint) == 0 || errno == ENOENT;
@@ -149,8 +153,8 @@ static void tell_updater(const sg_status_reply *reply) {
     int len = snprintf(text, sizeof text, "%lld\n", (long long)body.update_counter);
     snprintf(fresh, sizeof fresh, "%s.new", app.config.update_hint);
     unlink(fresh);
-    fd = open(fresh, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
-    ok = fd >= 0 && write(fd, text, (size_t)len) == len;
+    fd = open(fresh, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0640);
+    ok = fd >= 0 && fchmod(fd, 0640) == 0 && write(fd, text, (size_t)len) == len;
     if (fd >= 0 && close(fd) != 0) ok = 0;
     ok = ok && rename(fresh, app.config.update_hint) == 0;
     if (!ok) unlink(fresh);

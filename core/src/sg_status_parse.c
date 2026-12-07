@@ -249,6 +249,7 @@ static int read_v1(const char *body, size_t len, sg_status_body *out) {
   if (more != 0 || seen != 127u || !at_end(&c)) return 0;
   if (!is_pair(out->level, out->label)) return 0;
   out->update_counter = hints == 1 ? hint : 0;
+  out->update_malformed = hints > 0 && out->update_counter == 0;
   /* A critical headline counts at least the services it lists, and at least one. */
   if (out->level == SG_LEVEL_CRITICAL && (out->count == 0 || out->count < out->item_count)) return 0;
   /* Stale monitoring data is never calm: a body that says both is not believed. */

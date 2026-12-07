@@ -225,7 +225,7 @@ class Hub:
 class Display:
     """sg-display-headless, the card service it connects to, and what it says."""
 
-    def __init__(self, build, hub, home, views=None, lang="en", setup=False, update_hint=None):
+    def __init__(self, build, hub, home, views=None, lang="en", setup=False, update_hint=None, umask=-1):
         self.home = tempfile.mkdtemp(dir=home)
         state = os.path.join(self.home, "state")
         os.mkdir(state, 0o700)
@@ -254,7 +254,7 @@ class Display:
             self.setup_listener.bind(os.path.join(self.home, "s.sock"))
             self.setup_listener.listen(1)
             args += ["--setup", os.path.join(self.home, "s.sock")]
-        self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, umask=umask)
         self.events = queue.Queue()  # (time, "view <id>" or "screen <name>")
         self.drawn = []  # the same, kept
         self.err = []
@@ -770,7 +770,14 @@ def case_update_hint(case, build, home, b):
     whole when it changes, removed when a status carries none, and a hint of the wrong form is skipped while the body
     stays a status."""
     hub = Hub(home, pace=5)
-    hint = os.path.join(tempfile.mkdtemp(dir=home), "counter")
+    where = tempfile.mkdtemp(dir=home)
+    hint = os.path.join(where, "counter")
+    # As on an image: the directory carries the updater's group and passes it on (setgid), and the display runs with
+    # the umask of its unit (UMask=0077). A group of this user's other than its own stands in for spacegoat-hint.
+    others = [g for g in os.getgroups() if g != os.getegid()]
+    group = others[0] if others else os.getegid()
+    os.chown(where, -1, group)
+    os.chmod(where, 0o2750)
 
     def content():
         try:
@@ -780,21 +787,31 @@ def case_update_hint(case, build, home, b):
             return None
 
     hub.update = '{"counter":13}'
-    d = Display(build, hub, home, update_hint=hint)
+    d = Display(build, hub, home, update_hint=hint, umask=0o077)
     try:
         if started(case, d):
             case.check("the hint's counter is written for the updater", wait_for(lambda: content() == b"13\n", 15))
+            st = os.stat(hint)
+            case.check("the hint is 0640 under the unit's umask 0077: the updater reads it by its group, no one else (mode %o)"
+                       % (st.st_mode & 0o7777), st.st_mode & 0o7777 == 0o640)
+            case.check("... and carries the directory's group (%d, want %d)" % (st.st_gid, group), st.st_gid == group)
             hub.update = '{"counter":14}'
             case.check("a new counter replaces it", wait_for(lambda: content() == b"14\n", 15))
+            # A hint field of the wrong form, or there twice, says nothing: the counter already written stays.
+            for bad in ('{"counter":"15"}', '{"counter":15},"update":{"counter":15}'):
+                hub.update = bad
+                n, since = len(hub.served), time.monotonic()
+                served = wait_for(lambda: len(hub.served) >= n + 2, 15)
+                case.check("a malformed hint (%s) leaves the counter already written" % bad, served and content() == b"14\n")
+                case.check("... and the body is still a status: no other screen was drawn",
+                           not [line for at, line in list(d.drawn) if at >= since and line.startswith("screen ")])
             hub.update = None
             case.check("a status without a hint removes it", wait_for(lambda: content() is None, 15))
             hub.update = '{"counter":"15"}'
-            n, since = len(hub.served), time.monotonic()
+            n = len(hub.served)
             served = wait_for(lambda: len(hub.served) >= n + 2, 15)
             case.check("a hint of the wrong form is not written", served and content() is None)
-            case.check("... and the body is still a status: no other screen was drawn",
-                       not [line for at, line in list(d.drawn) if at >= since and line.startswith("screen ")])
-            case.check("nothing but the hint's file is left beside it", os.listdir(os.path.dirname(hint)) in ([], ["counter"]))
+            case.check("nothing but the hint's file is left beside it", os.listdir(where) in ([], ["counter"]))
     finally:
         d.close()
         hub.close()
