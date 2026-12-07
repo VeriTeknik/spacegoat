@@ -49,6 +49,20 @@ fresh_raw() { openssl genpkey -algorithm ed25519 2>/dev/null | openssl pkey -pub
 { printf 'ELF...release-primary\0'; b64raw JUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0; printf 'release-backup\0'; fresh_raw; } > "$work/prog-unknown/sg-update"
 { printf 'ELF...release-primary\0'; fresh_raw; printf 'release-backup\0'; fresh_raw; } > "$work/prog-release/sg-update"
 
+# A model overlay with the trial watchdog's hook, as a model gives it; production refuses a build without one.
+mkdir -p "$work/model/usr/lib/spacegoat" "$work/nohook"
+printf '#!/bin/sh\nexit 2\n' > "$work/model/usr/lib/spacegoat/boot-trial"
+chmod 0755 "$work/model/usr/lib/spacegoat/boot-trial"
+# An openssl that cannot derive a key from its private bytes (the published keys' derivation), and otherwise works.
+mkdir -p "$work/brokenssl"
+real_openssl=$(command -v openssl)
+cat > "$work/brokenssl/openssl" <<EOF
+#!/bin/sh
+case " \$* " in *" pkey "*"-inform DER"*) exit 1 ;; esac
+exec "$real_openssl" "\$@"
+EOF
+chmod 0755 "$work/brokenssl/openssl"
+
 failed=0
 checked=0
 judge() { # <expect: pass|refuse> <what> <rc> <words a refusal names>
@@ -73,8 +87,10 @@ cert() { # <expect> <what> <file>
 
 run pass   'a test build with the test keyring and test release keys' \
   --keyring "$work/test/test-keyring.pem" --programs "$work/prog-test"
-run pass   'a production build with a fresh keyring and fresh release keys' \
-  --production --keyring "$work/keyring.pem" --programs "$work/prog-release"
+run pass   'a production build with a fresh keyring, fresh release keys and a boot-trial hook' \
+  --production --keyring "$work/keyring.pem" --programs "$work/prog-release" --overlay "$work/model"
+run refuse 'production without a boot-trial hook (the trial watchdog would only log)' \
+  --production --keyring "$work/keyring.pem" --programs "$work/prog-release" --overlay "$work/nohook"
 run refuse 'production with the test keyring' \
   --production --keyring "$work/test/test-keyring.pem" --programs "$work/prog-release"
 run refuse 'production with a keyring file named test-' \
@@ -107,6 +123,12 @@ cert pass   'a fresh bundle signer' "$work/keyring.pem"
 cert refuse 'the test bundle signer' "$work/test/test-signer.pem"
 cert refuse 'the test signer key under another subject' "$work/relabel-32.pem"
 cert refuse 'a signer file with no certificate' "$work/empty.pem"
+# Fail closed: when the published keys cannot be derived, nothing is compared and nothing passes.
+PATH="$work/brokenssl:$PATH" sh "$refuse_keys" --cert "$work/keyring.pem" > "$work/out" 2>&1
+judge refuse 'the published keys cannot be derived (a fresh signer is not passed unchecked)' $? 'derived'
+PATH="$work/brokenssl:$PATH" sh "$build" --check-only --model test-model --counter 1 --version 1.0.0 --bootloader custom \
+  --slots /dev/null --production --keyring "$work/keyring.pem" --programs "$work/prog-release" --overlay "$work/model" > "$work/out" 2>&1
+judge refuse 'a production build whose published keys cannot be derived' $? 'derived'
 
 echo "$((checked - failed))/$checked checks passed"
 [ "$failed" -eq 0 ]

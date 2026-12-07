@@ -19,22 +19,38 @@ file=${2:-}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# The sha256 of the DER public key (SubjectPublicKeyInfo) of each published private key, one per line.
+# The sha256 of the DER public key (SubjectPublicKeyInfo) of each published private key, one per line. Fails (exit
+# non-zero) when any one cannot be derived: a public key that came out empty would hash to the sha256 of nothing,
+# and comparing against that would let every key through.
+pub_of() { # <private key DER file> <out>: its public key, DER, non-empty
+  openssl pkey -inform DER -in "$1" -pubout -outform DER > "$2" 2>/dev/null && [ -s "$2" ]
+}
 published_spki() {
   for first in 0 32 64; do
     hex=$(i=$first; while [ "$i" -lt $((first + 32)) ]; do printf '%02x' "$i"; i=$((i + 1)); done)
     printf 'asn1=SEQUENCE:k\n[k]\nv=INTEGER:1\np=FORMAT:HEX,OCTETSTRING:%s\nc=EXPLICIT:0,OID:prime256v1\n' "$hex" > "$work/ec.cnf"
-    openssl asn1parse -genconf "$work/ec.cnf" -out "$work/ec.der" -noout &&
-      openssl pkey -inform DER -in "$work/ec.der" -pubout -outform DER 2>/dev/null | sha256sum | cut -c1-64
-    printf '302e020100300506032b657004220420%s' "$hex" | python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.stdin.read()))' > "$work/ed.der"
-    openssl pkey -inform DER -in "$work/ed.der" -pubout -outform DER 2>/dev/null | sha256sum | cut -c1-64
+    openssl asn1parse -genconf "$work/ec.cnf" -out "$work/ec.der" -noout >/dev/null 2>&1 || return 1
+    pub_of "$work/ec.der" "$work/pub.der" || return 1
+    sha256sum < "$work/pub.der" | cut -c1-64
+    printf '302e020100300506032b657004220420%s' "$hex" | python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.stdin.read()))' > "$work/ed.der" || return 1
+    pub_of "$work/ed.der" "$work/pub.der" || return 1
+    sha256sum < "$work/pub.der" | cut -c1-64
   done
+}
+
+# The derived set, checked before anything is compared with it: six distinct sha256 values, none of them the sha256
+# of empty input.
+published_ok() { # <file>
+  [ "$(wc -l < "$1" | tr -d ' ')" = 6 ] && [ "$(sort -u "$1" | wc -l | tr -d ' ')" = 6 ] || return 1
+  ! grep -qvx '[0-9a-f]\{64\}' "$1" && ! grep -qx 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' "$1"
 }
 
 certs() { # <file>: refuses the published keys among its certificates; a file with no certificate is refused too
   awk -v d="$work" '/-----BEGIN CERTIFICATE-----/{n++; f=d "/cert." n ".pem"} n && f {print > f} /-----END CERTIFICATE-----/{f=""}' "$1"
-  published_spki > "$work/published"
-  [ "$(wc -l < "$work/published")" -eq 6 ] || { echo "refuse-test-keys: the published keys could not be derived" >&2; exit 1; }
+  if ! published_spki > "$work/published" || ! published_ok "$work/published"; then
+    echo "refuse-test-keys: the published keys could not be derived; nothing is compared" >&2
+    exit 1
+  fi
   n=0 found=0
   for c in "$work"/cert.*.pem; do
     [ -s "$c" ] || continue
@@ -57,6 +73,10 @@ case $mode in
     python3 - "$vectors" "$file" <<'EOF' || exit 1
 import base64, re, sys
 keys = set(re.findall(r'ed25519:([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])', open(sys.argv[1]).read()))
+# Fail closed: at least the two test release keys and the unknown signer must have been read.
+if len(keys) < 3:
+    print('refuse-test-keys: the published keys could not be read from %s; nothing is compared' % sys.argv[1], file=sys.stderr)
+    sys.exit(1)
 blob = open(sys.argv[2], 'rb').read()
 found = [k for k in sorted(keys) if base64.urlsafe_b64decode(k + '=') in blob]
 for k in found:

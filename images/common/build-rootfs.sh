@@ -83,6 +83,11 @@ if [ "$production" = 1 ]; then
     die "a production image never embeds the published test release keys: sg-update was built with release-keys/test.keys"
   sh "$here/refuse-test-keys.sh" --sg-update "$programs/sg-update" ||
     die "a production image never embeds a published release key, whatever its id: see above"
+  # The trial watchdog asks the model's boot-trial hook; without one it only logs, and a trial that never confirms is
+  # never left (images/README.md, "The trial").
+  hook=0
+  for o in "$here/rootfs" $overlays; do [ -x "$o/usr/lib/spacegoat/boot-trial" ] && hook=1; done
+  [ "$hook" = 1 ] || die "a production image needs the model's boot-trial hook (usr/lib/spacegoat/boot-trial in an --overlay): without it the trial watchdog cannot end a trial"
 else
   echo "build-rootfs: a TEST image (not --production): it may trust the test keyring and the test release keys"
 fi

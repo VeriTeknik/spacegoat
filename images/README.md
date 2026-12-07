@@ -163,7 +163,9 @@ A build from these files is a TEST build unless it says `--production`, and says
 
 - a keyring holding any certificate whose public key is a published test key: the private bytes 0..31, 32..63 and 64..95 of [`../spec/README.md`](../spec/README.md), as P-256 or as Ed25519, under any name or subject; a keyring with no PEM certificate; a keyring file named `test-`;
 - an `sg-update` that embeds any Ed25519 key of [`../spec/vectors/update.json`](../spec/vectors/update.json), under any id, or no `sg-update` at all. The release-key builder (`boards/linux/cmake/release-keys.cmake`) already refuses a production set holding one of those keys.
+- a build with no `usr/lib/spacegoat/boot-trial` from the model's overlay: without it the trial watchdog can only log, and a trial that never confirms would never be left.
 
+The check fails closed: when the published keys cannot be derived (six distinct public keys, none of them empty) or read from the vectors, it refuses and compares nothing.
 `refuse-test-keys.sh --cert <signer.pem>` does the same for a bundle signer's certificate, for whatever signs production bundles.
 `sh images/common/tests/production_refusal_test.sh` checks all of it without building anything; its production fixtures are keys made for each run and thrown away.
 
