@@ -92,7 +92,12 @@ typedef struct {
   /* power */
   int steps, cut, restarted, outcome_up;
   jmp_buf power;
-  sg_upd_session session;
+  sg_upd_session session; /* what was kept: a run starts from it, and only a save changes it */
+  enum { SAVE_OK, SAVE_FAILS_START_DONE, SAVE_FAILS_SWITCHING, SAVE_FAILS_CLEARING } save_fault;
+  int save_failures, boot_target_calls;
+  int room;
+  int logs;
+  char last_log[160];
 } world;
 
 static world w;
@@ -115,7 +120,24 @@ static int f_write_values(void *c, const sg_upd_values *v) { (void)c; step(); w.
 static int f_read_marker(void *c, sg_upd_marker *m) { (void)c; if (!w.have_marker) return 1; *m = w.marker; return 0; }
 static int f_write_marker(void *c, const sg_upd_marker *m) { (void)c; step(); w.marker = *m; w.have_marker = 1; return 0; }
 static int f_remove_marker(void *c) { (void)c; step(); w.have_marker = 0; return 0; }
-static void f_save_session(void *c, const sg_upd_session *s) { (void)c; w.session = *s; }
+/* A save fails when it would record the step named by `save_fault`; the kept session then stays as it was. */
+static int f_save_session(void *c, const sg_upd_session *s) {
+  (void)c;
+  if ((w.save_fault == SAVE_FAILS_START_DONE && s->start_done && !w.session.start_done) ||
+      (w.save_fault == SAVE_FAILS_SWITCHING && s->restart_pending && !w.session.restart_pending) ||
+      (w.save_fault == SAVE_FAILS_CLEARING && !s->restart_pending && w.session.restart_pending)) {
+    w.save_failures++;
+    return -1;
+  }
+  w.session = *s;
+  return 0;
+}
+static int f_room_for(void *c, uint64_t bytes) { (void)c; (void)bytes; return w.room; }
+static void f_log(void *c, const char *line) {
+  (void)c;
+  w.logs++;
+  snprintf(w.last_log, sizeof w.last_log, "%s", line);
+}
 static int f_running_slot(void *c, char out[SG_UPD_SLOT_MAX]) { (void)c; snprintf(out, SG_UPD_SLOT_MAX, "%s", slot_name(w.running)); return 0; }
 static int f_install(void *c, char out[SG_UPD_SLOT_MAX]) {
   int other = !w.running;
@@ -129,6 +151,7 @@ static int f_install(void *c, char out[SG_UPD_SLOT_MAX]) {
 static int f_set_boot_target(void *c, const char *slot) {
   (void)c;
   step();
+  w.boot_target_calls++;
   if (w.fail_boot_target) return -1;
   w.oneshot = slot_index(slot);
   return 0;
@@ -226,7 +249,7 @@ static int64_t f_hint(void *c) { (void)c; return w.hint; }
 static const sg_upd_ops ops = {NULL, f_read_values, f_write_values, f_read_marker, f_write_marker, f_remove_marker,
                                f_save_session, f_running_slot, f_install, f_set_boot_target, f_mark_good, f_restart,
                                f_status, f_release, f_report, f_artifact, f_part_open, f_part_reset, f_part_append,
-                               f_part_sha256, f_part_remove, f_now, f_sleep, f_random, f_hint};
+                               f_part_sha256, f_part_remove, f_now, f_sleep, f_random, f_hint, f_room_for, f_log};
 
 /* A device on image 11 in slot 0, its values stored, online, the hub offering release 12 on a hint. */
 static void fresh_world(void) {
@@ -245,6 +268,7 @@ static void fresh_world(void) {
   w.release_default = 200;
   w.hint = 12;
   w.hint_during_attempt = -1;
+  w.room = 1;
   sg_upd_session_init(&w.session);
 }
 
@@ -258,7 +282,14 @@ static sg_upd_device device(void) {
   d.keys = keys;
   d.key_count = 2;
   d.trial_s = 600;
+  d.can_ask = 1;
   return d;
+}
+
+/* One run from the kept session: what the run holds in memory and did not save is lost when it ends. */
+static sg_upd_outcome run1(const sg_upd_device *d) {
+  sg_upd_session s = w.session;
+  return sg_upd_run(&ops, d, &s);
 }
 
 /* The device starts: a one-shot target is taken once; an image that does not come up falls back to the primary. */
@@ -285,7 +316,7 @@ static sg_upd_outcome run_device(int cut, int outcome_up) {
   for (starts = 0; starts < 8; starts++) {
     sg_upd_device d = device();
     if (setjmp(w.power) == 0) {
-      out = sg_upd_run(&ops, &d, &w.session);
+      out = run1(&d);
       if (out != SG_UPD_RESTARTED) return out;
     }
     w.hint = -1;
@@ -374,34 +405,34 @@ static void evidence(void) {
   /* A marker for another counter is not evidence. */
   start_with(12, 1, "rootfs.1", 10);
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(run1(&d), SG_UPD_DONE);
   CHECK_I(w.values.trying, -1);
   CHECK_I(w.values.last_failed, -1);
   CHECK(strcmp(w.session.last_result, "none") == 0);
   /* A marker naming the running slot is not evidence. */
   start_with(12, 1, "rootfs.0", 12);
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(run1(&d), SG_UPD_DONE);
   CHECK_I(w.values.trying, -1);
   CHECK_I(w.values.last_failed, -1);
   /* The marker for this counter on the other slot is. */
   start_with(12, 1, "rootfs.1", 12);
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(run1(&d), SG_UPD_DONE);
   CHECK_I(w.values.last_failed, 12);
   CHECK(!w.have_marker);
   CHECK(strcmp(w.session.last_result, "rolled_back") == 0);
   /* trying empty with a marker left over: nothing changes. */
   start_with(-1, 1, "rootfs.1", 11);
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(run1(&d), SG_UPD_DONE);
   CHECK_I(w.values.confirmed, 11);
   CHECK_I(w.values.last_failed, -1);
   /* The rule runs once per device start: a second run in the same boot infers nothing from the marker. */
   start_with(12, 1, "rootfs.1", 12);
   w.session.start_done = 1;
   d = device();
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK_I(w.values.last_failed, -1);
   CHECK_I(w.values.trying, 12);
   /* First start: confirmed is the image's own counter. */
@@ -409,7 +440,7 @@ static void evidence(void) {
   w.have_values = 0;
   w.hint = -1;
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(run1(&d), SG_UPD_DONE);
   CHECK_I(w.values.confirmed, 11);
   CHECK_I(w.values.trying, -1);
   CHECK_I(w.values.last_failed, -1);
@@ -419,20 +450,20 @@ static void evidence(void) {
   w.values.confirmed = 8;
   w.values.last_failed = 10;
   d = device();
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK_I(w.values.confirmed, 11);
   CHECK_I(w.values.last_failed, -1);
   fresh_world();
   w.hint = -1;
   w.values.confirmed = 15;
   d = device();
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK_I(w.values.confirmed, 15);
   /* Storage that cannot be read is a fault, never a first start. */
   fresh_world();
   w.values_fault = 1;
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_FAULT);
+  CHECK_I(run1(&d), SG_UPD_FAULT);
   CHECK_I(w.release_calls, 0);
 }
 
@@ -443,7 +474,7 @@ static void boot_target_fails(void) {
   fresh_world();
   w.fail_boot_target = 1;
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(run1(&d), SG_UPD_DONE);
   CHECK_I(w.values.trying, -1);
   CHECK_I(w.values.last_failed, -1);
   CHECK(!w.have_marker);
@@ -453,10 +484,10 @@ static void boot_target_fails(void) {
   /* The attempt ended without an installation: the same counter waits 60 minutes. */
   CHECK_I(w.release_calls, 1);
   w.now += SG_UPD_SAME_HINT_WAIT_S - 1;
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK_I(w.release_calls, 1);
   w.now += 1;
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK_I(w.release_calls, 2);
 }
 
@@ -471,7 +502,7 @@ static void hint_rules(void) {
   w.session.start_done = 1; /* the rule already ran in this boot */
   d = device();
   d.trial_s = 0;
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK_I(w.release_calls, 0);
   {
     sg_release_device rd = {"gosterge", "rpi-display", "rauc-bundle", 11, 12, -1};
@@ -482,19 +513,19 @@ static void hint_rules(void) {
   fresh_world();
   w.hint = 11;
   d = device();
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK_I(w.release_calls, 0);
   fresh_world();
   w.values.last_failed = 12;
   d = device();
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK_I(w.release_calls, 0);
   /* A 204 ends the attempt; the same counter waits, another counter is asked about at once. */
   fresh_world();
   w.release_default = 204;
   w.hint_during_attempt = 13; /* seen during the attempt: it starts nothing until the attempt ends */
   d = device();
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK_I(w.release_calls, 2); /* 12, then 13 once the first ended; then 13 waits as well */
   CHECK_I(w.session.wait_counter, 13);
   CHECK_I(w.slept_total, 0);
@@ -513,7 +544,7 @@ static void not_now(void) {
   w.release_count = 6;
   w.release_default = 204;
   d = device();
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK_I(w.release_calls, 7);
   CHECK_I(w.sleep_count, 6);
   CHECK_I(w.sleeps[0], 60);
@@ -527,7 +558,7 @@ static void not_now(void) {
   w.release_status[0] = 401;
   w.release_count = 1;
   d = device();
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK_I(w.release_calls, 1);
   CHECK_I(w.values.trying, -1);
 }
@@ -543,7 +574,7 @@ static void download(void) {
   }
   w.outcome_up = 1;
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_RESTARTED);
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
   CHECK_I(w.art_calls, 2);
   CHECK_I(w.asked[0], -1);
   CHECK_I(w.asked[1], 20);
@@ -558,7 +589,7 @@ static void download(void) {
     w.art_count = 2;
   }
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(run1(&d), SG_UPD_DONE);
   CHECK(strcmp(w.session.last_result, "bad_artifact") == 0);
   CHECK_I(w.part_len, 0);
   CHECK_I(w.values.trying, -1);
@@ -572,7 +603,7 @@ static void download(void) {
     w.art_count = 2;
   }
   d = device();
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK(strcmp(w.session.last_result, "bad_artifact") == 0);
   fresh_world();
   {
@@ -583,7 +614,7 @@ static void download(void) {
     w.art_count = 2;
   }
   d = device();
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK(strcmp(w.session.last_result, "bad_artifact") == 0);
   /* A start other than asked: discard and start from 0; twice in a row is bad_artifact. */
   fresh_world();
@@ -595,7 +626,7 @@ static void download(void) {
     w.art_count = 2;
   }
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_RESTARTED);
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
   CHECK_I(w.asked[2], -1);
   fresh_world();
   {
@@ -608,7 +639,7 @@ static void download(void) {
     w.art_count = 3;
   }
   d = device();
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK(strcmp(w.session.last_result, "bad_artifact") == 0);
   /* A 200 without a Content-Length equal to the size, a 416, or more bytes than the size: bad_artifact. */
   {
@@ -620,7 +651,7 @@ static void download(void) {
       w.art[0] = bad[i];
       w.art_count = 1;
       d = device();
-      sg_upd_run(&ops, &d, &w.session);
+      run1(&d);
       CHECK(strcmp(w.session.last_result, "bad_artifact") == 0);
       CHECK_I(w.values.trying, -1);
     }
@@ -633,7 +664,7 @@ static void download(void) {
     w.art_count = 1;
   }
   d = device();
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK(strcmp(w.session.last_result, "bad_artifact") == 0);
   /* A file already whole is checked before any request. */
   fresh_world();
@@ -641,7 +672,7 @@ static void download(void) {
   memset(w.part, 0x5a, SIZE_12);
   w.part_len = SIZE_12;
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_RESTARTED);
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
   CHECK_I(w.art_calls, 0);
   /* A whole file with other bytes is bad_artifact, and no request is made for it either. */
   fresh_world();
@@ -649,7 +680,7 @@ static void download(void) {
   memset(w.part, 0x5b, SIZE_12);
   w.part_len = SIZE_12;
   d = device();
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK_I(w.art_calls, 0);
   CHECK(strcmp(w.session.last_result, "bad_artifact") == 0);
   /* A 200 to a Range request replaces what was held. */
@@ -662,7 +693,7 @@ static void download(void) {
     w.art_count = 2;
   }
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_RESTARTED);
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
   CHECK_I(w.part_len, 0); /* handed to the installer, then removed */
   /* 401 or 404 abandons the download: no result, the attempt ends. */
   fresh_world();
@@ -672,7 +703,7 @@ static void download(void) {
     w.art_count = 1;
   }
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(run1(&d), SG_UPD_DONE);
   CHECK(strcmp(w.session.last_result, "ok") == 0);
   CHECK_I(w.values.trying, -1);
   /* 503 or no answer: wait and continue. */
@@ -685,7 +716,7 @@ static void download(void) {
     w.art_count = 2;
   }
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_RESTARTED);
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
   CHECK_I(w.sleep_count, 2);
   CHECK_I(w.sleeps[0], 60);
   CHECK_I(w.sleeps[1], 120);
@@ -701,7 +732,7 @@ static void trial(void) {
   w.online = 0;
   w.hint = -1;
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_RESTARTED);
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
   CHECK(w.now >= 600 && w.now < 600 + SG_UPD_TRIAL_RETRY_MAX_S);
   CHECK_I(w.values.trying, 12);
   CHECK_I(w.primary, 0);
@@ -712,7 +743,7 @@ static void trial(void) {
   w.running = 1;
   w.hint = -1;
   d = device();
-  CHECK_I(sg_upd_run(&ops, &d, &w.session), SG_UPD_DONE);
+  CHECK_I(run1(&d), SG_UPD_DONE);
   CHECK_I(w.values.confirmed, 12);
   CHECK_I(w.values.trying, -1);
   CHECK_I(w.primary, 1);
@@ -727,20 +758,126 @@ static void reports(void) {
   fresh_world();
   w.hint = -1;
   d = device();
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK_I(w.reports, 1);
   CHECK(strcmp(w.last_report,
                "{\"confirmed\":11,\"family\":\"gosterge\",\"lastFailed\":null,\"lastResult\":\"none\","
                "\"model\":\"rpi-display\",\"trying\":null,\"version\":\"1.3.0\"}") == 0);
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK_I(w.reports, 1);
   /* No status answer since the start: no report. */
   fresh_world();
   w.hint = -1;
   w.online = 0;
   d = device();
-  sg_upd_run(&ops, &d, &w.session);
+  run1(&d);
   CHECK_I(w.reports, 0);
+}
+
+/* ---- the session must be kept where it guards a decision ---- */
+
+static void session_saves(void) {
+  sg_upd_device d;
+  /* The start-up rule's "done in this boot" cannot be kept: nothing more is decided, nothing is asked. */
+  fresh_world();
+  w.save_fault = SAVE_FAILS_START_DONE;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_FAULT);
+  CHECK_I(w.release_calls, 0);
+  CHECK(w.save_failures > 0);
+  /* "Switching" cannot be kept before the boot-target call: the call is not made, trying is emptied, no marker. */
+  fresh_world();
+  w.save_fault = SAVE_FAILS_SWITCHING;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_FAULT);
+  CHECK_I(w.boot_target_calls, 0);
+  CHECK_I(w.values.trying, -1);
+  CHECK(!w.have_marker);
+  CHECK_I(w.oneshot, -1);
+  CHECK(!w.restarted);
+  /* ... and a second run in the same boot records no failed trial. */
+  w.save_fault = SAVE_OK;
+  w.hint = -1;
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.values.last_failed, -1);
+  CHECK_I(w.values.confirmed, 11);
+  /* The boot-target call failed and "switching" cannot be cleared: a fault, trying already emptied. */
+  fresh_world();
+  w.fail_boot_target = 1;
+  w.save_fault = SAVE_FAILS_CLEARING;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_FAULT);
+  CHECK_I(w.values.trying, -1);
+  CHECK(!w.have_marker);
+  /* "Switching" is kept before the boot-target call: a run killed right after it asks for the restart, and the marker
+   * rule (not this run) decides at the next start. */
+  fresh_world();
+  w.session.start_done = 1;
+  w.session.restart_pending = 1;
+  w.values.trying = 12;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK(w.restarted);
+  CHECK_I(w.values.trying, 12);
+  CHECK_I(w.values.last_failed, -1);
+}
+
+/* ---- what the run cannot do is said, and nothing is started ---- */
+
+static void cannot_ask(void) {
+  sg_upd_device d;
+  /* No identity or no hub address: a hint starts no attempt, and that is said. */
+  fresh_world();
+  d = device();
+  d.can_ask = 0;
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.release_calls, 0);
+  CHECK(w.logs >= 1);
+  CHECK_I(w.session.wait_counter, -1);
+  /* The marker results that are not acted on are logged: here a marker that cannot be written. */
+}
+
+static int f_write_marker_fails(void *c, const sg_upd_marker *m) { (void)c; (void)m; step(); return -1; }
+
+static void marker_logged(void) {
+  sg_upd_ops failing = ops;
+  sg_upd_device d;
+  sg_upd_session s;
+  fresh_world();
+  failing.write_marker = f_write_marker_fails;
+  d = device();
+  s = w.session;
+  CHECK_I(sg_upd_run(&failing, &d, &s), SG_UPD_RESTARTED);
+  CHECK(w.logs >= 1 && strstr(w.last_log, "marker") != NULL);
+}
+
+static void space_and_backoff(void) {
+  sg_upd_device d;
+  /* Not enough room for the file: no request for it, the download is abandoned and said so. */
+  fresh_world();
+  w.room = 0;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.art_calls, 0);
+  CHECK_I(w.values.trying, -1);
+  CHECK(w.logs >= 1);
+  /* Bytes added reset the wait: a cut that made progress waits 60 s again; one that made none doubles. */
+  fresh_world();
+  {
+    art_answer a0 = {200, SIZE_12, NULL, 0, 20, 1};
+    art_answer a1 = {206, 44, "bytes 20-63/64", 20, 40, 1};
+    art_answer a2 = {503, -1, NULL, 0, 0, 0};
+    w.art[0] = a0;
+    w.art[1] = a1;
+    w.art[2] = a2;
+    w.art_count = 3;
+  }
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.sleep_count, 3);
+  CHECK_I(w.sleeps[0], 60);
+  CHECK_I(w.sleeps[1], 60);
+  CHECK_I(w.sleeps[2], 120);
 }
 
 int main(void) {
@@ -754,6 +891,10 @@ int main(void) {
   download();
   trial();
   reports();
+  session_saves();
+  cannot_ask();
+  marker_logged();
+  space_and_backoff();
   printf("%d/%d checks passed\n", checked - failed, checked);
   return failed ? 1 : 0;
 }

@@ -20,6 +20,8 @@
 /* "Not now" (update.md section 7): 60 seconds, doubling to 10 minutes, each lengthened by up to a quarter. */
 #define SG_UPD_NOT_NOW_MIN_S 60u
 #define SG_UPD_NOT_NOW_MAX_S 600u
+/* Room kept free on the state's file system beyond what the file still needs, before a download starts. */
+#define SG_UPD_SPACE_MARGIN (64ull * 1024ull * 1024ull)
 /* The confirming status read on trial is asked again at this pace, doubling, until the trial time runs out. */
 #define SG_UPD_TRIAL_RETRY_MIN_S 10u
 #define SG_UPD_TRIAL_RETRY_MAX_S 120u
@@ -38,7 +40,7 @@ typedef struct {
 /* What lasts until the device starts again, and no longer (kept under /run on a device). */
 typedef struct {
   int start_done;      /* the start-up rule ran in this boot: it runs once per device start, not per program run */
-  int restart_pending; /* an image was installed and the boot target switched: nothing more until the restart */
+  int restart_pending; /* set before the boot-target call and kept once it succeeded: nothing more until the restart */
   int status_seen;     /* a status answer was read since the device started (update.md section 9) */
   char last_result[24];                 /* update.md section 9, `lastResult`; "none" at start */
   char reported[SG_UPD_REPORT_MAX + 1]; /* the last body the hub service recorded (or refused with 400) */
@@ -71,7 +73,8 @@ typedef struct {
   int (*read_marker)(void *ctx, sg_upd_marker *m);
   int (*write_marker)(void *ctx, const sg_upd_marker *m);
   int (*remove_marker)(void *ctx);
-  void (*save_session)(void *ctx, const sg_upd_session *s);
+  /* 0 when the session is kept; -1 when it is not, and the run stops (SG_UPD_FAULT) before deciding anything more. */
+  int (*save_session)(void *ctx, const sg_upd_session *s);
   /* The platform. `install` writes the downloaded file to the slot that is not running and does not change the boot
    * target; it says which slot it wrote. `set_boot_target` makes that slot the target of one trial start. */
   int (*running_slot)(void *ctx, char out[SG_UPD_SLOT_MAX]);
@@ -99,6 +102,10 @@ typedef struct {
   uint32_t (*random)(void *ctx);
   /* The latest hint the display saw, -1 when there is none or it cannot be read. */
   int64_t (*hint)(void *ctx);
+  /* 1 when the file system of the updater's state has `bytes` free for this user. */
+  int (*room_for)(void *ctx, uint64_t bytes);
+  /* A line for the log: what went wrong or was left undone, never a secret. */
+  void (*log)(void *ctx, const char *line);
 } sg_upd_ops;
 
 /* What the device is, from its own image (update.md sections 5 and 10). */
@@ -108,6 +115,7 @@ typedef struct {
   const sg_release_key *keys;
   size_t key_count;
   uint32_t trial_s; /* the board's trial time, counted from the device's start on the boot clock */
+  int can_ask;      /* the device has its identity and a hub address: without them no attempt starts */
 } sg_upd_device;
 
 typedef enum {

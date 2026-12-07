@@ -169,7 +169,8 @@ jobs:
         run: |
           set -eu
           sudo apt-get update -qq && sudo apt-get install -y -qq libcurl4-openssl-dev libdrm-dev libasound2-dev libsystemd-dev pkg-config
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          # The updater's release keys are always named: the published test pair here.
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSG_RELEASE_KEYS="$PWD/release-keys/test.keys"
           cmake --build build -j"$(nproc)"
           ./build/shots
           ./build/view_leave_test
@@ -212,7 +213,7 @@ jobs:
         working-directory: boards/linux
         run: |
           set -eu
-          cmake -S . -B build-drm -DSG_BACKEND=drm -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build-drm -DSG_BACKEND=drm -DCMAKE_BUILD_TYPE=Release -DSG_RELEASE_KEYS="$PWD/release-keys/test.keys"
           cmake --build build-drm -j"$(nproc)" --target sg-display sg-cards sg-card sg-setup sg-update fail_dirsync
       - name: The card service's network door, tried from outside
         # Needs a clock the system calls synchronised: the service believes no request otherwise, and the test says so.

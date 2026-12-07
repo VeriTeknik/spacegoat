@@ -26,9 +26,24 @@ int sg_upd_slot_ok(const char *text) {
   return n > 0;
 }
 
-static void set_result(const sg_upd_ops *ops, sg_upd_session *s, const char *code) {
+/* Every change to the session is kept before the run goes on: a session that cannot be kept stops the run. */
+static int save(const sg_upd_ops *ops, const sg_upd_session *s) {
+  if (ops->save_session(ops->ctx, s) == 0) return 0;
+  ops->log(ops->ctx, "the session cannot be kept: nothing more is decided in this run");
+  return -1;
+}
+
+static int set_result(const sg_upd_ops *ops, sg_upd_session *s, const char *code) {
   snprintf(s->last_result, sizeof s->last_result, "%s", code);
-  ops->save_session(ops->ctx, s);
+  return save(ops, s);
+}
+
+/* A marker step whose result changes no decision is still said when it fails. */
+static void marker_step(const sg_upd_ops *ops, int result, const char *what) {
+  char line[96];
+  if (result == 0) return;
+  snprintf(line, sizeof line, "the switch marker could not be %s", what);
+  ops->log(ops->ctx, line);
 }
 
 /* Appends `text` at `at`; `cap` once it does not fit, and every later call keeps it there. */
@@ -76,23 +91,25 @@ size_t sg_upd_report_body(const sg_upd_device *dev, const sg_upd_values *v, cons
 
 /* A report when one is due (update.md section 9): after the first status answer since the device started, and again
  * whenever one of the seven values changes. One try per run; one not recorded is built afresh at a later run. */
-static void report_if_due(const sg_upd_ops *ops, const sg_upd_device *dev, const sg_upd_values *v, sg_upd_session *s) {
+static int report_if_due(const sg_upd_ops *ops, const sg_upd_device *dev, const sg_upd_values *v, sg_upd_session *s) {
   char body[SG_UPD_REPORT_MAX + 1];
   size_t len;
   sg_upd_answer a;
+  if (!dev->can_ask) return 0;
   if (!s->status_seen) {
-    if (!ops->status(ops->ctx)) return;
+    if (!ops->status(ops->ctx)) return 0;
     s->status_seen = 1;
-    ops->save_session(ops->ctx, s);
+    if (save(ops, s) != 0) return -1;
   }
   len = sg_upd_report_body(dev, v, s->last_result, body, sizeof body);
-  if (len == 0 || strcmp(body, s->reported) == 0) return;
+  if (len == 0 || strcmp(body, s->reported) == 0) return 0;
   a = ops->report(ops->ctx, body, len);
   /* 204: recorded. 400: this body breaks the contract and is never sent again as it is. */
   if (a.http_status == 204 || a.http_status == 400) {
     memcpy(s->reported, body, len + 1);
-    ops->save_session(ops->ctx, s);
+    if (save(ops, s) != 0) return -1;
   }
+  return 0;
 }
 
 /* ---- the start-up rule (update.md section 5) ---- */
@@ -130,17 +147,19 @@ static sg_upd_outcome start_up(const sg_upd_ops *ops, const sg_upd_device *dev, 
       v->last_failed = v->trying;
       v->trying = -1;
       if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
-      (void)ops->remove_marker(ops->ctx); /* one left behind belongs to no attempt: the next one removes it first */
-      set_result(ops, s, "rolled_back");
+      /* One left behind belongs to no attempt: the next one removes it first. */
+      marker_step(ops, ops->remove_marker(ops->ctx), "removed after a rollback");
+      if (set_result(ops, s, "rolled_back") != 0) return SG_UPD_FAULT;
     } else {
       v->trying = -1;
       if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
-      set_result(ops, s, "none");
+      if (set_result(ops, s, "none") != 0) return SG_UPD_FAULT;
     }
   }
+  /* Kept before anything else is decided: a second run in this boot that ran the rule again could take the switch
+   * of its own attempt for a failed trial. */
   s->start_done = 1;
-  ops->save_session(ops->ctx, s);
-  return SG_UPD_DONE;
+  return save(ops, s) == 0 ? SG_UPD_DONE : SG_UPD_FAULT;
 }
 
 /* ---- confirming a release on trial (update.md section 5) ---- */
@@ -156,17 +175,16 @@ static sg_upd_outcome confirm(const sg_upd_ops *ops, const sg_upd_device *dev, s
         v->trying = -1;
         if (v->last_failed >= 0 && v->last_failed < v->confirmed) v->last_failed = -1;
         if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
-        (void)ops->remove_marker(ops->ctx);
-        set_result(ops, s, "installed");
-        return SG_UPD_DONE;
+        marker_step(ops, ops->remove_marker(ops->ctx), "removed after confirming");
+        return set_result(ops, s, "installed") == 0 ? SG_UPD_DONE : SG_UPD_FAULT;
       }
     }
     now = ops->now_s(ops->ctx);
     if (now >= dev->trial_s) {
       /* The trial time is over: the device starts again, and the platform returns to the previous image. */
       s->restart_pending = 1;
-      ops->save_session(ops->ctx, s);
-      (void)ops->restart(ops->ctx);
+      (void)save(ops, s); /* the restart is asked for either way: the platform returns to the previous image */
+      if (ops->restart(ops->ctx) != 0) ops->log(ops->ctx, "the restart at the end of the trial time could not be asked for");
       return SG_UPD_RESTARTED;
     }
     ops->sleep_s(ops->ctx, (uint32_t)(dev->trial_s - now < wait ? dev->trial_s - now : wait));
@@ -291,9 +309,18 @@ static dl_result fetch(const sg_upd_ops *ops, const sg_release_manifest *m) {
   d.ops = ops;
   d.size = m->size;
   sg_hex(sha, m->sha256, 32);
-  if (ops->part_open(ops->ctx, sha, &d.held) != 0) return DL_ABANDON;
+  if (ops->part_open(ops->ctx, sha, &d.held) != 0) {
+    ops->log(ops->ctx, "the file to download into cannot be opened: the download is abandoned");
+    return DL_ABANDON;
+  }
+  /* Room for what is still to come, and a margin, or no request at all. */
+  if (d.held < d.size && !ops->room_for(ops->ctx, d.size - d.held + SG_UPD_SPACE_MARGIN)) {
+    ops->log(ops->ctx, "not enough free space for the release: the download is abandoned");
+    return DL_ABANDON;
+  }
   for (;;) {
     int whole;
+    uint64_t before;
     /* A file already as long as the manifest says is checked before any further request. */
     if (d.held == d.size) return check_whole(ops, m, d.held);
     if (d.held > d.size) {
@@ -303,8 +330,14 @@ static dl_result fetch(const sg_upd_ops *ops, const sg_release_manifest *m) {
     d.asked = d.held > 0 ? (int64_t)d.held : -1;
     d.kind = ANS_NONE;
     d.over = d.write_failed = 0;
+    before = d.held;
     whole = ops->artifact(ops->ctx, sha, d.asked, &sink, &d);
-    if (d.write_failed) return DL_ABANDON;
+    if (d.write_failed) {
+      ops->log(ops->ctx, "the downloaded bytes cannot be written: the download is abandoned");
+      return DL_ABANDON;
+    }
+    /* Bytes added: the waits start again from the shortest. */
+    if (d.held > before) b.next_s = 0;
     switch (d.kind) {
       case ANS_BAD: return DL_BAD;
       case ANS_ABANDON: return DL_ABANDON;
@@ -334,44 +367,61 @@ static dl_result fetch(const sg_upd_ops *ops, const sg_release_manifest *m) {
 
 /* ---- installing (update.md section 5) ---- */
 
-static sg_upd_outcome install(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_session *s, int64_t counter, int *installed) {
+/* trying emptied after an install that does not go ahead: written, then lastResult none. */
+static sg_upd_outcome give_up_trying(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_session *s) {
+  v->trying = -1;
+  if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
+  return set_result(ops, s, "none") == 0 ? SG_UPD_DONE : SG_UPD_FAULT;
+}
+
+static sg_upd_outcome install(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_session *s, int64_t counter) {
   char slot[SG_UPD_SLOT_MAX], running[SG_UPD_SLOT_MAX];
   sg_upd_marker m;
   int r;
-  *installed = 0;
   /* 1. The file to the slot that is not running. */
   r = ops->install(ops->ctx, slot);
   ops->part_remove(ops->ctx);
-  if (r != 0 || !sg_upd_slot_ok(slot) || ops->running_slot(ops->ctx, running) != 0 || strcmp(slot, running) == 0) return SG_UPD_DONE;
+  if (r != 0 || !sg_upd_slot_ok(slot) || ops->running_slot(ops->ctx, running) != 0 || strcmp(slot, running) == 0) {
+    ops->log(ops->ctx, "the installer did not write the other slot");
+    return SG_UPD_DONE;
+  }
   /* 2. No marker of an earlier attempt, then trying. */
-  if (ops->remove_marker(ops->ctx) != 0) return SG_UPD_DONE;
+  if (ops->remove_marker(ops->ctx) != 0) {
+    ops->log(ops->ctx, "the switch marker of an earlier attempt cannot be removed: nothing is switched");
+    return SG_UPD_DONE;
+  }
   v->trying = counter;
   if (ops->write_values(ops->ctx, v) != 0) {
     v->trying = -1;
     return SG_UPD_FAULT;
   }
+  /* Kept before the boot target changes: a run in this boot that came after the switch (this one killed before it
+   * could restart) asks for the restart and decides nothing. One that cannot be kept stops here, unswitched. */
+  s->restart_pending = 1;
+  if (save(ops, s) != 0) {
+    s->restart_pending = 0;
+    (void)give_up_trying(ops, v, s);
+    return SG_UPD_FAULT;
+  }
   /* 3. The boot target, for one trial start. */
   if (ops->set_boot_target(ops->ctx, slot) != 0) {
-    v->trying = -1;
-    if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
-    set_result(ops, s, "none");
+    ops->log(ops->ctx, "the boot target could not be switched");
+    s->restart_pending = 0;
+    if (give_up_trying(ops, v, s) != SG_UPD_DONE) return SG_UPD_FAULT;
     return SG_UPD_DONE;
   }
   /* 4. The marker, at once. One that cannot be written leaves a failed trial unrecorded, which errs toward retrying. */
   snprintf(m.slot, sizeof m.slot, "%s", slot);
   m.counter = counter;
-  (void)ops->write_marker(ops->ctx, &m);
+  marker_step(ops, ops->write_marker(ops->ctx, &m), "written after the switch");
   /* 5. Start again. */
-  s->restart_pending = 1;
-  ops->save_session(ops->ctx, s);
-  *installed = 1;
-  (void)ops->restart(ops->ctx);
+  if (ops->restart(ops->ctx) != 0) ops->log(ops->ctx, "the restart could not be asked for: the next run asks again");
   return SG_UPD_RESTARTED;
 }
 
 /* ---- one attempt (update.md section 6) ---- */
 
-static sg_upd_outcome attempt(const sg_upd_ops *ops, const sg_upd_device *dev, sg_upd_values *v, sg_upd_session *s, int *installed) {
+static sg_upd_outcome attempt(const sg_upd_ops *ops, const sg_upd_device *dev, sg_upd_values *v, sg_upd_session *s) {
   uint8_t envelope[SG_RELEASE_ENVELOPE_MAX + 1];
   backoff b = {0};
   sg_upd_answer a;
@@ -379,7 +429,6 @@ static sg_upd_outcome attempt(const sg_upd_ops *ops, const sg_upd_device *dev, s
   sg_release_manifest m;
   sg_release_result result;
   dl_result got;
-  *installed = 0;
   for (;;) {
     a = ops->release(ops->ctx, envelope, SG_RELEASE_ENVELOPE_MAX);
     if (a.http_status == 200) break;
@@ -394,16 +443,15 @@ static sg_upd_outcome attempt(const sg_upd_ops *ops, const sg_upd_device *dev, s
   rd.last_failed = v->last_failed;
   result = sg_release_check(envelope, a.body_len > SG_RELEASE_ENVELOPE_MAX ? SG_RELEASE_ENVELOPE_MAX + 1 : a.body_len, &rd, dev->keys,
                             dev->key_count, &m);
-  set_result(ops, s, sg_release_result_code(result));
+  if (set_result(ops, s, sg_release_result_code(result)) != 0) return SG_UPD_FAULT;
   if (result != SG_REL_OK) return SG_UPD_DONE;
   got = fetch(ops, &m);
   if (got == DL_BAD) {
     ops->part_remove(ops->ctx);
-    set_result(ops, s, "bad_artifact");
-    return SG_UPD_DONE;
+    return set_result(ops, s, "bad_artifact") == 0 ? SG_UPD_DONE : SG_UPD_FAULT;
   }
   if (got == DL_ABANDON) return SG_UPD_DONE;
-  return install(ops, v, s, m.counter, installed);
+  return install(ops, v, s, m.counter);
 }
 
 static int hint_wanted(const sg_upd_values *v, int64_t hint) {
@@ -413,9 +461,9 @@ static int hint_wanted(const sg_upd_values *v, int64_t hint) {
 sg_upd_outcome sg_upd_run(const sg_upd_ops *ops, const sg_upd_device *dev, sg_upd_session *s) {
   sg_upd_values v;
   sg_upd_outcome out;
-  /* The device was asked to start again in this boot: nothing is decided before it has. */
+  /* The device was asked to start again in this boot, or was about to be: nothing is decided before it has. */
   if (s->restart_pending) {
-    (void)ops->restart(ops->ctx);
+    if (ops->restart(ops->ctx) != 0) ops->log(ops->ctx, "the restart could not be asked for");
     return SG_UPD_RESTARTED;
   }
   out = start_up(ops, dev, &v, s);
@@ -424,22 +472,24 @@ sg_upd_outcome sg_upd_run(const sg_upd_ops *ops, const sg_upd_device *dev, sg_up
     out = confirm(ops, dev, &v, s);
     if (out != SG_UPD_DONE) return out;
   }
-  report_if_due(ops, dev, &v, s);
+  if (report_if_due(ops, dev, &v, s) != 0) return SG_UPD_FAULT;
   for (;;) {
     int64_t hint = ops->hint(ops->ctx);
-    int installed;
     uint64_t now = ops->now_s(ops->ctx);
     if (!hint_wanted(&v, hint)) break;
     if (hint == s->wait_counter && now < s->wait_until_s) break;
-    out = attempt(ops, dev, &v, s, &installed);
+    if (!dev->can_ask) {
+      ops->log(ops->ctx, "a release is hinted, but without the device's identity or a hub address nothing is asked");
+      break;
+    }
+    out = attempt(ops, dev, &v, s);
     /* After an installation the report waits for the new start: the restart is already asked for. */
     if (out == SG_UPD_RESTARTED || out == SG_UPD_FAULT) return out;
     /* Ended without an installation: the same counter is not asked about for 60 minutes. A hint seen meanwhile is
      * judged now, by the same rules. */
     s->wait_counter = hint;
     s->wait_until_s = ops->now_s(ops->ctx) + SG_UPD_SAME_HINT_WAIT_S;
-    ops->save_session(ops->ctx, s);
-    report_if_due(ops, dev, &v, s);
+    if (save(ops, s) != 0 || report_if_due(ops, dev, &v, s) != 0) return SG_UPD_FAULT;
   }
   return SG_UPD_DONE;
 }

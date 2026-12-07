@@ -32,6 +32,7 @@
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <sys/random.h>
 #include <unistd.h>
@@ -66,14 +67,16 @@ static struct {
 
 /* ---- small readers ---- */
 
-/* A whole small file into `out` (NUL-terminated); its length, or -1. Not followed if a link, not waited for if a pipe. */
-static ssize_t read_small(int dir_fd, const char *path, char *out, size_t cap) {
+/* A whole small file into `out` (NUL-terminated); its length, or -1. Not followed if a link, not waited for if a pipe;
+ * with `own` set, refused unless it is this user's and no one else can write it. */
+static ssize_t read_small_as(int dir_fd, const char *path, char *out, size_t cap, int own) {
   struct stat st;
   size_t got = 0;
   int fd = dir_fd >= 0 ? openat(dir_fd, path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
                        : open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
   if (fd < 0) return -1;
-  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || (size_t)st.st_size >= cap) {
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || (size_t)st.st_size >= cap ||
+      (own && (st.st_uid != geteuid() || (st.st_mode & 022) != 0))) {
     close(fd);
     return -1;
   }
@@ -88,6 +91,8 @@ static ssize_t read_small(int dir_fd, const char *path, char *out, size_t cap) {
   out[got] = 0;
   return (ssize_t)got;
 }
+
+static ssize_t read_small(int dir_fd, const char *path, char *out, size_t cap) { return read_small_as(dir_fd, path, out, cap, 0); }
 
 /* Digits only, no leading zero, `min` to 2^53 - 1. */
 static int parse_counter(const char *s, size_t len, int64_t min, int64_t *out) {
@@ -203,9 +208,22 @@ static int write_session(const sg_upd_session *s) {
   return n > 0 && (size_t)n < sizeof text && sg_upd_file_write(u.run_fd, "session", text, (size_t)n) == 0 ? 0 : -1;
 }
 
-static void save_session(void *ctx, const sg_upd_session *s) {
+static int save_session(void *ctx, const sg_upd_session *s) {
   (void)ctx;
-  if (write_session(s) != 0) fprintf(stderr, "sg-update: the session could not be written\n");
+  return write_session(s);
+}
+
+static void log_line(void *ctx, const char *line) {
+  (void)ctx;
+  fprintf(stderr, "sg-update: %s\n", line);
+}
+
+/* Room on the state's file system for this user. */
+static int room_for(void *ctx, uint64_t bytes) {
+  struct statvfs fs;
+  (void)ctx;
+  if (fstatvfs(u.state_fd, &fs) != 0) return 0;
+  return (uint64_t)fs.f_bavail >= bytes / (fs.f_frsize ? fs.f_frsize : 1) + 1;
 }
 
 /* 0 read, 1 absent (a new start), -1 unreadable. */
@@ -220,7 +238,7 @@ static int load_session(sg_upd_session *s) {
   sg_upd_session_init(s);
   /* Absent only when there is no such name at all: anything else that cannot be read is not a new start. */
   if (fstatat(u.run_fd, "session", &st, AT_SYMLINK_NOFOLLOW) != 0) return errno == ENOENT ? 1 : -1;
-  n = read_small(u.run_fd, "session", text, sizeof text);
+  n = read_small_as(u.run_fd, "session", text, sizeof text, 1);
   if (n < 0) return -1;
   if (sscanf(text, "start_done %d\nrestart_pending %d\nstatus_seen %d\nlast_result %23s\nwait %lld %llu\nclock_base %llu\n", &a, &b, &c, last,
              &wait_counter, &wait_until, &base) != 7)
@@ -363,9 +381,14 @@ static int artifact(void *ctx, const char *sha, int64_t start, const sg_upd_sink
 /* ---- the downloaded file, `<sha256>.part` under --state ---- */
 
 static void drop_other_parts(const char *keep) {
-  DIR *d = opendir(u.state_dir);
+  int fd = dup(u.state_fd);
+  DIR *d = fd >= 0 ? fdopendir(fd) : NULL;
   struct dirent *e;
-  if (!d) return;
+  if (!d) {
+    if (fd >= 0) close(fd);
+    return;
+  }
+  rewinddir(d);
   while ((e = readdir(d)) != NULL) {
     size_t n = strlen(e->d_name);
     if (n > 5 && strcmp(e->d_name + n - 5, ".part") == 0 && (!keep || strcmp(e->d_name, keep) != 0)) unlinkat(u.state_fd, e->d_name, 0);
@@ -380,7 +403,20 @@ static int part_open(void *ctx, const char *sha, uint64_t *held) {
   snprintf(u.part_name, sizeof u.part_name, "%s.part", sha);
   /* A file of another release is never continued into this one. */
   drop_other_parts(u.part_name);
-  u.part_fd = openat(u.state_fd, u.part_name, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+  /* One left from an earlier run is continued only when it is a plain file of this user's alone, mode 0600, with no
+   * other name: anything else is removed and the download starts again. */
+  u.part_fd = openat(u.state_fd, u.part_name, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (u.part_fd >= 0 && (fstat(u.part_fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 07777) != 0600 ||
+                         st.st_nlink != 1)) {
+    close(u.part_fd);
+    u.part_fd = -1;
+    fprintf(stderr, "sg-update: a downloaded file that is not this user's alone was removed\n");
+    if (unlinkat(u.state_fd, u.part_name, 0) != 0) return -1;
+  } else if (u.part_fd < 0 && errno != ENOENT) {
+    /* A link or something that cannot be opened: removed, never followed. */
+    if (unlinkat(u.state_fd, u.part_name, 0) != 0 && unlinkat(u.state_fd, u.part_name, AT_REMOVEDIR) != 0) return -1;
+  }
+  if (u.part_fd < 0) u.part_fd = openat(u.state_fd, u.part_name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
   if (u.part_fd < 0 || fstat(u.part_fd, &st) != 0 || !S_ISREG(st.st_mode) || lseek(u.part_fd, 0, SEEK_END) < 0) return -1;
   *held = (uint64_t)st.st_size;
   return 0;
@@ -443,7 +479,7 @@ static int usage(const char *self) {
 int main(int argc, char **argv) {
   static const sg_upd_ops ops = {NULL, read_values, write_values, read_marker, write_marker, remove_marker, save_session, running_slot,
                                  install, set_boot_target, mark_good, restart, status, release, report, artifact, part_open, part_reset,
-                                 part_append, part_sha256, part_remove, now_s, sleep_s, random32, hint};
+                                 part_append, part_sha256, part_remove, now_s, sleep_s, random32, hint, room_for, log_line};
   const char *image = "/etc/spacegoat/image", *config = "/etc/spacegoat/display.conf", *identity = getenv("CREDENTIALS_DIRECTORY");
   const char *hub = NULL, *ca = NULL, *platform = NULL;
   sg_upd_session session;
@@ -465,7 +501,12 @@ int main(int argc, char **argv) {
     else if (strcmp(k, "--config") == 0) config = v;
     else if (strcmp(k, "--hub") == 0) hub = v;
     else if (strcmp(k, "--ca") == 0) ca = v;
-    else if (strcmp(k, "--trial-seconds") == 0) trial_s = strtol(v, NULL, 10);
+    else if (strcmp(k, "--trial-seconds") == 0) {
+      char *end = NULL;
+      errno = 0;
+      trial_s = strtol(v, &end, 10);
+      if (errno != 0 || end == v || *end != 0) return usage(argv[0]);
+    }
 #ifdef SG_UPDATE_STANDIN
     else if (strcmp(k, "--platform") == 0) platform = v;
 #endif
@@ -490,14 +531,17 @@ int main(int argc, char **argv) {
     fprintf(stderr, "sg-update: %s is missing or not this user's alone to write\n", u.state_dir);
     return 1;
   }
-  u.state_fd = open(u.state_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  /* The directory as it was checked, for everything kept in it. */
+  u.state_fd = sg_upd_state_dir_fd();
   /* One run at a time: a second one finds the first in its attempt and leaves (update.md section 6). */
-  if (u.state_fd < 0) return 1;
   if (flock(u.state_fd, LOCK_EX | LOCK_NB) != 0) return 0;
-  u.run_fd = open(u.run_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-  if (u.run_fd < 0) {
-    fprintf(stderr, "sg-update: %s is missing\n", u.run_dir);
-    return 1;
+  {
+    struct stat st;
+    u.run_fd = open(u.run_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (u.run_fd < 0 || fstat(u.run_fd, &st) != 0 || st.st_uid != geteuid() || (st.st_mode & 022) != 0) {
+      fprintf(stderr, "sg-update: %s is missing or not this user's alone to write\n", u.run_dir);
+      return 1;
+    }
   }
   r = load_session(&session);
   if (r < 0) {
@@ -518,6 +562,8 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
+  fprintf(stderr, "sg-update: release keys: the %s set (%s, %s)\n", SG_RELEASE_KEYS_TEST ? "TEST" : "release", sg_release_keys[0].key_id,
+          sg_release_keys[1].key_id);
   if (sg_upd_platform_open(&u.platform, platform) != 0) {
     fprintf(stderr, "sg-update: the platform cannot be reached\n");
     return 1;
@@ -530,11 +576,13 @@ int main(int argc, char **argv) {
   dev.keys = sg_release_keys;
   dev.key_count = 2;
   dev.trial_s = (uint32_t)trial_s;
+  dev.can_ask = u.have_identity && u.hub.origin[0] != 0;
   out = sg_upd_run(&ops, &dev, &session);
-  save_session(NULL, &session);
+  if (write_session(&session) != 0) fprintf(stderr, "sg-update: the session could not be kept at the end of the run\n");
   if (u.part_fd >= 0) close(u.part_fd);
   sg_upd_platform_close(&u.platform);
   sg_identity_wipe(&u.id);
+  sg_upd_state_close();
   fprintf(stderr, "sg-update: %s, lastResult %s\n", out == SG_UPD_DONE ? "done" : out == SG_UPD_RESTARTED ? "restart" : "storage fault",
           session.last_result);
   return out == SG_UPD_FAULT ? 1 : 0;

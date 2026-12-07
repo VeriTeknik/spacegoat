@@ -304,7 +304,9 @@ def complete_local_file(build, home):
         dev = Device(build, home)
         hub = Hub(dev.home, dev.public_key)
         dev.put(dev.hint, b"12")
-        dev.put(os.path.join(dev.state, SHA + ".part"), data)
+        part = os.path.join(dev.state, SHA + ".part")
+        dev.put(part, data)
+        os.chmod(part, 0o600)
         dev.run(hub)
         check("a whole local file (%s) is judged with no artifact request" % result, hub.artifact_requests() == [])
         if result == "installed":
@@ -312,6 +314,44 @@ def complete_local_file(build, home):
         else:
             check("... and refused", dev.calls() == [] and hub.reports[-1]["lastResult"] == "bad_artifact")
         hub.close()
+
+
+def foreign_part(build, home):
+    # A downloaded file left by an earlier run is continued only when it is this user's alone (mode 0600, one name):
+    # one readable by others, or with a second name, is removed and the file is downloaded again.
+    for what in ("mode 0644", "a second name"):
+        dev = Device(build, home)
+        hub = Hub(dev.home, dev.public_key)
+        dev.put(dev.hint, b"12")
+        part = os.path.join(dev.state, SHA + ".part")
+        dev.put(part, ARTIFACT)
+        if what == "mode 0644":
+            os.chmod(part, 0o644)
+        else:
+            os.chmod(part, 0o600)
+            os.link(part, os.path.join(dev.home, "other-name"))
+        dev.run(hub)
+        check("a downloaded file with %s is not used: it is downloaded again" % what, hub.artifact_requests() == [None])
+        check("... and installed from the new download", dev.read("platform", "slot-rootfs.1") == ARTIFACT)
+        if what == "a second name":
+            check("... the other name is left as it was", dev.read("other-name") == ARTIFACT)
+        hub.close()
+
+
+def command_line(build, home):
+    dev = Device(build, home)
+    hub = Hub(dev.home, dev.public_key)
+    for bad in ("600x", "", "59", "86401", "99999999999999999999"):
+        args = [os.path.join(build, "sg-update-standin"), "--state", dev.state, "--run", dev.run_dir, "--hint", dev.hint, "--identity",
+                dev.identity, "--image", dev.image, "--hub", hub.origin, "--ca", hub.ca, "--platform", dev.platform, "--trial-seconds", bad]
+        check("--trial-seconds %r is refused" % bad, subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 2)
+    # No identity: a hint starts nothing, and the run says why.
+    shutil.rmtree(dev.identity)
+    dev.put(dev.hint, b"12")
+    dev.run(hub)
+    check("without the device's identity a hint asks nothing", hub.asked == [] and "nothing is asked" in dev.last_stderr)
+    check("the run says which release key set it carries", "release keys: the TEST set" in dev.last_stderr)
+    hub.close()
 
 
 def boot_target_fails(build, home):
@@ -367,6 +407,8 @@ def main():
         complete_local_file(build, home)
         boot_target_fails(build, home)
         same_boot(build, home)
+        foreign_part(build, home)
+        command_line(build, home)
     finally:
         shutil.rmtree(home, ignore_errors=True)
     print("%d failed" % failures if failures else "all passed")

@@ -15,6 +15,9 @@
  * directory of this user's that no one else can write. 0 or -1. */
 int sg_upd_state_open(const char *dir);
 void sg_upd_state_close(void);
+/* The directory as it was checked when opened, for every other file the updater keeps in it: nothing is opened again
+ * by its path. -1 when it is not open. */
+int sg_upd_state_dir_fd(void);
 
 /* 0 found, 1 absent, -1 a fault (not a plain file of this user's, unreadable, or not of the form). */
 int sg_upd_state_read(sg_upd_values *v);

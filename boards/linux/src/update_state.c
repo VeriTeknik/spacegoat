@@ -27,6 +27,8 @@ int sg_upd_state_open(const char *dir) {
   return 0;
 }
 
+int sg_upd_state_dir_fd(void) { return dir_fd; }
+
 void sg_upd_state_close(void) {
   if (dir_fd >= 0) close(dir_fd);
   dir_fd = -1;
