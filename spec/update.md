@@ -338,6 +338,8 @@ A device has at most one report out at a time, and a report always carries the s
 | `429`, `503`, anything else | Not now |
 
 The hub service records the report and shows it.
+Reports can arrive out of order (a report that timed out may still land after the one built afresh), so the hub service never lowers a device's stored `confirmed` or `lastFailed`: for each it keeps the greater of the stored and the reported value (an empty `lastFailed` is less than any counter), and it takes the other fields from the report it received last.
+No legitimate report lowers either value: `confirmed` only rises (a hand flash only raises it, section 5), and a device empties `lastFailed` only when `confirmed` rises past it, so the hub service reads a stored `lastFailed` at or below the stored `confirmed` as empty.
 It is the device's own claim, and the hub service trusts it for nothing but display, the statistics of a staged rollout, and the choice of which of the device's own signed releases to offer and hint (sections 6 and 7).
 A device that reports falsely there can only withhold updates from itself: whatever it is offered, it still judges by section 4.
 
