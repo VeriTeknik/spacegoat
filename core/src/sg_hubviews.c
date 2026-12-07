@@ -90,52 +90,6 @@ static int walk_object(cursor *c, int what) {
 
 /* ---- ids, compared as the text they decode to ---- */
 
-static unsigned hex4(const char *p) {
-  unsigned v = 0;
-  int i;
-  for (i = 0; i < 4; i++) {
-    char ch = p[i];
-    v = v * 16u + (unsigned)(ch <= '9' ? ch - '0' : (ch | 0x20) - 'a' + 10);
-  }
-  return v;
-}
-
-/* The next code point of a string token that raw_string accepted, its escapes decoded (a pair of surrogates is
- * one code point); the body is UTF-8, so a byte above 0x7f starts a whole sequence. */
-static unsigned long next_point(const char **at_p, const char *end) {
-  const unsigned char *p = (const unsigned char *)*at_p;
-  unsigned long cp;
-  if (*p == '\\') {
-    char e = (char)p[1];
-    if (e != 'u') {
-      *at_p += 2;
-      switch (e) {
-        case 'b': return 8;
-        case 'f': return 12;
-        case 'n': return 10;
-        case 'r': return 13;
-        case 't': return 9;
-        default: return (unsigned char)e;
-      }
-    }
-    cp = hex4((const char *)p + 2);
-    *at_p += 6;
-    if (cp >= 0xd800 && cp <= 0xdbff && end - *at_p >= 6 && (*at_p)[0] == '\\' && (*at_p)[1] == 'u') {
-      unsigned long low = hex4(*at_p + 2);
-      if (low >= 0xdc00 && low <= 0xdfff) {
-        *at_p += 6;
-        return 0x10000ul + ((cp - 0xd800ul) << 10) + (low - 0xdc00ul);
-      }
-    }
-    return cp;
-  }
-  if (*p < 0x80) { *at_p += 1; return *p; }
-  if (*p < 0xe0) { *at_p += 2; return ((unsigned long)(p[0] & 0x1f) << 6) | (p[1] & 0x3f); }
-  if (*p < 0xf0) { *at_p += 3; return ((unsigned long)(p[0] & 0x0f) << 12) | ((unsigned long)(p[1] & 0x3f) << 6) | (p[2] & 0x3f); }
-  *at_p += 4;
-  return ((unsigned long)(p[0] & 0x07) << 18) | ((unsigned long)(p[1] & 0x3f) << 12) | ((unsigned long)(p[2] & 0x3f) << 6) | (p[3] & 0x3f);
-}
-
 typedef struct { const char *p; size_t len; } raw_text;
 
 static int same_text(raw_text a, raw_text b) {

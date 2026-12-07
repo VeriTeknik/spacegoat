@@ -13,8 +13,9 @@ That is what lets all of it run on a host, against the vectors published in [`sp
 | `sg_identity_from_seed`, `sg_sign_request` | The device key and the request signature |
 | `sg_pairing_code`, `sg_fingerprint` | The code a device shows and the fingerprint of its key |
 | `sg_enroll_*` | Asking to be paired: when to ask, what each answer means, what the screen should say |
+| `sg_release_check`, `sg_release_artifact_ok` | The release check of [`spec/update.md`](../spec/update.md): a release envelope judged as its section 4 says, and the downloaded file after `ok` |
 
-Everything is declared in [`include/sg/core.h`](include/sg/core.h).
+Everything is declared in [`include/sg/core.h`](include/sg/core.h), the release check in [`include/sg/release.h`](include/sg/release.h).
 
 ## Build and test
 
@@ -24,7 +25,7 @@ make test-san   # the same under the address and undefined-behaviour sanitizers
 ```
 
 A C99 compiler, `make` and `python3` are enough.
-`tests/gen_vectors.py` turns `spec/vectors/device-signing.json` into a header, so the tests need no JSON library.
+`tests/gen_vectors.py` turns `spec/vectors/device-signing.json` and the other vector files the tests use (`update.json` among them) into headers, so the tests need no JSON library.
 
 ## What a board must provide
 
@@ -39,3 +40,4 @@ A C99 compiler, `make` and `python3` are enough.
 `third_party/monocypher/` is Monocypher 4.0.3, unmodified, under its own licence (`LICENCE.md` there).
 `SHA256SUMS` lists the digests of the files as released; CI also fetches the release archive, checks its pinned digest and compares the files with it byte for byte.
 Monocypher has no SHA-256, so `src/sg_sha256.c` is this project's own, checked against the examples of FIPS 180-4.
+Monocypher's signature check is cofactored, and the release contract asks for the cofactorless one (R compared byte for byte with the encoding of [S]B - [k]A), so `src/sg_release.c` verifies release signatures with group arithmetic of its own, taking only SHA-512 and the reduction mod L from Monocypher.

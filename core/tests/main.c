@@ -19,6 +19,7 @@ int main(void) {
   test_rotation();
   test_shapes();
   test_face();
+  test_release();
   printf("%d checks, %d failed\n", t_checked, t_failed);
   return t_failed ? 1 : 0;
 }
