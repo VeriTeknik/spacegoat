@@ -21,9 +21,13 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
 }
 
 lv_display_t *sg_backend_headless(int32_t width, int32_t height, uint8_t *rgb) {
-  lv_display_t *disp = lv_display_create(width, height);
-  target *t = malloc(sizeof *t);
-  void *buf = malloc((size_t)width * (size_t)height * 4u);
+  lv_display_t *disp;
+  target *t;
+  void *buf;
+  if (width < 1 || height < 1 || width > SG_UI_SIDE_MAX || height > SG_UI_SIDE_MAX) return NULL;
+  disp = lv_display_create(width, height);
+  t = malloc(sizeof *t);
+  buf = malloc((size_t)width * (size_t)height * 4u);
   if (!disp || !t || !buf) return NULL;
   t->w = width;
   t->h = height;

@@ -8,15 +8,21 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_random.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "sg/core.h"
+#include "wifi_pair.h"
 
 static const char *TAG = "sg_setup";
 #define BODY_MAX 1024
+/* The whole body, however it is split, must arrive within this. Each read waits at most recv_wait_timeout; without
+ * a limit on the sum, a client sending a byte every few seconds would hold the only server task, and with it the
+ * closing of the setup network, for over an hour. */
+#define BODY_DEADLINE_US (10 * 1000000LL)
 #define MAX_NETWORKS 20
 #define AP_ADDR_TEXT "192.168.4.1"
 
@@ -26,6 +32,9 @@ static volatile bool dns_run;
 static SemaphoreHandle_t lock;
 static sg_setup_result pending;
 static bool have_pending, show_failed;
+/* A network was accepted in this opening. The first one that got the "saved" page is the one tried: a later one,
+ * from a second phone, is refused rather than put in its place. */
+static bool submitted;
 static char token[65];
 static char networks[MAX_NETWORKS][SG_SETUP_SSID_MAX];
 static int network_count;
@@ -201,7 +210,8 @@ static esp_err_t page_get(httpd_req_t *req) {
   }
   httpd_resp_sendstr_chunk(req,
       "</datalist><label for=\"p\">Parola / Password</label>"
-      "<input id=\"p\" name=\"pass\" type=\"password\" maxlength=\"63\" autocomplete=\"off\">"
+      "<input id=\"p\" name=\"pass\" type=\"password\" maxlength=\"64\" autocomplete=\"off\">"
+      "<p class=\"h\">8 ile 63 karakter ya da 64 haneli onaltılık anahtar. / 8 to 63 characters, or a 64-digit hexadecimal key.</p>"
       "<label for=\"l\">Dil / Language</label><select id=\"l\" name=\"lang\"><option value=\"tr\">Türkçe</option>"
       "<option value=\"en\">English</option></select><button type=\"submit\">Kaydet / Save</button></form></body></html>");
   return httpd_resp_sendstr_chunk(req, NULL);
@@ -224,6 +234,7 @@ static esp_err_t save_post(httpd_req_t *req) {
   static char body[BODY_MAX + 1];
   char type[64] = "", sent_token[80], ssid[SG_SETUP_SSID_MAX], pass[65], lang[8];
   size_t got = 0;
+  int64_t until = esp_timer_get_time() + BODY_DEADLINE_US;
   int ssid_len, pass_len, i;
   esp_err_t result;
 
@@ -234,6 +245,8 @@ static esp_err_t save_post(httpd_req_t *req) {
     int n = httpd_req_recv(req, body + got, req->content_len - got);
     if (n <= 0) { sg_wipe(body, sizeof body); return ESP_FAIL; }
     got += (size_t)n;
+    /* Checked after every receive, the last one too: a body whose last bytes came after the deadline is refused. */
+    if (esp_timer_get_time() > until) { sg_wipe(body, sizeof body); return ESP_FAIL; }
   }
   body[got] = 0;
   if (!own_host(req) || !own_origin(req)) { sg_wipe(body, sizeof body); return refuse(req, "403 Forbidden", "forbidden"); }
@@ -261,11 +274,9 @@ static esp_err_t save_post(httpd_req_t *req) {
   for (i = 0; result == ESP_OK && i < ssid_len; i++) {
     if ((unsigned char)ssid[i] < 0x20 || ssid[i] == 0x7f) result = ESP_FAIL;
   }
-  /* A WPA2 passphrase is 8 to 63 printable ASCII characters; empty means an open network. */
-  if (pass_len != 0 && (pass_len < 8 || pass_len > 63)) result = ESP_FAIL;
-  for (i = 0; result == ESP_OK && i < pass_len; i++) {
-    if (pass[i] < 0x20 || pass[i] > 0x7e) result = ESP_FAIL;
-  }
+  /* A WPA2 passphrase of 8 to 63 printable ASCII characters, or its raw key in 64 hexadecimal digits; empty means
+   * an open network. */
+  if (!sg_wifi_password_ok(pass, (size_t)pass_len)) result = ESP_FAIL;
   if (strcmp(lang, "tr") != 0 && strcmp(lang, "en") != 0) result = ESP_FAIL;
   if (result != ESP_OK) {
     sg_wipe(pass, sizeof pass);
@@ -273,6 +284,22 @@ static esp_err_t save_post(httpd_req_t *req) {
   }
 
   xSemaphoreTake(lock, portMAX_DELAY);
+  if (submitted) {
+    xSemaphoreGive(lock);
+    sg_wipe(pass, sizeof pass);
+    /* In both languages, as every other page of the form: the person at this phone did nothing wrong. */
+    common_headers(req);
+    no_referrer(req);
+    httpd_resp_set_status(req, "409 Conflict");
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_sendstr_chunk(req, PAGE_HEAD);
+    httpd_resp_sendstr_chunk(req, "<p>Bu cihaz bir ağı zaten aldı ve onu deniyor; sonucu cihazın ekranında görürsünüz. "
+                                  "Başka bir ağ için kurulum ağı yeniden açılınca tekrar deneyin.</p>"
+                                  "<p>This device already took a network and is trying it; its screen shows the result. "
+                                  "For another network, try again when the setup network opens again.</p></body></html>");
+    return httpd_resp_sendstr_chunk(req, NULL);
+  }
+  submitted = true;
   memset(&pending, 0, sizeof pending);
   memcpy(pending.ssid, ssid, (size_t)ssid_len);
   memcpy(pending.password, pass, (size_t)pass_len);
@@ -388,6 +415,7 @@ esp_err_t sg_setup_open(const char *name, const char *password, bool failed) {
   if (strlen(name) > 32 || strlen(password) < 8 || strlen(password) > 63) return ESP_ERR_INVALID_ARG;
   show_failed = failed;
   have_pending = false;
+  submitted = false;
   esp_fill_random(raw, sizeof raw);
   sg_hex(token, raw, sizeof raw);
 

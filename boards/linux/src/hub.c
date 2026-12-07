@@ -3,6 +3,7 @@
 
 #include <ctype.h>
 #include <curl/curl.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,7 +51,8 @@ static size_t on_body(char *data, size_t size, size_t count, void *ctx) {
   return n;
 }
 
-/* Retry-After as a number of seconds; a date, or anything else, is no instruction (0). */
+/* Retry-After as a number of seconds; a date, or anything else, is no instruction (0). A number of any length is
+ * taken: past 100000 it stays there, which the core holds to its longest wait anyway. */
 static size_t on_header(char *data, size_t size, size_t count, void *ctx) {
   answer *a = ctx;
   size_t n = size * count, i = 12;
@@ -59,17 +61,57 @@ static size_t on_header(char *data, size_t size, size_t count, void *ctx) {
   if (n < 13 || strncasecmp(data, "Retry-After:", 12) != 0) return n;
   while (i < n && (data[i] == ' ' || data[i] == '\t')) i++;
   for (; i < n && data[i] != '\r' && data[i] != '\n'; i++) {
-    if (data[i] < '0' || data[i] > '9' || seconds > 100000u) return n;
-    seconds = seconds * 10u + (uint32_t)(data[i] - '0');
+    if (data[i] < '0' || data[i] > '9') return n;
+    if (seconds < 100000u) seconds = seconds * 10u + (uint32_t)(data[i] - '0');
     digits++;
   }
   if (digits) a->retry_after_s = seconds;
   return n;
 }
 
-/* One signed request. `body` NULL: a request without one, sent without a Content-Length. */
+/* The threads of this process now, from /proc; -1 where that cannot be read (not Linux). */
+static int thread_count(void) {
+  DIR *dir = opendir("/proc/self/task");
+  struct dirent *e;
+  int n = 0;
+  if (!dir) return -1;
+  while ((e = readdir(dir)) != NULL) n += e->d_name[0] != '.';
+  closedir(dir);
+  return n;
+}
+
+/*
+ * 1 when too many name lookups that ran out of time are still out to start another request. Each one left behind
+ * (`quick` below) keeps a resolver thread until the system's resolver gives up, which its settings decide, not this
+ * program: a resolver that stays stuck would let them pile up for as long as the program runs. So the threads are
+ * counted before every request, against the count before the first one; while SG_RESOLVER_LEFTOVER_MAX or more are
+ * left over, no request is made and it ends at once as "no network". The process then never has more than that many
+ * threads beside its own, the one of a request that is out included. Said once when it starts and once when it ends.
+ * Only the worker makes requests, so this needs no lock.
+ */
+static int lookups_piled_up(void) {
+  static int base = -1, refusing = 0;
+  int n = thread_count(), left;
+  if (n < 0) return 0;
+  if (base < 0) base = n;
+  left = n - base;
+  if (left >= SG_RESOLVER_LEFTOVER_MAX) {
+    if (!refusing) fprintf(stderr, "sg: %d name lookups that ran out of time are still out; no request is made until fewer are\n", left);
+    refusing = 1;
+    return 1;
+  }
+  if (refusing) fprintf(stderr, "sg: the name lookups that ran out of time are over; requests are made again\n");
+  refusing = 0;
+  return 0;
+}
+
+/* One signed request. `body` NULL: a request without one, sent without a Content-Length. `connect_ms` bounds the
+ * name lookup and the connecting, `total_ms` the whole of it, as wall-clock time: libcurl's own limits, which reach
+ * the name lookup only with a resolver that does not block (sg_hub_views_bounded). Even then libcurl waits at the end
+ * for a lookup that ran out of time, unless `quick`: then it is left behind, and the request ends at its limit. */
 static sg_transport exchange(const sg_hub_config *cfg, const sg_identity *id, const char *method, const char *path,
-                             const char *principal, const char *body, size_t body_len, answer *a, long *status) {
+                             const char *principal, const char *body, size_t body_len, long connect_ms, long total_ms,
+                             int quick, answer *a, long *status) {
   char url[SG_HUB_URL_MAX + 64], timestamp[24], signature[87], header[160];
   struct curl_slist *headers = NULL;
   sg_transport result = SG_TRANSPORT_NETWORK;
@@ -79,7 +121,7 @@ static sg_transport exchange(const sg_hub_config *cfg, const sg_identity *id, co
   a->retry_after_s = 0;
   a->buf[0] = 0;
   *status = 0;
-  if (sg_hub_origin_ok(cfg->origin) != 0) return result;
+  if (sg_hub_origin_ok(cfg->origin) != 0 || lookups_piled_up()) return result;
   snprintf(timestamp, sizeof timestamp, "%010lld", (long long)time(NULL));
   if (sg_sign_request(id, principal, method, path, timestamp, (const uint8_t *)(body ? body : ""), body_len, signature) != 0) return result;
   curl = curl_easy_init();
@@ -100,8 +142,13 @@ static sg_transport exchange(const sg_hub_config *cfg, const sg_identity *id, co
   curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
   curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L); /* the signed headers would go with a redirect */
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
-  curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 20000L);
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, connect_ms);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, total_ms);
+#if LIBCURL_VERSION_NUM >= 0x075700
+  if (quick) curl_easy_setopt(curl, CURLOPT_QUICK_EXIT, 1L);
+#else
+  (void)quick;
+#endif
   curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
   curl_easy_setopt(curl, CURLOPT_USERAGENT, "");
   curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
@@ -153,7 +200,7 @@ void sg_hub_enroll(const sg_hub_config *cfg, const sg_identity *id, const char *
   sg_public_key_string(id, public_key);
   body_len = sg_enroll_body(public_key, code, body, sizeof body);
   if (body_len == 0) return;
-  reply->transport = exchange(cfg, id, "POST", ENROLL_PATH, "device-enroll", body, body_len, &a, &status);
+  reply->transport = exchange(cfg, id, "POST", ENROLL_PATH, "device-enroll", body, body_len, 10000L, 20000L, 0, &a, &status);
   sg_wipe(body, sizeof body);
   if (reply->transport != SG_TRANSPORT_OK) return;
   reply->http_status = (int)status;
@@ -169,10 +216,36 @@ void sg_hub_status(const sg_hub_config *cfg, const sg_identity *id, const char *
   reply->transport = SG_TRANSPORT_NETWORK;
   body_buf[0] = 0;
   if (sg_device_principal(device_id, principal) != 0) return;
-  reply->transport = exchange(cfg, id, "GET", SG_STATUS_PATH, principal, NULL, 0, &a, &status);
+  /* The worker's one job while it is out: a name lookup that gets no answer is left behind at the limit, not waited
+   * for (tests/silent_lookup_test.py). */
+  reply->transport = exchange(cfg, id, "GET", SG_STATUS_PATH, principal, NULL, 0, 10000L, 20000L, 1, &a, &status);
   if (reply->transport != SG_TRANSPORT_OK) return;
   reply->http_status = (int)status;
   reply->body = body_buf;
   reply->body_len = a.received;
   reply->retry_after_s = a.retry_after_s;
+}
+
+int sg_hub_views_bounded(void) {
+  const curl_version_info_data *v = curl_version_info(CURLVERSION_NOW);
+  /* A resolver that blocks the calling thread cannot be timed out without signals, which a threaded program must not
+   * use; and a libcurl too old to leave a timed-out lookup behind waits for it at the end of the request. */
+  return v && (v->features & CURL_VERSION_ASYNCHDNS) && v->version_num >= 0x075700 && LIBCURL_VERSION_NUM >= 0x075700;
+}
+
+void sg_hub_views(const sg_hub_config *cfg, const sg_identity *id, const char *device_id, const char *path,
+                  sg_hubviews_reply *reply, char *body_buf) {
+  char principal[SG_DEVICE_PRINCIPAL_LEN + 1];
+  answer a = {body_buf, SG_HUBVIEWS_BODY_MAX, 0, 0};
+  const long limit_ms = (long)SG_HUBVIEWS_TIMEOUT_S * 1000L;
+  long status = 0;
+  memset(reply, 0, sizeof *reply);
+  body_buf[0] = 0;
+  if (!path || strncmp(path, SG_HUBVIEWS_PATH, sizeof SG_HUBVIEWS_PATH - 1) != 0 || sg_device_principal(device_id, principal) != 0) return;
+  /* One limit for the name lookup, the connecting, the secure channel and the answer together; a lookup still
+   * running when it is reached is left behind. What comes before the transfer (signing) takes a millisecond. */
+  if (exchange(cfg, id, "GET", path, principal, NULL, 0, limit_ms, limit_ms, 1, &a, &status) != SG_TRANSPORT_OK) return;
+  reply->http_status = (int)status;
+  reply->body = body_buf;
+  reply->body_len = a.received;
 }

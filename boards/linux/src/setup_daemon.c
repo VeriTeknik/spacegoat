@@ -36,6 +36,9 @@
 #define AP_UNIT "spacegoat-setup-ap.service"
 #define NEW_PROFILE "spacegoat-wifi-new"
 #define KEPT_PROFILE "spacegoat-wifi"
+/* The access point profile of an earlier version of this program, which opened the setup network through
+ * NetworkManager. It may still be saved on a machine that was upgraded; it is not a network to be on. */
+#define LEGACY_AP_PROFILE "spacegoat-setup"
 #define CONNS 4
 #define REQUEST_MS 5000u
 #define JOIN_WAIT_S 30
@@ -165,7 +168,7 @@ static int find_wifi(void) {
   static const char *const args[] = {"-t", "-f", "DEVICE,TYPE", "device", NULL};
   char out[1024], *line, *next;
   wifi_dev[0] = 0;
-  if (nm(args, out, sizeof out, 10) != 0) return -1;
+  if (nm(args, out, sizeof out, SG_SETUP_FIND_S) != 0) return -1;
   for (line = out; line && *line; line = next) {
     char *colon;
     next = strchr(line, '\n');
@@ -180,14 +183,15 @@ static int find_wifi(void) {
   return -1;
 }
 
-/* 1 when the machine is on a network already (a cable, or a WiFi it joined); 2 when it is on its way onto one (a
- * cable that is getting its address, a WiFi that is being joined); 0 when it is on none; -1 when that is not known. */
+/* 1 when the machine is on a network already (a cable, or a WiFi it joined); 2 when a cable is getting its address;
+ * 3 when a WiFi is being joined and no cable is on its way; 0 when it is on none; -1 when that is not known. */
 static int online(void) {
   static const char *const args[] = {"-t", "-f", "TYPE,STATE", "device", NULL};
   char out[1024];
   if (nm(args, out, sizeof out, 10) != 0) return -1;
   if (strstr(out, "ethernet:connected") || strstr(out, "wifi:connected")) return 1;
-  return strstr(out, "ethernet:connecting") || strstr(out, "wifi:connecting") ? 2 : 0;
+  if (strstr(out, "ethernet:connecting")) return 2;
+  return strstr(out, "wifi:connecting") ? 3 : 0;
 }
 
 static int has_saved_wifi(void) {
@@ -197,7 +201,7 @@ static int has_saved_wifi(void) {
   for (line = out; line && *line; line = next) {
     next = strchr(line, '\n');
     if (next) *next++ = 0;
-    if (strncmp(line, "802-11-wireless:", 16) == 0 && strcmp(line + 16, NEW_PROFILE) != 0) return 1;
+    if (strncmp(line, "802-11-wireless:", 16) == 0 && strcmp(line + 16, NEW_PROFILE) != 0 && strcmp(line + 16, LEGACY_AP_PROFILE) != 0) return 1;
   }
   return 0;
 }
@@ -209,7 +213,7 @@ static void scan(void) {
   char *line, *next;
   int i;
   network_count = 0;
-  if (nm(args, out, sizeof out, 15) != 0) return;
+  if (nm(args, out, sizeof out, SG_SETUP_SCAN_S) != 0) return;
   for (line = out; line && *line && network_count < SG_SETUP_NETWORKS; line = next) {
     size_t o = 0;
     char name[SG_SETUP_SSID_MAX + 1];
@@ -276,8 +280,12 @@ static void http_close(void) {
 static void ap_down(void) {
   const char *args[] = {"stop", AP_UNIT, NULL};
   char path[128];
+  int tries;
   http_close();
-  (void)run_tool(systemctl, args, NULL, 0, 30);
+  /* Asked again when it did not stop; if it still has not, it ends by itself (RuntimeMaxSec), and the setup network
+   * is not opened over it before then (ap_up). */
+  for (tries = 0; tries < 3 && run_tool(systemctl, args, NULL, 0, 30) != 0; tries++) {}
+  if (tries == 3) fprintf(stderr, "sg-setup: the access point's unit did not stop\n");
   if ((size_t)snprintf(path, sizeof path, "%s/ap-request", run_dir) < sizeof path) unlink(path);
   own[0] = 0;
 }
@@ -289,6 +297,15 @@ static int ap_up(void) {
   int fd, yes = 1, ok;
   uint64_t until;
   if ((size_t)snprintf(path, sizeof path, "%s/ap-request", run_dir) >= sizeof path) return -1;
+  /* A unit that is still up is one this opening did not start: its network has the password of an earlier opening,
+   * and "start" would leave it as it is. Nothing is served over it. */
+  if (access(hook_file, F_OK) == 0) {
+    ap_down();
+    if (access(hook_file, F_OK) == 0) {
+      fprintf(stderr, "sg-setup: the access point of an earlier opening is still up; nothing was opened\n");
+      return -1;
+    }
+  }
   unlink(path);
   fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
   if (fd < 0) return -1;
@@ -296,13 +313,13 @@ static int ap_up(void) {
    * request as a member, not by a privilege that reads every file on the machine. */
   ok = fchmod(fd, 0640) == 0 && dprintf(fd, "%s\n%s\n", state.name, state.password) > 0;
   close(fd);
-  if (!ok || run_tool(systemctl, args, NULL, 0, 30) != 0) {
+  if (!ok || run_tool(systemctl, args, NULL, 0, SG_SETUP_UNIT_S) != 0) {
     ap_down();
     return -1;
   }
   /* Not open until the unit says its rules stand and the network is up: without that word nothing is served, and
    * the unit is stopped again. */
-  until = mono_ms() + 20000u;
+  until = mono_ms() + SG_SETUP_UP_S * 1000u;
   while (access(hook_file, F_OK) != 0) {
     struct timespec nap = {0, 100000000};
     if (mono_ms() >= until) {
@@ -328,18 +345,36 @@ static int ap_up(void) {
   return 0;
 }
 
-/* After the access point is gone the radio goes back to NetworkManager; a network can be joined once it has it. */
-static void wait_for_radio(void) {
-  static const char *const args[] = {"-t", "-f", "TYPE,STATE", "device", NULL};
-  uint64_t until = mono_ms() + 15000u;
+/* After the access point is gone the radio goes back to NetworkManager; a network can be joined once it has it. The
+ * radio the network will be joined with, not any: another one that is free says nothing of this one. 0 when
+ * NetworkManager has it, -1 when it did not get it back within RADIO_WAIT_S. */
+#define RADIO_WAIT_S 30u
+static int wait_for_radio(void) {
+  static const char *const args[] = {"-t", "-f", "DEVICE,STATE", "device", NULL};
+  uint64_t until = mono_ms() + RADIO_WAIT_S * 1000u;
   char out[1024];
   for (;;) {
     struct timespec nap = {0, 500000000};
-    if (nm(args, out, sizeof out, 10) == 0 && strstr(out, "wifi:") && !strstr(out, "wifi:unmanaged") && !strstr(out, "wifi:unavailable")) return;
-    if (mono_ms() >= until) return;
+    if (nm(args, out, sizeof out, 10) == 0) {
+      char *line, *next;
+      size_t len = strlen(wifi_dev);
+      for (line = out; line && *line; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        if (strncmp(line, wifi_dev, len) == 0 && line[len] == ':' && strncmp(line + len + 1, "unmanaged", 9) != 0 &&
+            strncmp(line + len + 1, "unavailable", 11) != 0)
+          return 0;
+      }
+    }
+    if (mono_ms() >= until) return -1;
     nanosleep(&nap, NULL);
   }
 }
+
+static int random_text(char *out, size_t len, const char *alphabet, unsigned usable);
+/* The setup network's password: a new one each time it opens, never one an earlier opening showed. 31 characters,
+ * none that is taken for another on a screen; 248 is the largest multiple of 31 in a byte. */
+static int new_password(void) { return random_text(state.password, SG_SETUP_AP_PASS_LEN, "abcdefghjkmnpqrstuvwxyz23456789", 248); }
 
 static int random_text(char *out, size_t len, const char *alphabet, unsigned usable) {
   size_t i;
@@ -372,8 +407,7 @@ static void open_setup(const char *suffix) {
   auto_done = 1;
   wipe(&state, sizeof state);
   snprintf(state.name, sizeof state.name, "SpaceGoat-%.4s", suffix);
-  /* 31 characters, none that is taken for another on a screen; 248 is the largest multiple of 31 in a byte. */
-  if (find_wifi() != 0 || random_text(state.password, SG_SETUP_AP_PASS_LEN, "abcdefghjkmnpqrstuvwxyz23456789", 248) != 0 ||
+  if (find_wifi() != 0 || new_password() != 0 ||
       random_text(token, SG_SETUP_TOKEN_LEN, "0123456789abcdef", 256) != 0) {
     fprintf(stderr, "sg-setup: NetworkManager names no wireless device (or could not be asked): nothing was opened\n");
     close_setup(SG_SETUP_UNAVAILABLE);
@@ -406,9 +440,9 @@ static int added_uuid(const char *said, char uuid[40]) {
   return 0;
 }
 
-static void forget_uuid(const char *uuid) {
+static int forget_uuid(const char *uuid) {
   const char *args[] = {"connection", "delete", "uuid", uuid, NULL};
-  if (uuid[0]) (void)nm(args, NULL, 0, 10);
+  return uuid[0] ? nm(args, NULL, 0, 10) : 0;
 }
 
 /* 1 while the display is there to show what happens next. */
@@ -430,21 +464,32 @@ static int display_there(void) {
  * saved before is as it was.
  */
 static void join(void) {
+  /* The last two places stay empty, or say the network is hidden (below). */
   const char *add_open[] = {"connection", "add", "type", "wifi", "ifname", wifi_dev, "con-name", NEW_PROFILE, "autoconnect", "no",
-                            "802-11-wireless.ssid", pending.ssid, NULL};
+                            "802-11-wireless.ssid", pending.ssid, NULL, NULL, NULL};
   const char *add_psk[] = {"connection", "add", "type", "wifi", "ifname", wifi_dev, "con-name", NEW_PROFILE, "autoconnect", "no",
-                           "802-11-wireless.ssid", pending.ssid, "wifi-sec.key-mgmt", "wpa-psk", NULL};
+                           "802-11-wireless.ssid", pending.ssid, "wifi-sec.key-mgmt", "wpa-psk", NULL, NULL, NULL};
   static const char *const list[] = {"-t", "-f", "UUID,NAME", "connection", "show", NULL};
-  char path[128] = "", uuid[40] = "", said[256], before[4096], old[4][40];
+  /* As many old ones as a listing of 8 KB can name (45 bytes a line): every one, not the first few. */
+  char path[128] = "", uuid[40] = "", said[256], before[8192], old[160][40];
   const char *up_open[] = {"--wait", "30", "connection", "up", "uuid", uuid, NULL};
   const char *up_psk[] = {"--wait", "30", "connection", "up", "uuid", uuid, "passwd-file", path, NULL};
   const char *keep[] = {"connection", "modify", "uuid", uuid, "connection.id", KEPT_PROFILE, "connection.autoconnect", "yes", NULL};
-  int has_pass = pending.pass[0] != 0, joined = 0, old_count = 0, i;
+  int has_pass = pending.pass[0] != 0, joined = 0, old_count = 0, i, seen = 0;
+  /* A name that was not among the networks seen nearby may be a network that does not say its name: it is asked for
+   * by name (hidden), which a network that does say its name does not need, and the saved network keeps asking so. */
+  for (i = 0; i < network_count; i++) if (strcmp(networks[i], pending.ssid) == 0) seen = 1;
+  if (!seen) {
+    add_open[12] = add_psk[14] = "802-11-wireless.hidden";
+    add_open[13] = add_psk[15] = "yes";
+  }
   state.phase = SG_SETUP_TRYING;
   tell();
   ap_down();
-  wait_for_radio();
-  if (nm(has_pass ? add_psk : add_open, said, sizeof said, 15) == 0 && added_uuid(said, uuid) == 0 &&
+  /* A radio NetworkManager did not get back cannot join anything: nothing is tried on it, and the person is told the
+   * network was not joined (it was not), on a setup network that opens again. */
+  if (wait_for_radio() != 0) fprintf(stderr, "sg-setup: the radio did not come back to NetworkManager; nothing was tried\n");
+  else if (nm(has_pass ? add_psk : add_open, said, sizeof said, 15) == 0 && added_uuid(said, uuid) == 0 &&
       (!has_pass || secret_file(path, sizeof path, pending.pass) == 0)) {
     joined = nm(has_pass ? up_psk : up_open, NULL, 0, JOIN_WAIT_S + 5) == 0;
   }
@@ -456,7 +501,7 @@ static void join(void) {
     for (line = before; joined && line && *line; line = next) {
       next = strchr(line, '\n');
       if (next) *next++ = 0;
-      if (strlen(line) > 37 && line[36] == ':' && strcmp(line + 37, KEPT_PROFILE) == 0 && old_count < 4) {
+      if (strlen(line) > 37 && line[36] == ':' && strcmp(line + 37, KEPT_PROFILE) == 0 && old_count < (int)(sizeof old / sizeof old[0])) {
         memcpy(old[old_count], line, 36);
         old[old_count++][36] = 0;
       }
@@ -464,7 +509,10 @@ static void join(void) {
     joined = joined && nm(keep, NULL, 0, 10) == 0;
   }
   if (joined) {
-    for (i = 0; i < old_count; i++) forget_uuid(old[i]);
+    /* The new one is saved and joined whatever becomes of these; one that could not be deleted is said in the
+     * journal, as it is still a network NetworkManager may choose. */
+    for (i = 0; i < old_count; i++)
+      if (forget_uuid(old[i]) != 0) fprintf(stderr, "sg-setup: a network an earlier setup saved could not be removed\n");
     snprintf(state.joined, sizeof state.joined, "%s", pending.ssid);
     wipe(&pending, sizeof pending);
     have_pending = 0;
@@ -482,11 +530,12 @@ static void join(void) {
   }
   wipe(&pending, sizeof pending);
   have_pending = 0;
-  /* Nothing of a network that could not be joined is kept. The setup network opens again, with the same password
-   * and what is left of its time, and its form says so; but only if there is still a screen to show it on. */
+  /* Nothing of a network that could not be joined is kept. The setup network opens again, with a new password (as
+   * every opening has) and what is left of its time, and its form says so; but only if there is still a screen to
+   * show it on. */
   forget_uuid(uuid);
   fprintf(stderr, "sg-setup: the network could not be joined\n");
-  if (mono_ms() >= deadline_ms || !display_there() || ap_up() != 0) {
+  if (mono_ms() >= deadline_ms || !display_there() || new_password() != 0 || ap_up() != 0) {
     close_setup(SG_SETUP_CLOSED);
     return;
   }
@@ -598,6 +647,9 @@ static void consider_wanting(uint64_t now) {
   int on, saved;
   if (auto_done || state.phase != SG_SETUP_CLOSED || display_fd < 0) return;
   on = online();
+  /* A saved WiFi that is still being joined after five minutes did not come up (spec/device.md, section 5): it is
+   * no network, however long NetworkManager goes on trying it. A cable getting its address is waited for. */
+  if (on == 3 && now - started_ms >= (uint64_t)SAVED_WIFI_WAIT_S * 1000u) on = 0;
   if (on != 0) {
     looks = 0;
     if (on == 1) auto_done = 1; /* it is on a network: there is nothing to set up */
@@ -608,10 +660,12 @@ static void consider_wanting(uint64_t now) {
   if (++looks < 4) return;
   saved = has_saved_wifi();
   if (saved < 0 || (saved == 1 && now - started_ms < (uint64_t)SAVED_WIFI_WAIT_S * 1000u)) return;
-  auto_done = 1;
   state.phase = SG_SETUP_WANTED;
   tell();
   state.phase = SG_SETUP_CLOSED;
+  /* Asked once it reached the display: a display that was gone by then (tell closed it) is asked again when it is
+   * back. */
+  if (display_fd >= 0) auto_done = 1;
 }
 
 int main(int argc, char **argv) {

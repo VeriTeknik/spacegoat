@@ -28,4 +28,5 @@ void test_cardnet(void);
 void test_rotation(void);
 void test_shapes(void);
 void test_face(void);
+void test_hubviews(void);
 #endif

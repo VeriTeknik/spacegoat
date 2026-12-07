@@ -409,6 +409,86 @@ static void test_labels_name_bodies_and_nodes(void) {
   CHECK_INT(sg_shape_labels(NULL, 0.0f, out), 0);
 }
 
+/* A label says where its body or node stands and how far that one's particles reach: none past it, and some near it. */
+static void test_labels_know_their_clusters(void) {
+  sg_view v = view_of(SG_SHAPE_BODIES, SG_VIEW_LOCAL);
+  sg_shape_label labels[SG_SHAPE_LABELS_MAX];
+  float most[SG_SHAPE_LABELS_MAX];
+  unsigned c, k, i, got, outside;
+  sg_point p;
+  for (c = 1; c <= SG_VIEW_BODIES_MAX; c++) {
+    v.shape.count = (uint8_t)c;
+    for (k = 0; k < c; k++) v.shape.bodies[k].size = (uint8_t)(1 + k % 3);
+    got = sg_shape_labels(&v, 7.0f, labels);
+    memset(most, 0, sizeof most);
+    outside = 0;
+    for (i = 0; i < 1500; i++) {
+      float d;
+      sg_shape_point(&v, i, 1500, 7.0f, &p);
+      if (p.size < 1.2f) continue; /* the orbit */
+      k = i % c;
+      d = fmaxf(fabsf(p.x - labels[k].cx), fabsf(p.y - labels[k].cy));
+      if (d > labels[k].reach + 1e-4f) outside++;
+      if (d > most[k]) most[k] = d;
+    }
+    CHECK_INT(got, c);
+    CHECK_INT(outside, 0);
+    for (k = 0; k < c; k++) {
+      CHECK(isfinite(labels[k].cx) && isfinite(labels[k].cy) && isfinite(labels[k].reach));
+      CHECK(fabsf(labels[k].cx) <= SG_SHAPE_X_MAX && fabsf(labels[k].cy) <= SG_SHAPE_Y_MAX);
+      CHECK(labels[k].reach > 0.0f && fabsf(labels[k].cx) + labels[k].reach <= SG_SHAPE_X_MAX && fabsf(labels[k].cy) + labels[k].reach <= SG_SHAPE_Y_MAX);
+    }
+    for (k = 0; k < c; k++) CHECK(most[k] > labels[k].reach * 0.8f && labels[k].y < labels[k].cy - labels[k].reach);
+  }
+  v = view_of(SG_SHAPE_CONSTELLATION, SG_VIEW_LOCAL);
+  for (c = 2; c <= SG_VIEW_NODES_MAX; c++) {
+    v.shape.count = (uint8_t)c;
+    for (k = 0; k < c; k++) {
+      strcpy(v.shape.nodes[k].name, NAMES[k]);
+      v.shape.nodes[k].count = (uint16_t)(k * 160);
+    }
+    got = sg_shape_labels(&v, 7.0f, labels);
+    memset(most, 0, sizeof most);
+    outside = 0;
+    for (i = 0; i < 1500; i++) {
+      float d;
+      if (i % 10u < 4u || i % 10u == 9u) continue; /* the arcs and the centre */
+      sg_shape_point(&v, i, 1500, 7.0f, &p);
+      k = (i / 10u) % c;
+      d = fmaxf(fabsf(p.x - labels[k].cx), fabsf(p.y - labels[k].cy));
+      if (d > labels[k].reach + 1e-4f) outside++;
+      if (d > most[k]) most[k] = d;
+    }
+    CHECK_INT(got, c);
+    CHECK_INT(outside, 0);
+    for (k = 0; k < c; k++) {
+      CHECK(isfinite(labels[k].cx) && isfinite(labels[k].cy) && isfinite(labels[k].reach));
+      CHECK(fabsf(labels[k].cx) <= SG_SHAPE_X_MAX && fabsf(labels[k].cy) <= SG_SHAPE_Y_MAX);
+      CHECK(labels[k].reach > 0.0f && fabsf(labels[k].cx) + labels[k].reach <= SG_SHAPE_X_MAX && fabsf(labels[k].cy) + labels[k].reach <= SG_SHAPE_Y_MAX);
+    }
+    for (k = 0; k < c; k++) CHECK(most[k] > labels[k].reach * 0.8f);
+  }
+}
+
+/* A calm sphere reads as round: it breathes as one, so at any moment it is as tall as it is wide. */
+static void test_calm_sphere_is_round(void) {
+  sg_view v = view_of(SG_SHAPE_SPHERE, SG_VIEW_SERVICE);
+  unsigned k, i;
+  for (k = 0; k < 20; k++) {
+    float t = (float)k * 2.9f + 0.3f, lo_x = 9.0f, hi_x = -9.0f, lo_y = 9.0f, hi_y = -9.0f, ratio;
+    sg_point p;
+    for (i = 0; i < 1500; i++) {
+      sg_shape_point(&v, i, 1500, t, &p);
+      lo_x = fminf(lo_x, p.x);
+      hi_x = fmaxf(hi_x, p.x);
+      lo_y = fminf(lo_y, p.y);
+      hi_y = fmaxf(hi_y, p.y);
+    }
+    ratio = (hi_y - lo_y) / (hi_x - lo_x);
+    CHECK(ratio > 0.98f && ratio < 1.02f);
+  }
+}
+
 static void test_same_input_same_output(void) {
   static const sg_shape_kind kinds[] = {SG_SHAPE_SPHERE, SG_SHAPE_BODIES, SG_SHAPE_STREAM, SG_SHAPE_RING,
                                         SG_SHAPE_CONSTELLATION, SG_SHAPE_HORIZON, SG_SHAPE_ROW};
@@ -465,6 +545,8 @@ void test_shapes(void) {
   test_sphere_restless_under_attention_and_critical();
   test_row_not_ok_steps_are_dim();
   test_labels_name_bodies_and_nodes();
+  test_labels_know_their_clusters();
+  test_calm_sphere_is_round();
   test_same_input_same_output();
   test_large_t_is_the_same_shape();
 }

@@ -12,6 +12,7 @@ LDLIBS = -lm
 BUILD = build
 VECTORS = ../spec/vectors/device-signing.json
 CARD_VIEWS = ../spec/vectors/card-views.json
+HUB_VIEWS = ../spec/vectors/hub-views.json
 
 .PHONY: test test-san clean
 test: $(BUILD)/tests
@@ -35,8 +36,11 @@ $(BUILD)/vectors.h: $(VECTORS) tests/gen_vectors.py
 $(BUILD)/card_views.h: $(CARD_VIEWS) tests/gen_vectors.py
 	@mkdir -p $(BUILD)
 	python3 tests/gen_vectors.py $(CARD_VIEWS) $@
+$(BUILD)/hub_views.h: $(HUB_VIEWS) tests/gen_vectors.py
+	@mkdir -p $(BUILD)
+	python3 tests/gen_vectors.py $(HUB_VIEWS) $@
 
-DEPS = $(SRC) $(TESTS) $(BUILD)/vectors.h $(BUILD)/card_views.h $(wildcard include/sg/*.h) $(wildcard src/*.h) $(wildcard tests/*.h)
+DEPS = $(SRC) $(TESTS) $(BUILD)/vectors.h $(BUILD)/card_views.h $(BUILD)/hub_views.h $(wildcard include/sg/*.h) $(wildcard src/*.h) $(wildcard tests/*.h)
 $(BUILD)/tests: $(DEPS) $(BUILD)/monocypher.o $(BUILD)/monocypher-ed25519.o
 	$(CC) $(WARN) $(CFLAGS) $(INC) -Itests -I$(BUILD) $(SRC) $(TESTS) $(BUILD)/monocypher.o $(BUILD)/monocypher-ed25519.o $(LDLIBS) -o $@
 $(BUILD)/tests-san: $(DEPS) $(BUILD)/san-monocypher.o $(BUILD)/san-monocypher-ed25519.o

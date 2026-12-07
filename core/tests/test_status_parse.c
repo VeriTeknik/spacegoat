@@ -120,6 +120,14 @@ static void test_shape(void) {
   CHECK_INT(parse("{" V1 ",\"later\":{\"a\":[1,{\"b\":null},\"x\\u0041\\n\"],\"c\":-1.5e3}," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_OK);
   CHECK_INT(parse("{" V1 ",\"company\":{\"name\":\"Acme\",\"id\":7}," CALM "," MON "," TAIL ",\"x\":true}"), SG_PARSE_OK);
   CHECK_INT(parse(item("\"kind\":\"vps\",\"ref\":\"abc\",\"name\":null,\"since\":\"2026-12-01T09:12:00.000Z\"")), SG_PARSE_OK);
+  /* ... as long as it is well-formed JSON: an escape or a number JSON does not have is not. */
+  CHECK_INT(parse("{" V1 ",\"later\":\"\\x41\"," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
+  CHECK_INT(parse("{" V1 ",\"later\":\"\\u00g1\"," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
+  CHECK_INT(parse("{" V1 ",\"later\":1.2.3," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
+  CHECK_INT(parse("{" V1 ",\"later\":-," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
+  CHECK_INT(parse("{" V1 ",\"later\":01," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
+  CHECK_INT(parse("{" V1 ",\"later\":1e," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
+  CHECK_INT(parse("{" V1 ",\"later\":[-0.5E-2,1e+9,0]," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_OK);
   /* ... but not without end: nesting deeper than the parser follows is refused. */
   CHECK_INT(parse("{" V1 ",\"later\":[[[[[[[[[1]]]]]]]]]," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_MALFORMED);
   CHECK_INT(parse("{" V1 ",\"later\":[[[[[[[1]]]]]]]," CO "," CALM "," MON "," TAIL "}"), SG_PARSE_OK);
@@ -313,6 +321,27 @@ static void test_numbers(void) {
   CHECK_INT(parse(headline("calm", "all_calm", "null", "")), SG_PARSE_MALFORMED);
 }
 
+/* A field this version does not know: refused only for what JSON itself does not have. */
+static const char *later(const char *value) {
+  snprintf(buf, sizeof buf, "{" V1 ",\"later\":%s," CO "," CALM "," MON "," TAIL "}", value);
+  return buf;
+}
+
+static void test_unknown_field_json(void) {
+  CHECK_INT(parse(later("\"\\a\"")), SG_PARSE_MALFORMED);
+  CHECK_INT(parse(later("\"\\u12\"")), SG_PARSE_MALFORMED);
+  CHECK_INT(parse(later("+1")), SG_PARSE_MALFORMED);
+  CHECK_INT(parse(later(".5")), SG_PARSE_MALFORMED);
+  CHECK_INT(parse(later("1.")), SG_PARSE_MALFORMED);
+  CHECK_INT(parse(later("--1")), SG_PARSE_MALFORMED);
+  CHECK_INT(parse(later("\"a\\/b\"")), SG_PARSE_OK);
+  CHECK_INT(parse(later("\"\xc3\xa7\"")), SG_PARSE_OK);
+  CHECK_INT(parse(later("\"\\ud83d\\ude00\"")), SG_PARSE_OK);
+  CHECK_INT(parse(later("-0")), SG_PARSE_OK);
+  CHECK_INT(parse(later("1E3")), SG_PARSE_OK);
+  CHECK_INT(parse(later("0.5")), SG_PARSE_OK);
+}
+
 void test_status_parse(void) {
   test_example();
   test_vocabulary();
@@ -322,4 +351,5 @@ void test_status_parse(void) {
   test_items();
   test_text();
   test_numbers();
+  test_unknown_field_json();
 }

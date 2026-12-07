@@ -12,10 +12,20 @@
 #define SG_SETUP_BODY_MAX 1024
 #define SG_SETUP_TOKEN_LEN 32 /* hex digits */
 #define SG_SETUP_SSID_MAX 32
-#define SG_SETUP_PASS_MAX 63
+#define SG_SETUP_PASS_MAX 64 /* 8 to 63 for a passphrase; 64 only as a raw key in hexadecimal */
 #define SG_SETUP_AP_PASS_LEN 12
 #define SG_SETUP_WINDOW_S (15 * 60)
 #define SG_SETUP_NETWORKS 12
+/* How long the setup service may take to open its network, at most, step by step: NetworkManager names its radio
+ * (10 s), the networks nearby are looked for (15 s), the access point's unit is started (30 s) and says its rules
+ * stand and the network is up (20 s). The display waits this long and a little more for "open" before it gives up:
+ * an opening that is slow and succeeds is not told it failed. (An opening that first has to stop a unit an earlier
+ * opening left up may take longer; it ends in "unavailable" either way.) */
+#define SG_SETUP_FIND_S 10u
+#define SG_SETUP_SCAN_S 15u
+#define SG_SETUP_UNIT_S 30u
+#define SG_SETUP_UP_S 20u
+#define SG_SETUP_OPEN_MAX_S (SG_SETUP_FIND_S + SG_SETUP_SCAN_S + SG_SETUP_UNIT_S + SG_SETUP_UP_S)
 
 /* ---- a request ---- */
 
@@ -37,7 +47,8 @@ typedef struct {
 } sg_setup_entry;
 
 /* Reads a submitted form. 0, or -1 when the token is not this session's, a field is malformed, the name is not 1
- * to 32 bytes without control characters, or the password is neither absent nor 8 to 63 printable characters.
+ * to 32 bytes without control characters, or the password is neither absent, nor 8 to 63 printable characters,
+ * nor 64 hexadecimal digits (a raw WPA2 key, passed on as typed).
  * A password that cannot be read is never taken for "no password". `out` is wiped on failure. */
 int sg_setup_parse_save(const char *body, size_t len, const char *token, sg_setup_entry *out);
 

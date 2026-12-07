@@ -13,6 +13,7 @@
 #include <linux/kd.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,9 +37,10 @@ static int tty_fd = -1;
 static char button_name[96], touch_name[96];
 static int32_t touch_range[4];
 static int have_touch_range;
-/* When the loop last finished a turn, and whether the watcher blanked the screen since. */
-static volatile uint32_t turned_ms;
-static volatile sig_atomic_t blanked;
+/* When the loop last finished a turn, and whether the watcher blanked the screen since. Read and written by both
+ * threads: atomics, so that neither reads a value the other is halfway through writing. */
+static atomic_uint_least32_t turned_ms;
+static atomic_int blanked;
 #define STALLED_MS 3000u
 
 static void on_signal(int sig) {
@@ -50,11 +52,6 @@ static uint32_t tick_ms(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint32_t)((uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u);
-}
-
-static void log_to_stderr(lv_log_level_t level, const char *text) {
-  (void)level;
-  fputs(text, stderr);
 }
 
 /* "I am alive", to the service manager, which restarts a program that stops saying so: a loop that hangs must
@@ -93,9 +90,10 @@ static void *watcher(void *arg) {
   (void)arg;
   for (;;) {
     usleep(500000);
-    if (turned_ms && tick_ms() - turned_ms > STALLED_MS && !blanked) {
+    uint32_t turned = atomic_load(&turned_ms);
+    if (turned && tick_ms() - turned > STALLED_MS && !atomic_load(&blanked)) {
       sg_backend_drm_blank();
-      blanked = 1;
+      atomic_store(&blanked, 1);
     }
   }
   return NULL;
@@ -137,6 +135,7 @@ int main(int argc, char **argv) {
   struct sigaction sa;
   lv_display_t *disp;
   uint32_t last_alive = 0;
+  char drawn[512] = ""; /* holds a whole sg_app_screen_key */
   pthread_t watch;
 
   /* No core file, ever: it would hold the device key and the company's status. */
@@ -177,7 +176,6 @@ int main(int argc, char **argv) {
 
   if (sg_hub_global_init() != 0) return 2;
   lv_init();
-  lv_log_register_print_cb(log_to_stderr);
   lv_tick_set_cb(tick_ms);
   disp = sg_backend_drm();
   if (!disp) {
@@ -197,7 +195,7 @@ int main(int argc, char **argv) {
   }
   sg_input_open(lv_display_get_horizontal_resolution(disp), lv_display_get_vertical_resolution(disp), button_name[0] ? button_name : NULL,
                 touch_name[0] ? touch_name : NULL, have_touch_range ? touch_range : NULL);
-  turned_ms = tick_ms();
+  atomic_store(&turned_ms, tick_ms());
   if (pthread_create(&watch, NULL, watcher, NULL) == 0) pthread_detach(watch);
   sg_app_start(&config);
   notify("READY=1");
@@ -205,17 +203,27 @@ int main(int argc, char **argv) {
   while (!stopping && !sg_app_finished()) {
     sg_raw_input input = sg_input_poll();
     uint32_t now;
-    if (blanked) {
-      /* The watcher made the screen black while this loop stood still: whatever is true now is drawn anew. */
-      blanked = 0;
+    int unblanked = atomic_exchange(&blanked, 0);
+    if (unblanked) {
+      /* The watcher made the screen black while this loop stood still: whatever is true now is drawn anew. What was
+       * pressed meanwhile was pressed on a black screen and answers nothing, the reset question above all: the input
+       * of this turn is dropped here, and the rest once the new frame is on the glass (below). */
+      input.kind = SG_RAW_NONE;
       sg_ui_forget();
+      sg_backend_drm_redrawn();
     }
     sg_app_turn(&input);
     lv_timer_handler();
     /* Painted before the next input is read: an input is an answer to what is on the glass. */
     lv_refr_now(disp);
+    if (unblanked) sg_input_blanked();
+    /* A different screen is on the glass now: what was pressed before it was an answer to the one that went. */
+    if (strcmp(sg_app_screen_key(), drawn) != 0) {
+      snprintf(drawn, sizeof drawn, "%s", sg_app_screen_key());
+      sg_input_shown();
+    }
     now = tick_ms();
-    turned_ms = now ? now : 1;
+    atomic_store(&turned_ms, now ? now : 1);
     if (now - last_alive >= 2000u) {
       notify("WATCHDOG=1");
       last_alive = now;

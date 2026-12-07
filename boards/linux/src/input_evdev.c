@@ -26,7 +26,6 @@
 #include "press.h"
 
 #define MAX_DEVICES 8
-#define QUEUE 16
 #define RESCAN_MS 2000u
 #define EVENTS_PER_POLL 256 /* from one device in one turn: a device that floods cannot hold the loop */
 
@@ -39,14 +38,13 @@ typedef struct {
   sg_press press;
   /* touch */
   int32_t min_x, max_x, min_y, max_y, raw_x, raw_y;
-  int touching, multi, slot;
+  int touching, multi, slot, slots; /* slots: the device names its fingers by slot, whichever axes are read */
   int extra; /* a second finger was on the glass during this touch: it is a gesture, not a touch */
   int lost; /* the kernel dropped events: nothing is believed until the next whole report */
 } device;
 
 static device devices[MAX_DEVICES];
-static sg_raw_input queue[QUEUE];
-static unsigned queued, queue_head;
+static sg_press_queue queue;
 static int32_t screen_w, screen_h;
 static char button_name[96], touch_name[96];
 static int32_t touch_range[4];
@@ -56,6 +54,9 @@ static int have_touch_range;
 static struct { char node[32]; long long made; } refused[REFUSED];
 static unsigned refused_next;
 static uint64_t next_scan_ms;
+/* When the screen was last drawn again after the watcher made it black (main_drm.c). Whatever came down before is
+ * spent, also when its events are read from the kernel only after that. */
+static uint64_t blank_floor_ms;
 
 static uint64_t now_ms(void) {
   struct timespec ts;
@@ -63,16 +64,8 @@ static uint64_t now_ms(void) {
   return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
-/* A hold is never lost to a full queue: it takes the place of the newest waiting input. */
-static void push(sg_raw_input in) {
-  if (in.kind == SG_RAW_NONE) return;
-  if (queued == QUEUE) {
-    if (in.kind == SG_RAW_HOLD) queue[(queue_head + queued - 1) % QUEUE] = in;
-    return;
-  }
-  queue[(queue_head + queued) % QUEUE] = in;
-  queued++;
-}
+/* Kept with the moment it was made: an input made before the screen that is up was on the glass is not its answer. */
+static void push(sg_raw_input in, uint64_t at_ms) { sg_press_queue_push(&queue, in, at_ms); }
 
 static int has_bit(const unsigned long *bits, unsigned bit) {
   return (bits[bit / (8 * sizeof(unsigned long))] >> (bit % (8 * sizeof(unsigned long)))) & 1ul;
@@ -171,7 +164,10 @@ static void try_open(const char *node) {
      * says it is. */
     d->raw_x = ax.value;
     d->raw_y = ay.value;
-    if (mt) {
+    /* Which finger the device talks about now, also when its single-touch axes are read: a second finger is told
+     * apart by its slot, and the device does not say the slot again until it changes. */
+    d->slots = has_bit(abs_bits, ABS_MT_SLOT);
+    if (d->slots) {
       struct input_absinfo slot;
       if (ioctl(fd, EVIOCGABS(ABS_MT_SLOT), &slot) == 0) d->slot = slot.value;
     }
@@ -222,6 +218,8 @@ static sg_key_class class_of(unsigned code) {
 static void on_event(device *d, const struct input_event *e) {
   /* When it happened, by the kernel, on the same clock as now_ms(). */
   const uint64_t now = (uint64_t)e->input_event_sec * 1000u + (uint64_t)e->input_event_usec / 1000u;
+  /* Held since before the screen came back from black: nothing it does is an answer. */
+  sg_press_void_before(&d->press, blank_floor_ms);
   if (e->type == EV_SYN && e->code == SYN_DROPPED) {
     /* Events were lost, perhaps the release of what is held. What was held was not pressed, and nothing is
      * believed until the device has sent a whole report again. */
@@ -234,20 +232,39 @@ static void on_event(device *d, const struct input_event *e) {
   if (d->lost) {
     if (e->type == EV_SYN && e->code == SYN_REPORT) {
       d->lost = 0;
-      if (d->multi) {
+      if (d->slots) {
         /* Which finger the device is talking about may have changed in what was lost. */
         struct input_absinfo slot;
         if (ioctl(d->fd, EVIOCGABS(ABS_MT_SLOT), &slot) == 0) d->slot = slot.value;
+      }
+      if (d->kind == KIND_TOUCH) {
+        /* And where the first finger is: the kernel does not send a value again that did not change, so a position
+         * lost in the drop would otherwise stand in for the next touch's. */
+        if (d->multi) {
+          int32_t xs[1 + 64], ys[1 + 64];
+          xs[0] = ABS_MT_POSITION_X;
+          ys[0] = ABS_MT_POSITION_Y;
+          if (ioctl(d->fd, EVIOCGMTSLOTS(sizeof xs), xs) >= 0 && ioctl(d->fd, EVIOCGMTSLOTS(sizeof ys), ys) >= 0) {
+            d->raw_x = xs[1];
+            d->raw_y = ys[1];
+          }
+        } else {
+          struct input_absinfo ax, ay;
+          if (ioctl(d->fd, EVIOCGABS(ABS_X), &ax) == 0 && ioctl(d->fd, EVIOCGABS(ABS_Y), &ay) == 0) {
+            d->raw_x = ax.value;
+            d->raw_y = ay.value;
+          }
+        }
       }
     }
     return;
   }
   switch (d->kind) {
     case KIND_KEYBOARD:
-      if (e->type == EV_KEY) push(sg_press_keyboard(&d->press, class_of(e->code), e->value, now));
+      if (e->type == EV_KEY) push(sg_press_keyboard(&d->press, class_of(e->code), e->value, now), now);
       break;
     case KIND_BUTTON:
-      if (e->type == EV_KEY) push(sg_press_button(&d->press, e->value, now));
+      if (e->type == EV_KEY) push(sg_press_button(&d->press, e->value, now), now);
       break;
     case KIND_TOUCH:
       /* One finger: the first slot of a multi-touch device, or the single-touch axes; never a mix of two. */
@@ -260,9 +277,8 @@ static void on_event(device *d, const struct input_event *e) {
       else if (e->type == EV_KEY && e->code == BTN_TOUCH) d->touching = e->value != 0;
       else if (e->type == EV_SYN && e->code == SYN_REPORT) {
         /* One report: the position and whether the finger is down belong together. */
-        push(sg_press_touch(&d->press, d->touching, sg_touch_place(d->raw_x, d->min_x, d->max_x, screen_w), sg_touch_place(d->raw_y, d->min_y, d->max_y, screen_h), now));
-        /* Also when both fingers came down in this one report: the touch that has just begun is already spent. */
-        if (d->extra && d->press.down) d->press.spent = 1;
+        push(sg_press_touch_report(&d->press, d->touching, sg_touch_place(d->raw_x, d->min_x, d->max_x, screen_w),
+                                   sg_touch_place(d->raw_y, d->min_y, d->max_y, screen_h), d->extra, now), now);
         if (!d->touching) d->extra = 0;
       }
       break;
@@ -282,7 +298,6 @@ void sg_input_open(int32_t width, int32_t height, const char *button, const char
 }
 
 sg_raw_input sg_input_poll(void) {
-  sg_raw_input none = {SG_RAW_NONE, 0, 0};
   uint64_t now = now_ms();
   int i;
   if (now >= next_scan_ms) {
@@ -311,13 +326,17 @@ sg_raw_input sg_input_poll(void) {
       sg_press_drop(&d->press);
       continue;
     }
-    push(sg_press_tick(&d->press, now));
+    sg_press_void_before(&d->press, blank_floor_ms);
+    push(sg_press_tick(&d->press, now), now);
   }
-  if (!queued) return none;
-  {
-    sg_raw_input in = queue[queue_head];
-    queue_head = (queue_head + 1) % QUEUE;
-    queued--;
-    return in;
-  }
+  return sg_press_queue_pop(&queue);
+}
+
+void sg_input_shown(void) { sg_press_queue_shown(&queue, now_ms()); }
+
+void sg_input_blanked(void) {
+  int i;
+  blank_floor_ms = now_ms();
+  sg_press_queue_blanked(&queue, blank_floor_ms);
+  for (i = 0; i < MAX_DEVICES; i++) sg_press_void_before(&devices[i].press, blank_floor_ms);
 }

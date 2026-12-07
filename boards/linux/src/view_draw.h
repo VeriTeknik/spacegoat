@@ -31,7 +31,14 @@ void sg_view_forget(void);
  * screen says so"). NULL or "": none. Copied; at most SG_VIEW_NOTICE_MAX bytes of each are kept. */
 #define SG_VIEW_NOTICE_MAX 160
 void sg_view_set_notices(const char *first, const char *second);
-/* The language the board writes a number in beside a shape ("%62" in Turkish, "62%" in English). Turkish until set. */
+/* For tests: where body or node `k` of the view last drawn stands on the screen, as far as its particles reach, as
+ * x1, y1, x2, y2; 0 when that view has no such body or node. */
+int sg_view_shape_box(unsigned k, int32_t box[4]);
+/* For tests: the room the bodies or the constellation of the view last drawn are drawn in, above the list of their
+ * names, as x1, y1, x2, y2; 0 when that view has no list. */
+int sg_view_shape_room(int32_t box[4]);
+/* The language the board writes a number in, in the list of names ("%62" in Turkish, "62%" in English). Turkish until
+ * set. */
 void sg_view_set_lang(sg_lang lang);
 
 #endif

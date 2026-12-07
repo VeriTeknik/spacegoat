@@ -20,6 +20,15 @@ static void test_id(void) {
   CHECK(!sg_card_id_ok(".."));
   CHECK(!sg_card_id_ok("a_b"));
   CHECK(!sg_card_id_ok(NULL));
+  /* The prefix "hub-" is the hub service's, refused as the status view's id is. */
+  CHECK(!sg_card_id_ok("status"));
+  CHECK(!sg_card_id_ok("hub-x"));
+  CHECK(!sg_card_id_ok("hub-"));
+  CHECK(!sg_card_id_ok("hub-abcdefghij0123456789"));
+  CHECK(sg_card_id_ok("hub"));
+  CHECK(sg_card_id_ok("hubx"));
+  CHECK(sg_card_id_ok("x-hub-"));
+  CHECK(sg_card_id_ok("my-hub-1"));
 }
 
 static void test_parse(void) {
@@ -151,6 +160,17 @@ static void test_table(void) {
     for (k = 0; k < sizeof t.cards; k++) if (((const unsigned char *)t.cards)[k]) break;
     CHECK_INT(k, sizeof t.cards);
   }
+  {
+    /* The id may be the held card's own field: a card that expires as it is set, and moves the others in the table,
+     * does not change which id is set. */
+    sg_card short_lived = card("S", 60), kept = card("K", 120);
+    sg_cards_init(&t);
+    CHECK_INT(sg_cards_set(&t, "a", &short_lived, 0), SG_CARDS_OK);
+    CHECK_INT(sg_cards_set(&t, "b", &kept, 0), SG_CARDS_OK);
+    CHECK_INT(sg_cards_set(&t, t.cards[1].id, &kept, 60), SG_CARDS_OK);
+    CHECK_INT(t.count, 1);
+    CHECK_STR(t.cards[0].id, "b");
+  }
 }
 
 static void test_turns(void) {
@@ -271,6 +291,18 @@ static void test_edges(void) {
   CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
   c = a; c.ttl_s = 86401;
   CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
+  /* The first format's names say what the view says, or the card is not taken: a screen that draws one and a screen
+   * that draws the other would show two different cards. */
+  c = a; c.title[0] = 'Z';
+  CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
+  c = a; c.value[0] = 'Z';
+  CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
+  c = a; memcpy(c.note, "Z", 2);
+  CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
+  c = a; c.bar = (int16_t)(c.bar == 50 ? 51 : 50);
+  CHECK_INT(sg_cards_set_left(&t, "x", &c, 0, 1), SG_CARDS_BAD);
+  c = a; c.view.eyebrow[0] = 'Z';
+  CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_BAD);
   CHECK_INT(sg_cards_set(&t, "x", NULL, 0), SG_CARDS_BAD);
   CHECK_INT(t.count, 0);
   CHECK_INT(sg_cards_set(&t, "x", &a, 0), SG_CARDS_OK);
@@ -279,8 +311,7 @@ static void test_edges(void) {
 
   /* The limits themselves are allowed here too, as they are in the parser. */
   sg_cards_init(&t);
-  c = card("A", 86400);
-  c.bar = 100;
+  CHECK_INT(parse("{\"title\":\"A\",\"value\":\"1\",\"bar\":100,\"ttl_s\":86400}", &c), 0);
   CHECK_INT(sg_cards_set(&t, "x", &c, 0), SG_CARDS_OK);
   CHECK_INT(sg_cards_set_left(&t, "y", &c, 0, 1), SG_CARDS_OK);
   sg_cards_expire(&t, 0);

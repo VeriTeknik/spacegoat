@@ -11,6 +11,9 @@ Before=spacegoat-display.service
 
 [Service]
 ExecStart=/usr/local/bin/sg-setup
+# A network that was being tried when this program ended (a try is a profile of its own, spacegoat-wifi-new, with
+# the password that was entered) is not left in NetworkManager. A start removes it too.
+ExecStopPost=-/usr/bin/nmcli connection delete id spacegoat-wifi-new
 # Whatever way this program ends, a setup network it left open is taken down: the unit that holds the access
 # point is bound to this one and stops with it.
 User=spacegoat-setup

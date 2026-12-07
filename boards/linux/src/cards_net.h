@@ -27,14 +27,15 @@ void sg_net_start(const char *state_dir, const sg_net_sink *sink);
 /* Adds what it wants watched to `fds`; returns how many it added (at most 1 + SG_NET_CONNS). */
 int sg_net_poll_fds(struct pollfd *fds);
 /* Call on every turn of the service's loop: takes connections, reads, answers, drops the slow. The port is open
- * only while `display_present`: with no screen to say the door is open, it is not. */
-void sg_net_turn(int display_present);
+ * only while `display_present`: with no screen to say the door is open, it is not. Returns 1 when the port opened or
+ * closed in this turn: the state should be told to the display again. */
+int sg_net_turn(int display_present);
 /*
  * A line the display sent: "net on", "net off", "sender new", "sender del <id>". Nothing else is a command.
  * Returns 1 when something changed and the state should be told to the display again. After "sender new",
  * `secret_line` holds "secret <id> <32 hex digits>" to be shown once; otherwise it is empty.
  */
 int sg_net_command(const char *line, char *secret_line, size_t cap);
-/* "state on|off <id> <id> ..." */
+/* "state on|off <id> <id> ...": "on" only while the port is open and listening, not merely chosen. */
 void sg_net_state_line(char *out, size_t cap);
 #endif

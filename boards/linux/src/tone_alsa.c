@@ -29,16 +29,35 @@ static unsigned waiting; /* bits not yet played */
 static uint64_t asked_ms[TONES]; /* when each of them was asked for */
 #define STALE_MS 5000u /* a sound that could not be made in time is not made later: a "critical" minutes late is a lie */
 
-/* A clock that does not jump when the wall clock is set. */
+/* A clock that does not jump when the wall clock is set, and that goes on while the machine is suspended: a sound
+ * asked for before a suspend is minutes old after it, and is not made. */
 static uint64_t mono_ms(void) {
   struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
+  clock_gettime(CLOCK_BOOTTIME, &ts);
   return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 static char device[64] = "default";
 static int started;
 
-static void play(snd_pcm_t *pcm, const note *notes, size_t count) {
+/* All of `n` frames, from where the last write stopped. Before each write the sound's time is looked at: a device
+ * that stalled is not given the rest of a sound whose five seconds are over. -1, and the rest is not made. */
+static int write_all(snd_pcm_t *pcm, const int16_t *s, size_t n, uint64_t until) {
+  while (n) {
+    snd_pcm_sframes_t w;
+    if (mono_ms() >= until) return -1;
+    w = snd_pcm_writei(pcm, s, n);
+    if (w < 0) {
+      if (snd_pcm_recover(pcm, (int)w, 1) < 0) return -1;
+      continue;
+    }
+    s += w;
+    n -= (size_t)w;
+  }
+  return 0;
+}
+
+/* The notes of one sound, each before `until`: a note that cannot start in time is not played, nor is what follows. */
+static void play(snd_pcm_t *pcm, const note *notes, size_t count, uint64_t until) {
   static int16_t samples[RATE / 2];
   size_t i;
   for (i = 0; i < count; i++) {
@@ -52,10 +71,10 @@ static void play(snd_pcm_t *pcm, const note *notes, size_t count) {
       if (n - k < fade) level *= (double)(n - k) / (double)fade;
       samples[k] = (int16_t)(32767.0 * level * sin(2.0 * M_PI * (double)notes[i].hz * (double)k / (double)RATE));
     }
-    if (snd_pcm_writei(pcm, samples, n) < 0) snd_pcm_prepare(pcm);
+    if (write_all(pcm, samples, n, until) != 0) return;
     if (gap) {
       memset(samples, 0, gap * sizeof samples[0]);
-      if (snd_pcm_writei(pcm, samples, gap) < 0) snd_pcm_prepare(pcm);
+      if (write_all(pcm, samples, gap, until) != 0) return;
     }
   }
 }
@@ -63,7 +82,8 @@ static void play(snd_pcm_t *pcm, const note *notes, size_t count) {
 static void *sound(void *arg) {
   (void)arg;
   for (;;) {
-    unsigned bits;
+    unsigned bits, b;
+    uint64_t until[TONES], last = 0;
     snd_pcm_t *pcm = NULL;
     pthread_mutex_lock(&lock);
     while (!waiting) pthread_cond_wait(&wake, &lock);
@@ -72,26 +92,43 @@ static void *sound(void *arg) {
     {
       /* Each sound by its own age: an old one that waited does not take a fresh one down with it. */
       uint64_t now = mono_ms();
-      unsigned b;
-      for (b = 0; b < TONES; b++) if ((bits & (1u << b)) && now - asked_ms[b] > STALE_MS) bits &= ~(1u << b);
+      for (b = 0; b < TONES; b++) {
+        until[b] = asked_ms[b] + STALE_MS;
+        if ((bits & (1u << b)) && now >= until[b]) bits &= ~(1u << b);
+        if ((bits & (1u << b)) && until[b] > last) last = until[b];
+      }
     }
     pthread_mutex_unlock(&lock);
     if (!bits) continue;
-    /* Opened for each sound and closed after it: the output is not held while the device is quiet. */
-    /* An output that is busy is not waited for. */
+    /* Opened for each sound and closed after it: the output is not held while the device is quiet. An output that is
+     * busy is not waited for; once it is had, it is written to as it takes the samples (blocking: a short sound is
+     * only started by the drain), and each note looks at its sound's time first. */
     if (snd_pcm_open(&pcm, device, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) < 0) continue;
     snd_pcm_nonblock(pcm, 0);
     if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16, SND_PCM_ACCESS_RW_INTERLEAVED, 1, RATE, 1, 200000) < 0) {
       snd_pcm_close(pcm);
       continue;
     }
-    if (bits & SG_FLOW_TONE_ERROR) play(pcm, error_, sizeof error_ / sizeof error_[0]);
-    if (bits & SG_FLOW_TONE_READY) play(pcm, ready, sizeof ready / sizeof ready[0]);
-    if (bits & SG_FLOW_TONE_PAIRED) play(pcm, paired, sizeof paired / sizeof paired[0]);
-    if (bits & SG_FLOW_TONE_CRITICAL) play(pcm, critical, sizeof critical / sizeof critical[0]);
-    if (bits & SG_FLOW_TONE_RECOVERED) play(pcm, recovered, sizeof recovered / sizeof recovered[0]);
-    if (bits & SG_FLOW_TONE_REMINDER) play(pcm, reminder, sizeof reminder / sizeof reminder[0]);
-    snd_pcm_drain(pcm);
+    {
+      /* In the order the first board plays them. */
+      static const struct { unsigned bit; const note *notes; size_t count; } order[] = {
+        {SG_FLOW_TONE_ERROR, error_, sizeof error_ / sizeof error_[0]},
+        {SG_FLOW_TONE_READY, ready, sizeof ready / sizeof ready[0]},
+        {SG_FLOW_TONE_PAIRED, paired, sizeof paired / sizeof paired[0]},
+        {SG_FLOW_TONE_CRITICAL, critical, sizeof critical / sizeof critical[0]},
+        {SG_FLOW_TONE_RECOVERED, recovered, sizeof recovered / sizeof recovered[0]},
+        {SG_FLOW_TONE_REMINDER, reminder, sizeof reminder / sizeof reminder[0]},
+      };
+      size_t k;
+      for (k = 0; k < sizeof order / sizeof order[0]; k++) {
+        for (b = 0; b < TONES && order[k].bit != (1u << b); b++) {
+        }
+        if (b < TONES && (bits & order[k].bit)) play(pcm, order[k].notes, order[k].count, until[b]);
+      }
+    }
+    /* What was written is played out; when every sound's time is already over, it is dropped instead. */
+    if (mono_ms() < last) snd_pcm_drain(pcm);
+    else snd_pcm_drop(pcm);
     snd_pcm_close(pcm);
   }
   return NULL;
@@ -99,6 +136,8 @@ static void *sound(void *arg) {
 
 void sg_tone_device(const char *name) {
   size_t i, len = name ? strlen(name) : 0;
+  /* Whatever was named before, what is said here is the default output unless a good name is given now. */
+  memcpy(device, "default", sizeof "default");
   if (!len) return;
   if (len >= sizeof device) {
     fprintf(stderr, "sg: the sound device name is too long; the default output is used\n");

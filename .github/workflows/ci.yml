@@ -62,8 +62,8 @@ jobs:
           set -eu
           sha256sum -c SHA256SUMS
           curl --fail --silent --show-error --location --retry 3 \
-            --output /tmp/monocypher.tar.gz https://github.com/LoupVaillant/Monocypher/releases/download/4.0.2/monocypher-4.0.2.tar.gz
-          echo "38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c  /tmp/monocypher.tar.gz" | sha256sum -c -
+            --output /tmp/monocypher.tar.gz https://github.com/LoupVaillant/Monocypher/releases/download/4.0.3/monocypher-4.0.3.tar.gz
+          echo "8cc9bc341a66249016db9bd70e9142d8d0aef9945973744b1ac05dbc55d8ee66  /tmp/monocypher.tar.gz" | sha256sum -c -
           mkdir /tmp/monocypher && tar -xzf /tmp/monocypher.tar.gz -C /tmp/monocypher --strip-components=1
           cmp monocypher.c /tmp/monocypher/src/monocypher.c
           cmp monocypher.h /tmp/monocypher/src/monocypher.h
@@ -79,9 +79,10 @@ jobs:
     name: Board firmware (M5Stack CoreS3)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # The toolchain image is pinned by digest-free tag of an exact release; the build proves the firmware compiles
-    # and fits, nothing more. It is not a release build: the hub origin is a placeholder.
-    container: espressif/idf:v5.5.6
+    # The toolchain image is pinned by the digest of its v5.5.6 index (read from the registry on 2026-12-07; Docker Hub's
+    # tag page gives the same), so a tag moved later cannot change what runs here. The build proves the firmware
+    # compiles and fits, nothing more. It is not a release build: the hub origin is a placeholder.
+    container: espressif/idf:v5.5.6@sha256:bf72fe7a15c22849a9a94147301165a545fb8905d97c176cf748e3e4614cac84
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,8 +102,15 @@ jobs:
           set -eu
           cc -Wall -Wextra -Werror -O2 -I main -I ../../core/include tests/face_layout_test.c main/face_layout.c ../../core/src/sg_face.c main/third_party/u8g2_fonts/sg_fonts.c -lm -o /tmp/face_layout_test
           /tmp/face_layout_test
-          cc -Wall -Wextra -Werror -I main -I ../common -I ../../core/include tests/status_line_width.c ../common/sg_status_view.c ../common/sg_strings.c ../../core/src/sg_view.c ../../core/src/sg_cards.c ../../core/src/sg_encode.c main/third_party/u8g2_fonts/sg_fonts.c -o /tmp/status_line_width
+          cc -Wall -Wextra -Werror -I main -I ../common -I ../../core/include -I ../../core/third_party/monocypher tests/status_line_width.c ../common/sg_status_view.c ../common/sg_strings.c ../../core/src/*.c ../../core/third_party/monocypher/monocypher.c ../../core/third_party/monocypher/monocypher-ed25519.c main/third_party/u8g2_fonts/sg_fonts.c -lm -o /tmp/status_line_width
           /tmp/status_line_width
+      - name: The saved network is one value that reads back as it was written
+        working-directory: boards/m5stack-cores3
+        shell: bash
+        run: |
+          set -eu
+          cc -Wall -Wextra -Werror -I main tests/wifi_pair_test.c main/wifi_pair.c -o /tmp/wifi_pair_test
+          /tmp/wifi_pair_test
       - name: Build
         working-directory: boards/m5stack-cores3
         shell: bash
@@ -111,13 +119,20 @@ jobs:
           . "$IDF_PATH/export.sh" >/dev/null
           printf 'CONFIG_SG_HUB_URL="https://hub.example.invalid"\n' > sdkconfig.ci
           idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci" build
+      - name: The hub origin rule takes https://host[:port] and nothing else
+        working-directory: boards/m5stack-cores3
+        shell: bash
+        run: |
+          set -eu
+          . "$IDF_PATH/export.sh" >/dev/null
+          cmake -P tests/hub_url_test.cmake
       - name: A build without a hub origin, or with a plain-HTTP one, is refused
         working-directory: boards/m5stack-cores3
         shell: bash
         run: |
           set -u
           . "$IDF_PATH/export.sh" >/dev/null
-          for origin in "" "http://hub.example.invalid" "https://hub.example.invalid/path"; do
+          for origin in "" "http://hub.example.invalid" "https://hub.example.invalid/path" "https://hub.example.invalid:65536" "https://-"; do
             rm -rf build-refuse sdkconfig.refuse
             printf 'CONFIG_SG_HUB_URL="%s"\n' "$origin" > sdkconfig.refuse
             if idf.py -B build-refuse -D SDKCONFIG=build-refuse/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.refuse" reconfigure >/dev/null 2>&1; then
@@ -138,7 +153,7 @@ jobs:
         working-directory: boards/linux/third_party/fonts
         run: sha256sum -c SHA256SUMS
       # LVGL is fetched as the archive of the commit pinned in CMakeLists.txt and checked against its digest there.
-      - name: Every screen fits at every size and in every language; the file store keeps its promises
+      - name: Every screen fits at every size and in every language, LVGL logs no error; the file store keeps its promises
         # libcurl's headers are needed to build the board's loop.
         working-directory: boards/linux
         run: |
@@ -147,24 +162,30 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j"$(nproc)"
           ./build/shots
+          ./build/view_leave_test
           ./build/store_test
           ./build/press_test
+          ./build/net_address_test
           ./build/config_test
           ./build/setup_form_test
           ./build/status_view_test
+          ./build/display_flip_test
       - name: The card command builds the bodies the device takes, and refuses what it refuses
         working-directory: boards/linux
         run: sh tests/card_cli_test.sh build
       - name: The number sender reads the first number and sends nothing without one (sh is dash here)
         working-directory: boards/linux
         run: sh tests/send_number_test.sh
+      - name: The installer takes a hub address of one line, https, a host and a port of 1 to 65535
+        working-directory: boards/linux
+        run: sh tests/install_args_test.sh
       - name: The number sender and the two card tests pass shellcheck
         working-directory: boards/linux
         run: |
           set -eu
           command -v shellcheck >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck; }
           shellcheck --version | sed -n 2p
-          shellcheck tools/sg-send-number tests/send_number_test.sh tests/card_cli_test.sh
+          shellcheck tools/sg-send-number tests/send_number_test.sh tests/card_cli_test.sh tests/install_args_test.sh
       - name: Views take turns on the display, against a stand-in hub and card service
         # Needs a clock the system calls synchronised: the display asks for no status otherwise, and the test says so.
         working-directory: boards/linux
@@ -174,11 +195,14 @@ jobs:
         run: |
           set -eu
           cmake -S . -B build-drm -DSG_BACKEND=drm -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-drm -j"$(nproc)" --target sg-display sg-cards sg-card sg-setup
+          cmake --build build-drm -j"$(nproc)" --target sg-display sg-cards sg-card sg-setup fail_dirsync
       - name: The card service's network door, tried from outside
         # Needs a clock the system calls synchronised: the service believes no request otherwise, and the test says so.
         working-directory: boards/linux
         run: python3 tests/cards_net_test.py build-drm/sg-cards
+      - name: The card service never reports a change as saved when its directory cannot be synced
+        working-directory: boards/linux
+        run: python3 tests/cards_state_test.py build-drm/sg-cards build-drm/libfail_dirsync.so
       - name: The setup network's root script, with stand-ins for the tools it calls (in a container of its own)
         working-directory: boards/linux
         run: docker run --rm -v "$PWD":/src:ro debian:bookworm bash -c 'mkdir /w && cp -r /src/deploy /src/tests /w/ && bash /w/tests/setup_ap_test.sh /w/deploy/setup-ap'
@@ -188,6 +212,27 @@ jobs:
           set -eu
           sudo sysctl -q net.ipv4.ip_unprivileged_port_start=0
           python3 tests/setup_daemon_test.py build-drm/sg-setup
+
+  board-linux-lookup:
+    name: Board, Linux (a name server that never answers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Each request ends at its limit when its name lookup is never answered, and left-behind lookups stay bounded
+        # The test writes a resolv.conf of its own inside a mount namespace, taken through sudo (no password on the
+        # runner). It must run here: SG_SILENT_LOOKUP_REQUIRED turns a skip into a failure. Needs a synchronised clock.
+        working-directory: boards/linux
+        env:
+          SG_SILENT_LOOKUP_REQUIRED: "1"
+        run: |
+          set -eu
+          sudo apt-get update -qq && sudo apt-get install -y -qq libcurl4-openssl-dev
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)" --target sg-display-headless hub_probe
+          python3 tests/silent_lookup_test.py build
 
   hub:
     name: Hub agent

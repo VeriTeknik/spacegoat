@@ -12,4 +12,12 @@
 void sg_input_open(int32_t width, int32_t height, const char *button_name, const char *touch_name, const int32_t *touch_range);
 /* At most one input per call; SG_RAW_NONE when there is none. Never waits. Devices that come and go are found. */
 sg_raw_input sg_input_poll(void);
+/* A different screen is on the glass from now: inputs made before it (a hold aside) are its predecessor's, and are
+ * not returned. */
+void sg_input_shown(void);
+/* The screen was black (the watcher blanked it while the loop stood still) and is drawn again from now. Nothing made
+ * before this moment is ever returned, a hold neither: what is still in the kernel's buffer is known by its time
+ * stamp, what was already read by the moment it was made, and a key, button or finger still held from before is
+ * spent, so its release and its five seconds are nothing. */
+void sg_input_blanked(void);
 #endif

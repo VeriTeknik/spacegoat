@@ -139,6 +139,7 @@ static int read_head(const char *buf, size_t head_len, sg_card_request *out) {
   memcpy(out->id, p, id_len);
   out->id[id_len] = 0;
   if (!sg_card_id_ok(out->id)) return 0; /* also: no query, no second slash, no space */
+  if (line_end[1] != '\n') return 0; /* CR LF, as every line */
   p = line_end + 2;
   /* The header lines. */
   while (p < end) {

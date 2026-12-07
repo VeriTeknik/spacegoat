@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -28,6 +29,12 @@ int sg_store_open(const char *dir, int create) {
   if (fd < 0) return -1;
   /* Asked of the open directory, not of its name: what was checked is what is used. */
   if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077) != 0) {
+    close(fd);
+    return -1;
+  }
+  /* One process at a time, for as long as it runs: two would each read no key and make one, and only the last
+   * written would be on the disk. The lock goes with the process. */
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
     close(fd);
     return -1;
   }
@@ -105,11 +112,14 @@ int sg_store_erase(sg_store_key key) {
 }
 
 int sg_store_wipe(void) {
-  /* The key goes last: a wipe that stops half way leaves a device that still knows it has a pairing to forget,
-   * not a key without its history. */
-  static const sg_store_key order[] = {SG_STORE_CONFIRMED, SG_STORE_DEVICE_ID, SG_STORE_CODE, SG_STORE_SEED};
+  /* The key goes first, and its absence is what says a wipe was begun: the next start finds no key and erases every
+   * pairing value before it makes a new one (load_identity in app.c), so the pairing of a wipe cut short by a power cut or
+   * a failed erase goes there. Erasing the key last would let a cut leave the old key without its pairing, which a
+   * restart pairs again as the old device. A key that cannot be erased stops the wipe with nothing touched. */
+  static const sg_store_key order[] = {SG_STORE_CONFIRMED, SG_STORE_DEVICE_ID, SG_STORE_CODE};
   size_t i;
   int result = 0;
+  if (sg_store_erase(SG_STORE_SEED) != 0) return -1;
   for (i = 0; i < sizeof order / sizeof order[0]; i++) if (sg_store_erase(order[i]) != 0) result = -1;
   return result;
 }

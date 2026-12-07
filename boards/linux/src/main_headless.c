@@ -12,6 +12,8 @@
  * the status screen of a critical level, "menu", "setup"). Also "frame <n>" for every change of what is on the
  * glass (a countdown, a flashing frame, a moving view) and with --shots one PPM image per frame, "tone <bits>",
  * "erased".
+ * Standard error: what the program and LVGL say; a line LVGL said at error level starts with "lvgl-error ", and the
+ * tests fail on it.
  */
 #include <fcntl.h>
 #include <stdio.h>
@@ -32,11 +34,6 @@ static uint32_t tick_ms(void) {
 static void tone(unsigned tones) {
   printf("tone %u\n", tones);
   fflush(stdout);
-}
-
-static void log_to_stderr(lv_log_level_t level, const char *text) {
-  (void)level;
-  fputs(text, stderr);
 }
 
 /* A sum of the frame: two equal sums are two equal screens. */
@@ -82,17 +79,19 @@ int main(int argc, char **argv) {
       config.have_views = 1;
     }
     else if (strcmp(argv[i], "--lang") == 0) config.lang = strcmp(argv[i + 1], "en") == 0 ? SG_LANG_EN : SG_LANG_TR;
-    else if (strcmp(argv[i], "--size") == 0) sscanf(argv[i + 1], "%dx%d", &w, &h);
+    else if (strcmp(argv[i], "--size") == 0) { if (sscanf(argv[i + 1], "%5dx%5d", &w, &h) != 2) w = h = 0; } /* at most five digits a side: no overflow before the bounds check */
     else if (strcmp(argv[i], "--shots") == 0) shots = argv[i + 1];
+    else i = argc; /* an option this program does not know: refused below, never skipped */
   }
-  if (!config.state_dir[0] || !config.hub.origin[0] || w < 320 || h < 240) {
+  /* An option left without its value (a last "--ca" names no file) is refused: running on another trust, or other
+   * settings, than the ones asked for would be worse than not running. */
+  if (i != argc || !config.state_dir[0] || !config.hub.origin[0] || w < 320 || h < 240 || w > SG_UI_SIDE_MAX || h > SG_UI_SIDE_MAX) {
     fprintf(stderr, "usage: %s --state DIR --hub https://host[:port] [--ca FILE] [--cards SOCKET] [--views LINE] [--lang en] [--size WxH] [--shots DIR]\n", argv[0]);
     return 2;
   }
-  rgb = calloc((size_t)(w * h), 3);
+  rgb = calloc((size_t)w * (size_t)h, 3);
   if (!rgb || sg_hub_global_init() != 0) return 2;
   lv_init();
-  lv_log_register_print_cb(log_to_stderr);
   lv_tick_set_cb(tick_ms);
   disp = sg_backend_headless(w, h, rgb);
   if (!disp || sg_ui_create(disp, sg_font_ttf, sg_font_ttf_len) != 0) return 2;

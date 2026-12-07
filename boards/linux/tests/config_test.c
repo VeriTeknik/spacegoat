@@ -52,6 +52,29 @@ int main(void) {
   n += 1100;
   n += (size_t)snprintf(big + n, sizeof big - n, "\nhub = https://hub.example\nviews = b a\n");
   CHECK(parse(big, n, &c) == 0 && c.have_views && strcmp(c.views, "b a") == 0 && c.sound[0] == 0);
+  /* Wherever the key stands in a line too long to read, it is seen: after more spaces than a line can hold, and with
+   * more spaces than that between it and its `=`. Another key so placed is not taken for it. */
+  n = 0;
+  n += (size_t)snprintf(big + n, sizeof big - n, "hub = https://hub.example\nviews = b a\n");
+  memset(big + n, ' ', 1100);
+  n += 1100;
+  n += (size_t)snprintf(big + n, sizeof big - n, "views = c d\n");
+  CHECK(parse(big, n, &c) == 0 && c.have_views && c.views[0] == 0);
+  n = 0;
+  n += (size_t)snprintf(big + n, sizeof big - n, "hub = https://hub.example\n\tviews");
+  memset(big + n, '\t', 1100);
+  n += 1100;
+  n += (size_t)snprintf(big + n, sizeof big - n, "= c d\n");
+  CHECK(parse(big, n, &c) == 0 && c.have_views && c.views[0] == 0);
+  n = 0;
+  n += (size_t)snprintf(big + n, sizeof big - n, "hub = https://hub.example\n");
+  memset(big + n, ' ', 1100);
+  n += 1100;
+  n += (size_t)snprintf(big + n, sizeof big - n, "viewsx = c d\n");
+  memset(big + n, ' ', 1100);
+  n += 1100;
+  n += (size_t)snprintf(big + n, sizeof big - n, "sound = views\n");
+  CHECK(parse(big, n, &c) == 0 && !c.have_views);
   /* A views value of the longest line the core reads is kept whole; one byte more is kept empty, never cut. */
   n = (size_t)snprintf(big, sizeof big, "hub = https://hub.example\nviews = ");
   memset(big + n, 'b', SG_ROTATION_LINE_MAX);

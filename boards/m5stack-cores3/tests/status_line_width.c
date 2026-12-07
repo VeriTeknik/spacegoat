@@ -140,6 +140,25 @@ int main(void) {
         snprintf(s.body.company, sizeof s.body.company, "Example Ltd");
         snprintf(s.body.revision, sizeof s.body.revision, "0123456789abcdef");
         sg_view_from_status(&s, (sg_lang)lang, &v);
+        /* The line measured is the label's sentence with its number, not a stand-in: a sentence that did not make a
+         * whole view would come back as "reading the status", which fits. */
+        {
+          static const sg_text texts[] = {SG_T_VIEW_CALM, SG_T_VIEW_DECISIONS, SG_T_VIEW_DOWN, SG_T_VIEW_NO_MONITORING,
+                                          SG_T_VIEW_PAUSED, SG_T_VIEW_STALE};
+          char num[16], raw[256], want[256];
+          size_t i, o = 0;
+          if (s.body.count > SG_STATUS_VIEW_NUMBER_MAX) snprintf(num, sizeof num, "%u+", (unsigned)SG_STATUS_VIEW_NUMBER_MAX);
+          else snprintf(num, sizeof num, "%u", (unsigned)s.body.count);
+          snprintf(raw, sizeof raw, sg_text_of((sg_lang)lang, texts[h]), num);
+          for (i = 0; raw[i]; i++)
+            if (raw[i] != '*') want[o++] = raw[i];
+          want[o] = 0;
+          checks++;
+          if (strcmp(v.line, want) != 0) {
+            printf("FAIL lang %d label %d count %u: the line is \"%s\", not \"%s\"\n", lang, (int)heads[h].label, (unsigned)counts[c], v.line, want);
+            failures++;
+          }
+        }
         how = setting(v.line, &widest);
         checks++;
         if (how < 0) {

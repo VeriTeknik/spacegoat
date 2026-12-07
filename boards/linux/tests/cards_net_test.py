@@ -134,8 +134,53 @@ class Display:
         self.s.close()
 
 
+def split_answer(card):
+    """sg-card reads a status line that comes in pieces, and writes its whole request before it reads."""
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    got = {}
+
+    def serve():
+        c, _ = listener.accept()
+        c.settimeout(3.0)
+        data = b""
+        try:
+            while b"\r\n\r\n" not in data:
+                more = c.recv(4096)
+                if not more:
+                    break
+                data += more
+            head, _, body = data.partition(b"\r\n\r\n")
+            length = [int(l.split(b":")[1]) for l in head.split(b"\r\n") if l.lower().startswith(b"content-length:")]
+            while length and len(body) < length[0]:
+                more = c.recv(4096)
+                if not more:
+                    break
+                body += more
+            got["whole"] = bool(length) and len(body) == length[0]
+            c.sendall(b"HTTP/1.1 2")
+            time.sleep(0.3)
+            c.sendall(b"04 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        finally:
+            c.close()
+
+    th = threading.Thread(target=serve)
+    th.start()
+    env = dict(os.environ, SG_CARD_SECRET="00" * 16)
+    run = subprocess.run([card, "--to", "127.0.0.1:%d" % port, "--sender", "abcdefgh", "set", "split", "--title", "A", "--value", "1"],
+                         env=env, capture_output=True, text=True, timeout=20)
+    th.join()
+    listener.close()
+    check("sg-card writes its whole request", got.get("whole", False))
+    check("sg-card reads a status line that came in two pieces (%d: %s)" % (run.returncode, run.stderr.strip()), run.returncode == 0)
+
+
 def main():
     binary = sys.argv[1]
+    split_answer(os.path.join(os.path.dirname(binary), "sg-card"))
     home = tempfile.mkdtemp(prefix="sg-cards-test-")
     run, state = os.path.join(home, "run"), os.path.join(home, "state")
     os.mkdir(run, 0o755)
@@ -143,6 +188,9 @@ def main():
     # A door a person left open before the service stopped.
     with open(os.open(os.path.join(state, "net"), os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
         f.write("on\n")
+    # The same sender twice in the kept file (written by hand, or by an older program): it is one sender.
+    with open(os.open(os.path.join(state, "senders"), os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
+        f.write("dupdup00 %s\ndupdup00 %s\n" % ("11" * 16, "22" * 16))
     service = subprocess.Popen([binary, run, pwd.getpwuid(os.getuid()).pw_name, state])
     try:
         check("the display's socket appears", until(lambda: os.path.exists(os.path.join(run, "display.sock"))))
@@ -150,7 +198,10 @@ def main():
         check("with no display connected the port is closed, whatever was saved", not door_is_open())
 
         display = Display(os.path.join(run, "display.sock"))
-        check("the display is told the door is open", (display.line("state ") or "").startswith("state on"))
+        # The port opens in the turn after the display came: it may first be told "off", then "on" once it is.
+        told = display.line("state on") or ""
+        check("the display is told the door is open", told.startswith("state on"))
+        check("a sender kept twice is listed once (%s)" % told, told.split().count("dupdup00") == 1)
         check("with a display connected the port is open", until(door_is_open))
 
         # From a sender on this machine: a card of the second format goes to the display as it was sent, and the
@@ -174,14 +225,17 @@ def main():
         secret = bytes.fromhex(secret_hex)
         card = b'{"title":"Test","value":"1","note":"","bar":null,"ttl_s":60}'
 
-        first = ask(signed(secret, sender, "PUT", "one", card))
+        first_request = signed(secret, sender, "PUT", "one", card)
+        first = ask(first_request)
         if first == 401:
             print("FAIL the service believes no request: this machine's clock is not synchronised (adjtimex says so)")
             return 1
         check("a signed card is taken", first == 204)
         check("a card for the id `status` is not a request, however it is signed (PUT)", ask(signed(secret, sender, "PUT", "status", card)) == 401)
         check("nor is taking it off (DELETE)", ask(signed(secret, sender, "DELETE", "status")) == 401)
-        check("the same request again is not", ask(signed(secret, sender, "PUT", "one", card, at_ms=1)) == 401)
+        # The very bytes of the first request, sent again: its time is well within the window and no later than the
+        # sender's last, so only the sender's floor can refuse it.
+        check("the same request again is not", ask(first_request) == 401)
         check("a wrong secret is not", ask(signed(bytes(16), sender, "PUT", "one", card)) == 401)
 
         # Four connections that say nothing, from four other addresses of this machine.
@@ -202,6 +256,17 @@ def main():
             h.bind(("127.0.0.9", 0))
             h.connect(("127.0.0.1", PORT))
         time.sleep(0.3)
+
+        def closed(h):
+            h.settimeout(0.5)
+            try:
+                return h.recv(1) == b""
+            except socket.timeout:
+                return False
+            except OSError:
+                return True
+
+        check("each new connection from one address took its earlier one's place", all(closed(h) for h in own[:3]))
         hogs = []
         for i in range(3):
             h = socket.socket()
@@ -248,6 +313,32 @@ def main():
         print("     under a flood from many addresses: %d of 20 cards taken" % taken)
         check("most cards still arrive while many addresses flood the door without a secret", taken >= 15)
 
+        # A client that is answered and keeps sending, as fast as it can: the answer does not wait for it to stop.
+        stop = threading.Event()
+
+        def pour():
+            h = socket.socket()
+            try:
+                h.bind(("127.0.0.40", 0))
+                h.connect(("127.0.0.1", PORT))
+                h.sendall(b"GET / HTTP/1.1\r\n\r\n")
+                chunk = b"x" * 65536
+                while not stop.is_set():
+                    h.sendall(chunk)
+            except OSError:
+                pass
+            h.close()
+
+        pourer = threading.Thread(target=pour)
+        pourer.start()
+        time.sleep(0.5)
+        started = time.time()
+        status = ask(signed(secret, sender, "PUT", "two", card), source="127.0.0.41", wait=8.0)
+        took = time.time() - started
+        stop.set()
+        pourer.join()
+        check("a card is taken within two seconds while an answered client keeps sending (%d after %.1f s)" % (status, took), status == 204 and took < 2.0)
+
         # More than the minute's count from one address: told so, in words the client can read.
         statuses = [ask(signed(secret, sender, "PUT", "three", card), source="127.0.0.20") for _ in range(34)]
         check("the first thirty from one address are taken", statuses[:30] == [204] * 30)
@@ -260,6 +351,27 @@ def main():
         check("when it is back the port opens", until(door_is_open))
         display.say("net off")
         check("closed by the display, the port closes", until(lambda: not door_is_open()))
+        display.close()
+
+        # A door that cannot be opened (something else holds the port) is not said to be open, and is not kept: it
+        # does not open by itself when the port is free again, only when a person opens it again.
+        blocker = socket.socket()
+        blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        blocker.bind(("0.0.0.0", PORT))
+        blocker.listen(1)
+        display = Display(os.path.join(run, "display.sock"))
+        display.line("state ")
+        display.say("net on")
+        told = display.line("state ") or ""
+        time.sleep(1.5)
+        later = display.line("state ") or told
+        check("with the port held elsewhere the display is told the door is closed (%s)" % later, later.startswith("state off"))
+        blocker.close()
+        time.sleep(1.5)
+        check("with the port free again the door stays closed until a person opens it", not door_is_open())
+        display.say("net on")
+        told = display.line("state on") or ""
+        check("opened again by the display, it is told the door is open (%s)" % told, told.startswith("state on") and until(door_is_open))
         display.close()
     finally:
         service.terminate()

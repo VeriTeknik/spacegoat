@@ -103,6 +103,10 @@ static void test_head_edges(void) {
   snprintf(text, sizeof text, EDGE("PUT /cards/%s HTTP/1.1", "Content-Length: 5\r\n"), id);
   CHECK_INT(head_of(text), SG_REQ_BAD);
   CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 1\r\n")), SG_REQ_OK);
+  /* Ids no card can have: the status view's and the hub service's. */
+  CHECK_INT(head_of(EDGE("PUT /cards/status HTTP/1.1", "Content-Length: 1\r\n")), SG_REQ_BAD);
+  CHECK_INT(head_of(EDGE("PUT /cards/hub-a HTTP/1.1", "Content-Length: 1\r\n")), SG_REQ_BAD);
+  CHECK_INT(head_of(EDGE("DELETE /cards/hub-a HTTP/1.1", "Content-Length: 0\r\n")), SG_REQ_BAD);
   CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 1024\r\n")), SG_REQ_OK);
   CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 1025\r\n")), SG_REQ_BAD);
   CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 10240\r\n")), SG_REQ_BAD);
@@ -116,6 +120,8 @@ static void test_head_edges(void) {
   CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 5\r\nX-A: b\rc\r\n")), SG_REQ_BAD);
   CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 5\r\nX-A: b\x01\r\n")), SG_REQ_BAD);
   CHECK_INT(head_of(EDGE("PUT /cards/a HTTP/1.1", "Content-Length: 5\r\nX\x7f: b\r\n")), SG_REQ_BAD);
+  /* The request line ends in CR LF too: a byte after its CR that is not a line feed is not skipped over. */
+  CHECK_INT(head_of("PUT /cards/a HTTP/1.1\rXX-SG-Sender: testsend\r\nX-SG-Timestamp: 1\r\nX-SG-Signature: " PUT_SIG "\r\nContent-Length: 5\r\n\r\n"), SG_REQ_BAD);
   /* A signature is 64 hex digits to the last one. */
   CHECK_INT(head_of("PUT /cards/a HTTP/1.1\r\nX-SG-Sender: testsend\r\nX-SG-Timestamp: 1\r\nX-SG-Signature: 20f68e5b3b89e9617c187f6b09205183b047f37574cec619e42500d633abb0g8\r\nContent-Length: 5\r\n\r\n"), SG_REQ_BAD);
   CHECK_INT(head_of("PUT /cards/a HTTP/1.1\r\nX-SG-Sender: testsend\r\nX-SG-Timestamp: 1\r\nX-SG-Signature: 20f68e5b3b89e9617c187f6b09205183b047f37574cec619e42500d633abb0f:\r\nContent-Length: 5\r\n\r\n"), SG_REQ_BAD);

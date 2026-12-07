@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "store.h"
@@ -105,6 +106,51 @@ int main(void) {
   CHECK(sg_store_wipe() == 0);
   CHECK(sg_store_get(SG_STORE_SEED, buf, sizeof buf) == SG_STORE_ABSENT);
   CHECK(sg_store_get(SG_STORE_DEVICE_ID, buf, sizeof buf) == SG_STORE_ABSENT);
+
+  /* The key goes first. A key that cannot be erased stops the wipe before anything else is touched: the device is
+   * still the paired device it was, never the old key without its pairing (which a restart would pair again as the
+   * old identity). Once the key is gone a wipe cut short is finished by the next start, which erases every pairing
+   * value before it makes a new key. A directory with a file in it stands for a value that cannot be erased. */
+  {
+    char inner[600];
+    CHECK(sg_store_set(SG_STORE_SEED, "0123456789abcdef0123456789abcdef", 32) == 0);
+    CHECK(sg_store_set(SG_STORE_DEVICE_ID, "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9", 36) == 0);
+    CHECK(sg_store_set(SG_STORE_CONFIRMED, "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9", 36) == 0);
+    CHECK(sg_store_erase(SG_STORE_SEED) == 0);
+    path_of(path, sizeof path, "seed");
+    snprintf(inner, sizeof inner, "%s/x", path);
+    CHECK(mkdir(path, 0700) == 0);
+    CHECK(close(open(inner, O_WRONLY | O_CREAT, 0600)) == 0);
+    CHECK(sg_store_wipe() == -1);
+    CHECK(sg_store_get(SG_STORE_DEVICE_ID, buf, sizeof buf) == 36);
+    CHECK(sg_store_get(SG_STORE_CONFIRMED, buf, sizeof buf) == 36);
+    CHECK(unlink(inner) == 0 && rmdir(path) == 0);
+    /* The key goes, a pairing value does not: the wipe says so, and the key stays gone. */
+    CHECK(sg_store_set(SG_STORE_SEED, "0123456789abcdef0123456789abcdef", 32) == 0);
+    path_of(path, sizeof path, "device_id");
+    CHECK(unlink(path) == 0);
+    snprintf(inner, sizeof inner, "%s/x", path);
+    CHECK(mkdir(path, 0700) == 0);
+    CHECK(close(open(inner, O_WRONLY | O_CREAT, 0600)) == 0);
+    CHECK(sg_store_wipe() == -1);
+    CHECK(sg_store_get(SG_STORE_SEED, buf, sizeof buf) == SG_STORE_ABSENT);
+    CHECK(sg_store_get(SG_STORE_CONFIRMED, buf, sizeof buf) == SG_STORE_ABSENT);
+    CHECK(unlink(inner) == 0 && rmdir(path) == 0);
+  }
+
+  /* A key outside the list is a fault, whatever its sign. */
+  CHECK(sg_store_get((sg_store_key)-1, buf, sizeof buf) == SG_STORE_FAULT);
+  CHECK(sg_store_set((sg_store_key)-1, "x", 1) == -1);
+  CHECK(sg_store_erase((sg_store_key)-1) == -1);
+
+  /* One process at a time: another process's opening of the same directory is refused while this one holds it, so
+   * that two processes never make two keys for one device. */
+  {
+    pid_t child = fork();
+    int status = 0;
+    if (child == 0) _exit(sg_store_open(dir, 0) == -1 ? 0 : 1);
+    CHECK(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  }
 
   /* A directory others can enter is refused. */
   CHECK(chmod(dir, 0755) == 0);

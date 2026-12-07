@@ -17,8 +17,8 @@ int sg_card_id_ok(const char *id) {
     if (i >= SG_CARD_ID_MAX) return 0;
     if (!((id[i] >= 'a' && id[i] <= 'z') || (id[i] >= '0' && id[i] <= '9') || id[i] == '-')) return 0;
   }
-  /* The status view's id names no card. */
-  return strcmp(id, SG_VIEW_STATUS_ID) != 0;
+  /* The status view's id names no card, and neither does an id of the hub service's. */
+  return strcmp(id, SG_VIEW_STATUS_ID) != 0 && strncmp(id, SG_HUBVIEW_ID_PREFIX, strlen(SG_HUBVIEW_ID_PREFIX)) != 0;
 }
 
 int sg_card_parse(const char *body, size_t len, sg_card *out) {
@@ -65,13 +65,19 @@ sg_cards_result sg_cards_set_left(sg_cards *t, const char *id, const sg_card *ca
   memset(held.id, 0, sizeof held.id);
   memcpy(held.id, id, strlen(id));
   memcpy(held.view.id, held.id, sizeof held.view.id);
-  if (held.view.source != SG_VIEW_LOCAL || !sg_view_ok(&held.view)) {
+  /* The first format's names say what the view says (sg_card_parse fills them so): a card whose two halves disagree
+   * would be one card on a screen that draws the view and another on a screen that draws the names. */
+  if (held.view.source != SG_VIEW_LOCAL || !sg_view_ok(&held.view) ||
+      strncmp(held.title, held.view.eyebrow, sizeof held.title) != 0 || strncmp(held.value, held.view.line, sizeof held.value) != 0 ||
+      strncmp(held.note, held.view.more, sizeof held.note) != 0 ||
+      held.bar != (held.view.shape.kind == SG_SHAPE_RING ? (int16_t)held.view.shape.fill : -1)) {
     sg_wipe(&held, sizeof held);
     return SG_CARDS_BAD;
   }
-  /* A place held by a card that has had its time is free. */
+  /* A place held by a card that has had its time is free. The id is looked up as it was copied: `id` may be a held
+   * card's own field, which a card that goes here moves or wipes. */
   sg_cards_expire(t, now_s);
-  i = find(t, id);
+  i = find(t, held.id);
   if (i < 0) {
     if (t->count >= SG_CARDS_MAX) {
       sg_wipe(&held, sizeof held);

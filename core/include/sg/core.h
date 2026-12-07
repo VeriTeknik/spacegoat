@@ -65,6 +65,8 @@ int sg_is_device_id(const char *s);
 int sg_device_principal(const char *device_id, char out[SG_DEVICE_PRINCIPAL_LEN + 1]);
 /* The path a paired device reads its company's status from: no query string, no body. */
 #define SG_STATUS_PATH "/api/ops/devices/status"
+/* GET this path with the device's language after it ("tr" or "en"), signed as the status request is. */
+#define SG_HUBVIEWS_PATH "/api/ops/devices/views/"
 
 /* ---- pairing code and key fingerprint ---- */
 
@@ -352,8 +354,14 @@ typedef enum {
   SG_JOB_ERASE_CONFIRMED, /* erase the stored confirmation: given before a new device id is stored */
   SG_JOB_ERASE_CODE,      /* erase the stored code; a failure is not fatal */
   SG_JOB_STORE_CONFIRMED, /* store sg_flow_device_id as the device id whose company was confirmed */
-  SG_JOB_ERASE_PAIRING,   /* erase the stored confirmation FIRST, then the stored device id; the key stays */
-  SG_JOB_WIPE_ALL         /* erase everything, the key included, and start over; ok: erased */
+  SG_JOB_ERASE_PAIRING,   /* erase the stored code (spent; an earlier erase may have failed), then the stored
+                             confirmation, then the stored device id, in that order; the key stays */
+  SG_JOB_WIPE_ALL,        /* erase everything, the key FIRST, and start over; ok: erased. A wipe cut short then leaves
+                             no key, and the next start erases every pairing value before it makes a new key; other
+                             values may survive it */
+  SG_JOB_VIEWS            /* send the views request for sg_flow_device_id on sg_flow_views_path, and give up on it after
+                             SG_HUBVIEWS_TIMEOUT_S for the whole exchange; result.views. Only on a board that called
+                             sg_flow_views, and the last in line: see there */
 } sg_job;
 
 #define SG_FLOW_TONE_READY 1u
@@ -373,10 +381,22 @@ typedef struct {
   uint32_t jitter;    /* a random number */
 } sg_flow_tick;
 
+/* Declared in full below, with the views and the hub views. */
+struct sg_view;
+struct sg_hubviews;
+
+/* The answer to the views request. */
+typedef struct {
+  int http_status;  /* 0: no answer within SG_HUBVIEWS_TIMEOUT_S, a lost connection, a certificate that did not verify */
+  const char *body; /* a 200's body, as received; may be NULL when body_len is 0; need not be NUL-terminated */
+  size_t body_len;
+} sg_hubviews_reply;
+
 typedef struct {
   int ok;
-  const sg_enroll_reply *enroll; /* for SG_JOB_ENROLL; NULL: the request did not get through */
-  const sg_status_reply *status; /* for SG_JOB_STATUS; NULL: the request did not get through */
+  const sg_enroll_reply *enroll;   /* for SG_JOB_ENROLL; NULL: the request did not get through */
+  const sg_status_reply *status;   /* for SG_JOB_STATUS; NULL: the request did not get through */
+  const sg_hubviews_reply *views;  /* for SG_JOB_VIEWS; NULL: the request did not get through */
 } sg_flow_result;
 
 typedef struct {
@@ -389,6 +409,10 @@ typedef struct {
   unsigned item_index;          /* which item of a critical headline is shown; always below its item count, 0 when none */
   int flash_on;
   int has_primary, has_secondary;
+  /* SG_SCREEN_STATUS only: the hub views the device holds, in the order the hub service sent them, else NULL and 0.
+   * They live in the memory the board gave sg_flow_views. */
+  const struct sg_view *hub_views;
+  unsigned hub_count;
 } sg_flow_view;
 
 typedef struct {
@@ -401,7 +425,7 @@ typedef struct {
   char pressed_company[SG_COMPANY_NAME_POINTS * 4 + 1]; /* the name "correct" was pressed on, while it waits */
   uint8_t (*random_byte)(void *ctx);
   void *random_ctx;
-  uint64_t flash_until_s, clock_retry_at, shown_until_s;
+  uint64_t flash_until_s, clock_retry_at, shown_until_s, hub_shown_until_s;
   uint32_t clock_backoff_s;
   unsigned tones;
   sg_job out;
@@ -409,6 +433,16 @@ typedef struct {
   sg_reason halt_reason;
   uint8_t hold_resets, status_ready, asking_reset, halted, finished;
   uint8_t want_erase_confirmed, want_store_id, want_erase_code, want_store_confirmed, want_erase_pairing, want_wipe;
+  /* Hub views: the board's memory for them (NULL: none are read) and the path in the device's language; whether the
+   * memory holds views, when the last answer was taken, when the next request may start, the back-off, whether the
+   * wait is the pace of an answer taken (the one wait a new language ends), and whether the request out is to be
+   * discarded when it comes back. */
+  struct sg_hubviews *views;
+  char views_path[sizeof SG_HUBVIEWS_PATH + 2];
+  uint64_t views_taken_at, views_next_at;
+  uint32_t views_backoff_s;
+  uint8_t views_held, views_paced, views_void;
+  uint8_t covered; /* the board covers the status screen with something of its own (sg_flow_cover) */
 } sg_flow;
 
 /*
@@ -418,6 +452,9 @@ typedef struct {
  *   flow keeps no pointer to them, and the board wipes its buffers afterwards.
  * - The tick given to sg_flow_done carries the time the job finished, not the time it was handed out: waits and
  *   back-offs are counted from it.
+ * - Every job ends, and sg_flow_done is called once for it (a board that restarts on a successful SG_JOB_WIPE_ALL
+ *   need not): the flow has no time limit of its own, and a job that never ends stops it. A board bounds what it waits on (a request gives up and is told as failed); what it shows
+ *   ages without the flow (sg_flow_shown_until).
  * - After SG_JOB_WIPE_ALL succeeded the board restarts; the flow gives nothing more.
  * - sg_flow_code and sg_flow_device_id do not change while a job is out: a worker may read what it was given.
  * - A step takes one input. A board that can see two between steps hands them over one step each, and a hold
@@ -445,6 +482,47 @@ void sg_flow_ask_reset(sg_flow *f);
 unsigned sg_flow_take_tones(sg_flow *f);
 const char *sg_flow_code(const sg_flow *f);
 const char *sg_flow_device_id(const sg_flow *f);
+/*
+ * Hub views (spec/device.md, "Views from the hub service"). A board that reads them gives the flow the memory to
+ * hold them in and the device's language, "tr" or "en"; until it does, SG_JOB_VIEWS is never handed out. The memory
+ * is the board's: sizeof (sg_hubviews), about 5.4 KB, in static storage that outlives the flow, never on a stack. It
+ * is written by the flow only: the flow parses an answer straight into it, wipes it (zeroes, never frees) when the
+ * views are dropped, and says through sg_flow_view when it may be drawn. Call again when the language changes: the
+ * views held are dropped, a request that is out is discarded when it comes back, and the pace of the last answer,
+ * which was for the old path, is over (a back-off and the wait after a newer version run on). NULL, or a language
+ * that is neither: no views are read, and what was held is dropped. 0, or -1 for a language that is neither.
+ *
+ * Threads and lifetimes: every sg_flow_* call is made from one thread; a worker that sends the request only fills
+ * its own buffers. The reply and its body handed to sg_flow_done need only live during that call: the flow keeps no
+ * pointer to them. The hub views a board gets from sg_flow_view_get are valid until its next call into the flow; a
+ * later call may wipe them.
+ *
+ * SG_JOB_VIEWS is the last in line: it is handed out only while the status screen stands (of a confirmed company,
+ * with a status read within its time), when no stored write and no status read is due, the next status read is at
+ * least SG_HUBVIEWS_GAP_S away and the views' own wait is over: the pace of the last answer taken, a back-off, or the
+ * five minutes after a newer version. The conditions ending never shortens that wait; a new language (above) is the
+ * one event that ends the pace. A status read that falls due while it is out waits
+ * for it: the board keeps the exchange within SG_HUBVIEWS_TIMEOUT_S. No answer to it changes the status, its pace, its
+ * back-off or its 401 count.
+ */
+int sg_flow_views(sg_flow *f, struct sg_hubviews *store, const char *lang);
+/* SG_HUBVIEWS_PATH and the language: read it when SG_JOB_VIEWS is handed out. "" when no views are read. */
+const char *sg_flow_views_path(const sg_flow *f);
+/*
+ * The board covers the status screen with something the flow cannot see (its setup network, a menu of its own): 1
+ * when that starts, 0 when it ends. It is the reset question's rule, from one place: while covered no request
+ * starts, the answer to a request that is out is discarded whole, and the views held are kept but not handed out
+ * (their hold time runs on and drops them by itself). No wait is shortened by it: uncovered, a request starts at once
+ * only if no pace, back-off or newer-version wait is running, and otherwise when it ends.
+ * The status is read and judged exactly as before, covered or not; whether the flow is stepped meanwhile is the
+ * board's.
+ */
+void sg_flow_cover(sg_flow *f, int covered);
+/* Until when, on the monotonic clock, a hub view of those the last sg_flow_view_get handed out may stand: the earlier
+ * of the status's own time (sg_flow_shown_until) and the hold end of the views; 0 when none were handed out. A board
+ * that shows a hub view uses this, not sg_flow_shown_until, which is the status's own time: one whose loop waits
+ * inside a job takes the hub view down at this moment. */
+uint64_t sg_flow_hub_shown_until(const sg_flow *f);
 
 /* ---- views: what stands on the status screen (spec/device.md, "Views") ---- */
 
@@ -544,6 +622,55 @@ int sg_view_ok(const sg_view *v);
  * the view's own tone below. NONE for no view. */
 sg_tone sg_view_fill_tone(const sg_view *v, unsigned fill);
 
+/* ---- hub views: views of the company's services, made by the hub service (spec/device.md, "Views from the hub
+ * service") ---- */
+
+/* The longest body, by contract. A longer one is not parsed. The path is SG_HUBVIEWS_PATH. */
+#define SG_HUBVIEWS_BODY_MAX 4096
+#define SG_HUBVIEWS_MAX 3
+/* Every hub view's id starts so, and no card's may. */
+#define SG_HUBVIEW_ID_PREFIX "hub-"
+/* The pace the device keeps, whatever nextPollSeconds says. */
+#define SG_HUBVIEWS_POLL_MIN_S 30u
+#define SG_HUBVIEWS_POLL_MAX_S 300u
+/* The whole exchange: connecting, the secure channel and the answer. */
+#define SG_HUBVIEWS_TIMEOUT_S 5u
+/* A views request starts only when the next status read is at least this far away. */
+#define SG_HUBVIEWS_GAP_S 6u
+/* Held views are dropped 2 * pace + this after the last answer that was taken, whatever happened since. */
+#define SG_HUBVIEWS_HOLD_EXTRA_S 30u
+#define SG_HUBVIEWS_BACKOFF_MIN_S 60u
+#define SG_HUBVIEWS_BACKOFF_MAX_S 600u
+/* How often a device asks again after an answer of a newer version. */
+#define SG_HUBVIEWS_NEWER_POLL_S 300u
+
+/* The hub views a device holds: service views, each with its tone, in the order they were sent. */
+typedef struct sg_hubviews {
+  sg_view view[SG_HUBVIEWS_MAX]; /* those past `n` are all zero */
+  unsigned n;
+  char revision[17];    /* compared for equality only */
+  unsigned next_poll_s; /* within SG_HUBVIEWS_POLL_MIN_S..SG_HUBVIEWS_POLL_MAX_S */
+} sg_hubviews;
+
+typedef enum {
+  SG_HUBVIEWS_OK,    /* a version 1 body: its views are held, those that are not views left out */
+  SG_HUBVIEWS_NEWER, /* well-formed, of a version this software does not know */
+  SG_HUBVIEWS_BAD    /* not a body of this contract */
+} sg_hubviews_result;
+
+/* "hub-" and then 1 to 20 characters of a-z, 0-9 and '-'. */
+int sg_hubview_id_ok(const char *id);
+/*
+ * Reads a views body. BAD, the body refused whole: more than SG_HUBVIEWS_BODY_MAX bytes, not UTF-8, not well-formed
+ * JSON, nested too deep, `v` missing or twice, a field of the top level missing, twice or out of its form, more
+ * than three elements in `views`, or two elements with the same id. NEWER: any `v` but the integer 1. A view out of
+ * its bounds, with a sphere, an id without the prefix, a tone outside the three or a text with an escape but \" and
+ * \\, and an element that is not an object, are left out and the others kept; a field this version does not know
+ * is skipped wherever it is. On anything but OK, `*out` is left exactly as it was. No memory is allocated and
+ * nothing past `len` is read.
+ */
+sg_hubviews_result sg_hubviews_parse(const char *body, size_t len, sg_hubviews *out);
+
 /* ---- shapes: where a cloud of particles stands for a view (spec/device.md, "Shapes") ---- */
 
 /*
@@ -568,6 +695,10 @@ typedef struct {
 /* A name drawn beside a shape: a body's or a node's. */
 typedef struct {
   float x, y, z; /* where the name is centred; the value goes under it */
+  /* Where the body or node itself stands, in the same unit space as x and y, and how far its own particles reach from
+   * there: the half-extent, the larger of the two across and down. A board that puts the name elsewhere keeps it off
+   * the shape with these. */
+  float cx, cy, reach;
   char name[SG_VIEW_BODY_NAME_POINTS * 4 + 1];
   uint16_t value; /* a body's fill or a node's count */
   uint8_t fill;   /* 1: `value` is a fill, a percentage; 0: a count */
@@ -637,7 +768,8 @@ typedef struct {
   uint64_t expires_s; /* set by sg_cards_set, on its clock */
 } sg_card;
 
-/* 1 to SG_CARD_ID_MAX characters of a-z, 0-9 and '-', and not "status", which is the status view's. */
+/* 1 to SG_CARD_ID_MAX characters of a-z, 0-9 and '-'; not "status", which is the status view's, and not starting
+ * with SG_HUBVIEW_ID_PREFIX, which is the hub service's. */
 int sg_card_id_ok(const char *id);
 /*
  * Reads a card body in either format. The first: {"title":..,"value":..,"note":..,"bar":..,"ttl_s":..}. The second:
@@ -660,7 +792,8 @@ typedef struct {
 typedef enum { SG_CARDS_OK, SG_CARDS_FULL, SG_CARDS_BAD } sg_cards_result;
 
 void sg_cards_init(sg_cards *t);
-/* Puts a parsed card under `id`, in place of one with the same id. It lives until now_s + ttl_s. Cards that have
+/* Puts a parsed card under `id`, in place of one with the same id. A card whose first-format names do not say what
+ * its view says is refused (SG_CARDS_BAD). It lives until now_s + ttl_s. Cards that have
  * had their time are forgotten first, so a table is full only of cards that are alive. */
 sg_cards_result sg_cards_set(sg_cards *t, const char *id, const sg_card *card, uint64_t now_s);
 /* The same for a card handed on by someone who has held it for a while: it lives for `left_s` more seconds, at
@@ -687,12 +820,17 @@ const sg_card *sg_cards_showing(sg_cards *t, uint64_t now_s, uint64_t mono_ms, i
 
 /*
  * The views that can be drawn now: an array of `count` local view ids, in any order, the caller's. An entry that is
- * NULL, that is not a card's id (sg_card_id_ok, so never "status"), or that is there twice is passed over. The status
- * view is always live and is not listed. Read during the call only.
+ * NULL, that is not a card's id (sg_card_id_ok, so never "status" and never a hub view's), or that is there twice is
+ * passed over. The status view is always live and is not listed. `hub_ids`: the `hub_count` hub views held, in the
+ * order the hub service sent them (sg_flow_view's hub_views), which is the order they take their turns in; an entry
+ * that is NULL, not a hub view's id (sg_hubview_id_ok) or there twice is passed over. NULL and 0: none. Read during
+ * the call only.
  */
 typedef struct {
   const char *const *ids;
   size_t count;
+  const char *const *hub_ids;
+  size_t hub_count;
 } sg_rotation_live;
 
 typedef struct {
@@ -702,29 +840,34 @@ typedef struct {
   uint8_t seconds; /* how long each view stands, the status's included */
   /* internal */
   uint8_t mode, interlude;
-  char at[SG_VIEW_ID_MAX + 1]; /* the view on the screen, or the local view the status stands after */
+  char at[SG_VIEW_ID_MAX + 1]; /* the view on the screen, or the view the status stands after */
   uint64_t since_ms;
   unsigned index, total;
+  uint8_t hub_place; /* where the hub view in `at` last stood among the hub views: the turn goes on from there if it goes */
 } sg_rotation;
 
-/* No rotation set: the status, then every live local view in the byte order of the ids, 9 seconds each. */
+/* No rotation set: the status, the hub views in their order, then every live local view in the byte order of the ids,
+ * 9 seconds each. */
 void sg_rotation_init(sg_rotation *r);
 /*
  * Reads a rotation line: ids separated by spaces or tabs, each 1 to SG_VIEW_ID_MAX characters of a-z, 0-9 and '-'.
  * An id may carry ":seconds", 5 to 60 in one or two digits. The rotation has one time for every view (the spec's
  * rule): a line that names two different times is refused, and one time named on any id is the time of all.
  * `status` is always in the rotation, first when the line does not name it; an id named twice counts at its first
- * place; at most SG_ROTATION_IDS_MAX ids with the status, and at most SG_ROTATION_LINE_MAX bytes.
+ * place; at most SG_ROTATION_IDS_MAX ids with the status, and at most SG_ROTATION_LINE_MAX bytes. A line orders local
+ * views only: one that names an id starting with SG_HUBVIEW_ID_PREFIX is refused.
  * 0, or -1 with `out` as sg_rotation_init leaves it: a malformed line is refused whole and is no line.
  * Either way the turn starts again from the status.
  */
 int sg_rotation_parse(const char *line, sg_rotation *out);
 /*
  * The id of the view to draw now: SG_VIEW_STATUS_ID or one of `live`'s, as a string held in `r`. Asked on every
- * frame. Views turn only while the level is calm or decision_pending, `fresh` is 1 (the status was read within its
- * time) and a local view of the rotation is live; otherwise the status is returned in this very call and nothing
- * turns. Under decision_pending the status is every second view. A local view that stops being live on the screen
- * gives way to the status at once, for its whole time. `input`: 1 the next view, -1 the previous one, wrapping; the
+ * frame. The turn is the status, the hub views right after it in their order (wherever the line puts the status),
+ * then the local views. Hub views are shown whether or not a line is set. Views turn only while the level is calm or
+ * decision_pending, `fresh` is 1 (the status was read within its time) and a hub view or a local view of the
+ * rotation is live; otherwise the status is returned in this very call and nothing turns. Under decision_pending the
+ * status is every second view. A hub or local view that stops being live on the screen gives way to the status at
+ * once, for its whole time. `input`: 1 the next view, -1 the previous one, wrapping; the
  * view chosen stands for its whole time; anything else, and any input while nothing turns or in the call in which
  * the turn starts, is no input. `mono_ms` is a clock that only runs forward. `live` may be NULL: nothing is live.
  */

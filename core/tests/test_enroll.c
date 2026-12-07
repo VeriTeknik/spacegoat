@@ -53,6 +53,16 @@ static void test_start(void) {
   CHECK_INT(sg_enroll_next(&e, 0, 0), SG_ENROLL_NEED_CLOCK);
   CHECK_INT(e.view, SG_VIEW_NO_CLOCK);
   CHECK_INT(sg_enroll_next(&e, 0, 1), SG_ENROLL_POLL);
+  /* Once the clock is known the screen no longer says it is not, while the request it allows is on its way. */
+  CHECK_INT(e.view, SG_VIEW_STARTING);
+  {
+    /* A request the hub holds keeps its code on the screen when the clock comes back. */
+    sg_enroll p = pending_at(0);
+    CHECK_INT(sg_enroll_next(&p, 1, 0), SG_ENROLL_NEED_CLOCK);
+    CHECK_INT(p.view, SG_VIEW_NO_CLOCK);
+    CHECK_INT(sg_enroll_next(&p, 2, 1), SG_ENROLL_WAIT);
+    CHECK_INT(p.view, SG_VIEW_PAIRING);
+  }
 
   /* A stored device id is the end state; a malformed one is not trusted. */
   sg_enroll_init(&e, "ACDEFGHJ", ID);
@@ -90,6 +100,19 @@ static void test_enrolled(void) {
   CHECK_INT(sg_enroll_next(&e, 111, 1), SG_ENROLL_DONE);
 
   {
+    /* White space after the object is fine; a NUL after it is not. */
+    static const char nul_after[] = "{\"status\":\"enrolled\",\"deviceId\":\"" ID "\"}\0";
+    sg_enroll p = pending_at(100);
+    sg_enroll_reply b = http(200, "{\"status\":\"enrolled\",\"deviceId\":\"" ID "\"} \r\n");
+    CHECK_INT(sg_enroll_on_reply(&p, &b, 110, 0), SG_ENROLL_PAIRED);
+    p = pending_at(100);
+    b.body = nul_after;
+    b.body_len = sizeof nul_after - 1;
+    CHECK_INT(sg_enroll_on_reply(&p, &b, 110, 0), SG_ENROLL_KEEP);
+    CHECK_STR(p.device_id, "");
+    CHECK_INT(p.view, SG_VIEW_UNEXPECTED);
+  }
+  {
     const char *bad[] = {
       "{\"status\":\"enrolled\"}",
       "{\"status\":\"enrolled\",\"deviceId\":\"0f1e2d3c\"}",
@@ -99,6 +122,10 @@ static void test_enrolled(void) {
       "{\"status\":\"enrolled\",\"deviceId\":{\"id\":\"" ID "\"}}",
       "{\"note\":\"\\\"status\\\":\\\"enrolled\\\",\\\"deviceId\\\":\\\"" ID "\\\"\"}",
       "[\"enrolled\"]", "", "{", "not json",
+      /* Nothing may follow the object but white space. */
+      "{\"status\":\"enrolled\",\"deviceId\":\"" ID "\"}garbage",
+      "{\"status\":\"enrolled\",\"deviceId\":\"" ID "\"}}",
+      "{\"status\":\"enrolled\",\"deviceId\":\"" ID "\"} x",
     };
     size_t i;
     for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
@@ -125,6 +152,19 @@ static void test_conflict(void) {
   CHECK_INT(sg_enroll_set_code(&e, "UVWXY346"), 0);
   CHECK_INT(sg_enroll_next(&e, 111, 1), SG_ENROLL_WAIT);
   CHECK_INT(sg_enroll_next(&e, 121, 1), SG_ENROLL_POLL);
+  {
+    /* A 409 whose body is not one well-formed object does not cost the code either: not cut short, and not
+     * followed by anything. */
+    const char *bad[] = {"{\"error\":\"new_code_required\",", "{\"error\":\"new_code_required\"}x"};
+    size_t i;
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+      sg_enroll p = pending_at(100);
+      sg_enroll_reply b = http(409, bad[i]);
+      CHECK_INT(sg_enroll_on_reply(&p, &b, 110, 0), SG_ENROLL_KEEP);
+      CHECK_STR(p.code, "ACDEFGHJ");
+      CHECK_INT(p.view, SG_VIEW_UNEXPECTED);
+    }
+  }
   {
     /* A 409 that says something else does not cost the code. */
     sg_enroll p = pending_at(100);
@@ -299,6 +339,7 @@ static void test_review(void) {
       "{\"status\":\"pending\",\"x\":nope}",
       "{\"status\":\"pending\",\"x\":1 2}",
       "{\"status\":\"pen\tding\"}",
+      "{\"status\":\"pending\",\"expiresAt\":\"2026-12-01T10:15:00.000Z\"},",
     };
     size_t i;
     sg_enroll e = pending_at(0);
@@ -336,6 +377,16 @@ static void test_review(void) {
       r.transport = SG_TRANSPORT_OK; r.http_status = statuses[i]; r.body = big; r.body_len = sizeof big;
       CHECK_INT(sg_enroll_on_reply(&e, &r, 10, 0), SG_ENROLL_KEEP);
       CHECK_INT(e.view, SG_VIEW_UNEXPECTED);
+      CHECK_STR(e.code, "ACDEFGHJ");
+    }
+    {
+      /* A 401 is judged by its status alone, as in the status and views answers: its body is never read, so its
+       * length does not matter and the first one still asks for the clock. */
+      sg_enroll e = pending_at(0);
+      sg_enroll_reply r;
+      r.transport = SG_TRANSPORT_OK; r.http_status = 401; r.body = big; r.body_len = sizeof big;
+      CHECK_INT(sg_enroll_on_reply(&e, &r, 10, 0), SG_ENROLL_KEEP);
+      CHECK_INT(sg_enroll_next(&e, 10, 1), SG_ENROLL_NEED_CLOCK);
       CHECK_STR(e.code, "ACDEFGHJ");
     }
   }

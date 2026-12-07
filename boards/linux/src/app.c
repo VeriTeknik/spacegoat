@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "app.h"
+#include "net_address.h"
 #include "setup_form.h"
 
+#include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -27,15 +29,22 @@
 
 /* ---- the worker: the only thread that waits for the network ---- */
 
+/* The worker fills a reply and its body only while that job is out, and the loop reads them only after the worker has
+ * said, under the lock, that it is finished: the two never touch the same buffer at once. Each job has a buffer of its
+ * own; the views body has room for one byte past the longest the core reads, so that a longer one is seen as such. */
 static struct {
   pthread_mutex_t lock;
   pthread_cond_t wake;
   sg_job todo, finished; /* SG_JOB_NONE: nothing */
-  char code[SG_CODE_LEN + 1], device_id[37];
+  char code[SG_CODE_LEN + 1], device_id[37], views_path[sizeof SG_HUBVIEWS_PATH + 2];
   sg_enroll_reply enroll;
   sg_status_reply status;
-  char enroll_body[SG_ENROLL_BODY_MAX + 2], status_body[SG_STATUS_BODY_MAX + 2];
-} work = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, SG_JOB_NONE, SG_JOB_NONE, "", "", {0}, {0}, "", ""};
+  sg_hubviews_reply views;
+  char enroll_body[SG_ENROLL_BODY_MAX + 2], status_body[SG_STATUS_BODY_MAX + 2], views_body[SG_HUBVIEWS_BODY_MAX + 2];
+} work = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, SG_JOB_NONE, SG_JOB_NONE, "", "", "", {0}, {0}, {0}, "", "", ""};
+
+/* The hub views the flow holds: its memory, given to it once, and written by it alone. */
+static sg_hubviews hub_views;
 
 static struct {
   sg_app_config config;
@@ -45,6 +54,7 @@ static struct {
   sg_reason fatal; /* SG_REASON_NONE: the flow runs */
   sg_text fatal_text;
   int focus_secondary, finished, fatal_said;
+  int covered; /* what the flow was last told: something of the board's own stands in front of the status screen */
   char focus_company[SG_COMPANY_NAME_POINTS * 4 + 1];
   sg_screen last_screen;
   sg_flow_view view;
@@ -86,15 +96,17 @@ static void *worker(void *arg) {
   (void)arg;
   for (;;) {
     sg_job job;
-    char code[SG_CODE_LEN + 1], device_id[37];
+    char code[SG_CODE_LEN + 1], device_id[37], path[sizeof work.views_path];
     pthread_mutex_lock(&work.lock);
     while (work.todo == SG_JOB_NONE) pthread_cond_wait(&work.wake, &work.lock);
     job = work.todo;
     memcpy(code, work.code, sizeof code);
     memcpy(device_id, work.device_id, sizeof device_id);
+    memcpy(path, work.views_path, sizeof path);
     pthread_mutex_unlock(&work.lock);
     /* The identity and the hub settings are written once, before this thread starts. */
     if (job == SG_JOB_ENROLL) sg_hub_enroll(&app.config.hub, &app.id, code, &work.enroll, work.enroll_body);
+    else if (job == SG_JOB_VIEWS) sg_hub_views(&app.config.hub, &app.id, device_id, path, &work.views, work.views_body);
     else sg_hub_status(&app.config.hub, &app.id, device_id, &work.status, work.status_body);
     sg_wipe(code, sizeof code);
     pthread_mutex_lock(&work.lock);
@@ -110,6 +122,7 @@ static void hand_to_worker(sg_job job) {
   pthread_mutex_lock(&work.lock);
   snprintf(work.code, sizeof work.code, "%s", sg_flow_code(&app.flow));
   snprintf(work.device_id, sizeof work.device_id, "%s", sg_flow_device_id(&app.flow));
+  snprintf(work.views_path, sizeof work.views_path, "%s", sg_flow_views_path(&app.flow));
   work.todo = job;
   app.job_out = 1;
   pthread_cond_signal(&work.wake);
@@ -164,7 +177,11 @@ static int net_up(void) {
   if (getifaddrs(&list) != 0) return 0;
   for (it = list; it && !up; it = it->ifa_next) {
     if (!it->ifa_addr || !(it->ifa_flags & IFF_UP) || (it->ifa_flags & IFF_LOOPBACK)) continue;
-    if (it->ifa_addr->sa_family == AF_INET) up = 1;
+    if (it->ifa_addr->sa_family == AF_INET) {
+      /* 169.254.0.0/16 is what a machine gives itself when no DHCP server answered: no network yet. */
+      const struct sockaddr_in *a = (const struct sockaddr_in *)(const void *)it->ifa_addr;
+      if ((ntohl(a->sin_addr.s_addr) & 0xffff0000u) != 0xa9fe0000u) up = 1;
+    }
     if (it->ifa_addr->sa_family == AF_INET6) {
       const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)(const void *)it->ifa_addr;
       if (!IN6_IS_ADDR_LINKLOCAL(&a->sin6_addr)) up = 1;
@@ -314,7 +331,9 @@ static void cards_pump(uint64_t now_ms) {
 /* ---- the setup network (sg-setup) ---- */
 
 #define SETUP_RETRY_MS 5000u
-#define SETUP_ASK_MS 45000u  /* how long an answer to `open` is waited for: a scan and the radio's change of mode */
+/* How long an answer to `open` is waited for: the longest the setup service may take to open (setup_form.h), and a
+ * little more. */
+#define SETUP_ASK_MS ((SG_SETUP_OPEN_MAX_S + 15u) * 1000u)
 #define SETUP_NOTE_MS 5000u
 
 /* The setup network is not on the screen any more: nothing of its password stays in this program. */
@@ -519,17 +538,24 @@ static void menu_close(void) {
   sg_wipe(app.secret_id, sizeof app.secret_id);
 }
 
-/* The first address another machine could reach this one at, for the person who is setting a sender up. */
+/* The address another machine of the network can reach this one at, and the card service answers: the best of the
+ * machine's own (net_address.h). Empty when it has none. */
 static void own_address(char *out, size_t cap) {
   struct ifaddrs *list, *it;
+  int best = 0;
   out[0] = 0;
   if (getifaddrs(&list) != 0) return;
-  for (it = list; it && !out[0]; it = it->ifa_next) {
-    if (!it->ifa_addr || it->ifa_addr->sa_family != AF_INET || !(it->ifa_flags & IFF_UP) || (it->ifa_flags & IFF_LOOPBACK)) continue;
-    {
-      const struct sockaddr_in *a = (const struct sockaddr_in *)(const void *)it->ifa_addr;
-      const unsigned char *b = (const unsigned char *)&a->sin_addr;
-      snprintf(out, cap, "%u.%u.%u.%u:8765", b[0], b[1], b[2], b[3]);
+  for (it = list; it; it = it->ifa_next) {
+    int rank;
+    if (!it->ifa_addr || !(it->ifa_flags & IFF_UP) || (it->ifa_flags & IFF_LOOPBACK)) continue;
+    rank = sg_net_address_rank(it->ifa_addr);
+    if (rank > best) {
+      char text[64];
+      sg_net_address_text(it->ifa_addr, 8765u /* the card service's port, cards_net.h */, text, sizeof text);
+      if (text[0] && strlen(text) < cap) {
+        memcpy(out, text, strlen(text) + 1);
+        best = rank;
+      }
     }
   }
   freeifaddrs(list);
@@ -544,7 +570,7 @@ static const sg_ui_menu *menu_build(void) {
   memset(m, 0, sizeof *m);
   m->big_line = -1;
   if (app.menu == MENU_SECRET) {
-    char address[32];
+    char address[64]; /* "[" a whole IPv6 address "]:8765" fits */
     own_address(address, sizeof address);
     m->title = sg_text_of(lang, SG_T_SENDER_NEW_TITLE);
     m->lines[0] = sg_text_of(lang, SG_T_SENDER_NEW_BODY);
@@ -711,7 +737,8 @@ void sg_app_start(const sg_app_config *config) {
     return;
   }
   if (sg_store_open(config->state_dir, config->create_state_dir) != 0) {
-    fprintf(stderr, "sg: the state directory cannot be used (it must belong to this user alone)\n");
+    fprintf(stderr, "sg: the state directory cannot be used (it must belong to this user alone, and no other display "
+                    "program may be using it)\n");
     return;
   }
   if (load_identity(&app.fatal) != 0) return;
@@ -728,6 +755,12 @@ void sg_app_start(const sg_app_config *config) {
   sg_flow_init(&app.flow, have_code > 0 ? code : NULL, have_id > 0 ? device_id : NULL, have_confirmed > 0 ? confirmed : NULL,
                random_byte, NULL, 0); /* the hold opens this board's menu; the reset question is one of its items */
   sg_wipe(code, sizeof code);
+  /* Hub views, in the language of the status texts: the configuration has only Turkish and English, and anything
+   * else there is Turkish. It is read once, at start, so the language never changes under a running flow. A libcurl
+   * that cannot keep the request within its 5 seconds reads none: a views request must never hold the status up
+   * longer. */
+  if (sg_hub_views_bounded()) (void)sg_flow_views(&app.flow, &hub_views, app.config.lang == SG_LANG_EN ? "en" : "tr");
+  else fprintf(stderr, "sg: this libcurl cannot keep a request within 5 seconds, name lookup included; no hub views are read\n");
   if (pthread_create(&app.thread, NULL, worker, NULL) != 0) return;
   app.fatal = SG_REASON_NONE;
 }
@@ -735,6 +768,12 @@ void sg_app_start(const sg_app_config *config) {
 int sg_app_finished(void) { return app.finished; }
 
 const char *sg_app_drawn(void) { return app.drawn; }
+
+const char *sg_app_screen_key(void) {
+  static char key[sizeof app.drawn + sizeof app.focus_company + 32]; /* fits the 512 bytes main_drm.c keeps */
+  snprintf(key, sizeof key, "%s|%d|%d|%d|%s", app.drawn, (int)app.menu, (int)app.setup.phase, app.sender_count, app.focus_company);
+  return key;
+}
 
 const char *sg_app_screen_name(void) {
   static const char *const names[] = {"starting", "no-network", "pairing", "connecting", "confirm", "status", "offline",
@@ -778,6 +817,11 @@ static void status_view(const sg_status_body *body, sg_view *out) {
  * frame with what is true now: the level, whether the flow hands out a status (only one of a confirmed company that
  * was read within its 60 seconds), and the cards whose time is not over. Returns 1 when it drew the frame.
  *
+ * The hub views the flow hands out come right after the status, in the order the hub service sent them, and are drawn
+ * from the flow's memory in this turn: a pointer into it is not kept past the next call into the flow. A hub view is
+ * drawn in its own tone; it makes no sound and changes neither the dot nor anything else of the status, and a tap on
+ * it does nothing (sg_app_turn passes a tap to the flow only on the status view).
+ *
  * Under a critical level the frame is the status screen the board always drew: its items in turn with their names
  * and for how long, and the flashing frame of a new alert. Nothing turns then, and a problem is never shown in less
  * than it was before views. Every other screen (pairing, the company question, "cannot be read", the menu, the setup
@@ -786,8 +830,8 @@ static void status_view(const sg_status_body *body, sg_view *out) {
  */
 static int draw_views(const sg_flow_tick *tick, int setup_on, int menu_on, int turn) {
   const sg_status_body *body = !setup_on && app.view.screen == SG_SCREEN_STATUS ? app.view.status : NULL;
-  const char *ids[SG_CARDS_MAX];
-  sg_rotation_live live = {ids, 0};
+  const char *ids[SG_CARDS_MAX], *hub_ids[SG_HUBVIEWS_MAX];
+  sg_rotation_live live = {ids, 0, hub_ids, 0};
   const char *id;
   unsigned i, progress, index = 0, count = 0;
   sg_view view;
@@ -797,14 +841,21 @@ static int draw_views(const sg_flow_tick *tick, int setup_on, int menu_on, int t
   /* Behind the menu the turn does not go on: it is told no status is fresh, and starts again from the status when
    * the menu closes. Under a critical level the rotation itself holds the status and turns nothing. */
   if (menu_on) body = NULL;
+  /* The hub views the flow just handed out, while their time stands. */
+  if (body && app.view.hub_views && tick->now_s < sg_flow_hub_shown_until(&app.flow))
+    for (i = 0; i < app.view.hub_count && i < SG_HUBVIEWS_MAX; i++) hub_ids[live.hub_count++] = app.view.hub_views[i].id;
   id = sg_rotation_showing(&app.rotation, body ? body->level : SG_LEVEL_UNKNOWN, body ? 1 : 0, tick->mono_ms, turn, &live);
   if (!body || body->level == SG_LEVEL_CRITICAL) return 0;
   if (strcmp(id, SG_VIEW_STATUS_ID) == 0) status_view(body, &view);
   else {
     const sg_card *card = NULL;
-    for (i = 0; i < app.cards.count && !card; i++) if (strcmp(app.cards.cards[i].id, id) == 0) card = &app.cards.cards[i];
-    /* The rotation names only what it was given as live; a card that is not there is the status. */
-    if (card) view = card->view;
+    const sg_view *hub = NULL;
+    for (i = 0; i < live.hub_count && !hub; i++) if (strcmp(app.view.hub_views[i].id, id) == 0) hub = &app.view.hub_views[i];
+    for (i = 0; i < app.cards.count && !card && !hub; i++) if (strcmp(app.cards.cards[i].id, id) == 0) card = &app.cards.cards[i];
+    /* The rotation names only what it was given as live; a view that is not there is the status. A hub view is
+     * copied: what is drawn does not point into the flow's memory. */
+    if (hub) view = *hub;
+    else if (card) view = card->view;
     else status_view(body, &view);
   }
   /* What the board's other screens say above everything, said here too, in the same order. */
@@ -865,11 +916,14 @@ void sg_app_turn(const sg_raw_input *input) {
     result.ok = 1;
     result.enroll = job == SG_JOB_ENROLL ? &work.enroll : NULL;
     result.status = job == SG_JOB_STATUS ? &work.status : NULL;
+    result.views = job == SG_JOB_VIEWS ? &work.views : NULL;
     sg_flow_done(&app.flow, job, &result, &tick);
     sg_wipe(work.enroll_body, sizeof work.enroll_body);
     sg_wipe(work.status_body, sizeof work.status_body);
+    sg_wipe(work.views_body, sizeof work.views_body);
     sg_wipe(&work.enroll, sizeof work.enroll);
     sg_wipe(&work.status, sizeof work.status);
+    sg_wipe(&work.views, sizeof work.views);
   }
 
   {
@@ -914,21 +968,34 @@ void sg_app_turn(const sg_raw_input *input) {
     }
   }
   cards_pump(tick.mono_ms);
+  {
+    /* The flow is told when something of this board's own stands in front of the status screen, and when it goes:
+     * the setup network (asked for, open, being tried, its outcome being said) and the menu. While it stands no views
+     * request starts, and the answer to one that is out is not taken. "Asked for" counts from the moment the menu's
+     * item asks, a turn before the setup screen is drawn. */
+    int covered = setup_on || app.setup_request != SETUP_IDLE || app.menu != MENU_CLOSED;
+    if (covered != app.covered) sg_flow_cover(&app.flow, covered);
+    app.covered = covered;
+  }
   /* While the setup network has the screen the flow stands still: no request leaves, cable or no cable. */
   job = setup_on ? SG_JOB_NONE : sg_flow_step(&app.flow, &tick);
   switch (job) {
     case SG_JOB_NONE: break;
     case SG_JOB_CLOCK: finish(job, clock_known(), &tick); break;
     case SG_JOB_ENROLL:
-    case SG_JOB_STATUS: hand_to_worker(job); break;
+    case SG_JOB_STATUS:
+    case SG_JOB_VIEWS: hand_to_worker(job); break;
     case SG_JOB_STORE_CODE: finish(job, sg_store_set(SG_STORE_CODE, sg_flow_code(&app.flow), SG_CODE_LEN) == 0, &tick); break;
     case SG_JOB_ERASE_CODE: finish(job, sg_store_erase(SG_STORE_CODE) == 0, &tick); break;
     case SG_JOB_ERASE_CONFIRMED: finish(job, sg_store_erase(SG_STORE_CONFIRMED) == 0, &tick); break;
     case SG_JOB_STORE_DEVICE_ID: finish(job, sg_store_set(SG_STORE_DEVICE_ID, sg_flow_device_id(&app.flow), 36) == 0, &tick); break;
     case SG_JOB_STORE_CONFIRMED: finish(job, sg_store_set(SG_STORE_CONFIRMED, sg_flow_device_id(&app.flow), 36) == 0, &tick); break;
     case SG_JOB_ERASE_PAIRING:
-      /* The confirmation first: a power cut in between leaves a pairing that is asked about again. */
-      finish(job, sg_store_erase(SG_STORE_CONFIRMED) == 0 && sg_store_erase(SG_STORE_DEVICE_ID) == 0, &tick);
+      /* A spent code an earlier erase left behind goes first, so that a restart before the new code is stored does
+       * not send it again. Then the confirmation: a power cut in between leaves a pairing that is asked about again. */
+      finish(job, sg_store_erase(SG_STORE_CODE) == 0 && sg_store_erase(SG_STORE_CONFIRMED) == 0 &&
+                      sg_store_erase(SG_STORE_DEVICE_ID) == 0,
+             &tick);
       break;
     case SG_JOB_WIPE_ALL: {
       int erased = sg_store_wipe() == 0;

@@ -57,6 +57,8 @@ static struct {
   lv_obj_t *root;
   int32_t w, h;
   lv_font_t *font[2][5]; /* [density][small, text, title, big, tiny] */
+  lv_font_t *display[2][3]; /* the display face: [density][small, text, title] */
+  lv_font_t *list[SG_UI_LIST_SIZES];
   sg_ui_owner owner;     /* who built what is on the screen */
   model shown;
   int have_shown;
@@ -79,11 +81,22 @@ int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len) {
   ui.disp = disp;
   ui.w = lv_display_get_horizontal_resolution(disp);
   ui.h = lv_display_get_vertical_resolution(disp);
+  static const int32_t list_sizes[SG_UI_LIST_SIZES] = {12, 11, 10, 9, 8, 7, 6};
   for (d = 0; d < 2; d++) {
     for (i = 0; i < 5; i++) {
       ui.font[d][i] = lv_tiny_ttf_create_data(ttf, ttf_len, px(sizes[d][i]));
       if (!ui.font[d][i]) return -1;
     }
+    /* The display face at the same sizes; a letter it does not have is the plain face's. */
+    for (i = 0; i < 3; i++) {
+      ui.display[d][i] = lv_tiny_ttf_create_data(sg_display_ttf, sg_display_ttf_len, px(sizes[d][i]));
+      if (!ui.display[d][i]) return -1;
+      ui.display[d][i]->fallback = ui.font[d][i];
+    }
+  }
+  for (i = 0; i < SG_UI_LIST_SIZES; i++) {
+    ui.list[i] = lv_tiny_ttf_create_data(ttf, ttf_len, px(list_sizes[i]));
+    if (!ui.list[i]) return -1;
   }
   ui.root = lv_display_get_screen_active(disp);
   return 0;
@@ -761,6 +774,14 @@ int32_t sg_ui_px(int32_t n) { return px(n); }
 const lv_font_t *sg_ui_font(int density, sg_ui_font_role role) {
   return ui.font[density ? 1 : 0][(unsigned)role < 5u ? (unsigned)role : F_TEXT];
 }
+
+const lv_font_t *sg_ui_display_font(int density, sg_ui_font_role role) {
+  const int r = (int)role;
+  if (r != F_SMALL && r != F_TEXT && r != F_TITLE) return sg_ui_font(density, role);
+  return ui.display[density ? 1 : 0][r];
+}
+
+const lv_font_t *sg_ui_list_font(unsigned step) { return step < SG_UI_LIST_SIZES ? ui.list[step] : NULL; }
 
 void sg_ui_drawable(char *out, size_t cap, const char *text) { drawable(out, cap, text); }
 

@@ -36,11 +36,6 @@ static void on_click(lv_event_t *e) {
 
 static void tone(unsigned tones) { fprintf(stderr, "sg: tone bits %u\n", tones); }
 
-static void log_to_stderr(lv_log_level_t level, const char *text) {
-  (void)level;
-  fputs(text, stderr);
-}
-
 int main(int argc, char **argv) {
   sg_app_config config;
   int w = 800, h = 480, i;
@@ -64,16 +59,18 @@ int main(int argc, char **argv) {
       memcpy(config.cards_socket, argv[i + 1], strlen(argv[i + 1]) + 1);
     }
     else if (strcmp(argv[i], "--lang") == 0) config.lang = strcmp(argv[i + 1], "en") == 0 ? SG_LANG_EN : SG_LANG_TR;
-    else if (strcmp(argv[i], "--size") == 0) sscanf(argv[i + 1], "%dx%d", &w, &h);
+    else if (strcmp(argv[i], "--size") == 0) { if (sscanf(argv[i + 1], "%5dx%5d", &w, &h) != 2) w = h = 0; } /* at most five digits a side: no overflow before the bounds check */
+    else i = argc; /* an option this program does not know: refused below, never skipped */
   }
-  if (!config.state_dir[0] || !config.hub.origin[0] || w < 320 || h < 240) {
+  /* An option left without its value (a last "--ca" names no file) is refused: running on another trust, or other
+   * settings, than the ones asked for would be worse than not running. */
+  if (i != argc || !config.state_dir[0] || !config.hub.origin[0] || w < 320 || h < 240 || w > SG_UI_SIDE_MAX || h > SG_UI_SIDE_MAX) {
     fprintf(stderr, "usage: %s --state DIR --hub https://host[:port] [--ca FILE] [--lang en] [--size WxH]\n", argv[0]);
     return 2;
   }
   if (sg_hub_global_init() != 0) return 2;
 
   lv_init();
-  lv_log_register_print_cb(log_to_stderr);
   lv_tick_set_cb(SDL_GetTicks);
   disp = lv_sdl_window_create(w, h);
   if (!disp || sg_ui_create(disp, sg_font_ttf, sg_font_ttf_len) != 0) return 2;

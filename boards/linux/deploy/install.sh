@@ -6,15 +6,29 @@
 # --with-setup also installs the setup network (sg-setup): it needs NetworkManager, hostapd, dnsmasq, nft and iw,
 # gives one system user leave to change this machine's network through NetworkManager and to start one root unit,
 # and on a machine whose wireless driver is brcmfmac writes a setting for that driver (see the README).
-# It makes a user that owns nothing but the device's state, and starts nothing by itself: see the last lines.
+# It makes a user that owns nothing but the device's state, and starts nothing by itself (a setup service that was
+# running is stopped and started again on the new build): see the last lines.
 set -eu
 here="$(cd "$(dirname "$0")/.." && pwd)"
 hub="${1:-}"
-# https://host[:port] and nothing else: this value is written into a file the device trusts.
+# https://host[:port] and nothing else: this value is written into a file the device trusts. One line: grep looks at
+# each line on its own, and a second line would be a second "hub =" in that file, which the device reads last.
+nl='
+'
+case "$hub" in *"$nl"*) hub="" ;; esac
 if ! printf '%s' "$hub" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$'; then
   echo "usage: sh deploy/install.sh https://host[:port] [--with-setup]" >&2
   exit 2
 fi
+# A port is 1 to 65535, as the device reads it; anything else would be written here and refused there.
+case "$hub" in
+  https://*:*)
+    port="${hub##*:}"
+    if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+      echo "usage: sh deploy/install.sh https://host[:port] [--with-setup]   (a port is 1 to 65535)" >&2
+      exit 2
+    fi ;;
+esac
 setup=0
 case "${2:-}" in
   "") ;;
@@ -38,10 +52,27 @@ fi
 if [ "$setup" = 1 ]; then
   # Looked at before anything is installed, so that a machine that cannot have the setup network is left as it was.
   [ -x "$here/build-drm/sg-setup" ] || { echo "build first: $here/build-drm/sg-setup is missing" >&2; exit 2; }
-  [ -x /usr/bin/nmcli ] && [ -x /usr/sbin/nft ] && [ -x /usr/sbin/hostapd ] && [ -x /usr/sbin/dnsmasq ] && [ -x /usr/sbin/iw ] &&
-    [ -d /etc/polkit-1/rules.d ] || {
+  if ! { [ -x /usr/bin/nmcli ] && [ -x /usr/sbin/nft ] && [ -x /usr/sbin/hostapd ] && [ -x /usr/sbin/dnsmasq ] && [ -x /usr/sbin/iw ] &&
+         [ -d /etc/polkit-1/rules.d ]; }; then
     echo "stop: the setup network needs NetworkManager (nmcli), hostapd, dnsmasq, nft, iw and polkit on this machine:" >&2
-    echo "  apt install hostapd dnsmasq-base nftables iw   (hostapd's own service stays off; it is not used)" >&2; exit 1; }
+    echo "  apt install hostapd dnsmasq-base nftables iw   (hostapd's own service stays off; it is not used)" >&2
+    exit 1
+  fi
+  # A setup service that is running would go on with the program it started with, and an older one with the way it
+  # opened its network (some of it is removed below). It is stopped here, under its own unit as it is now, so that
+  # its own way of closing runs, before any file of this install is replaced; it is started again on the new build at
+  # the end. A setup network that is open closes; it can be opened again at the device.
+  if systemctl is-active --quiet spacegoat-setup; then
+    systemctl stop spacegoat-setup || echo "note: the running setup service did not stop cleanly" >&2
+    # Still running: a start at the end would "succeed" against it, and it would go on with the old program and
+    # its old setup network. Nothing has been replaced yet; it is left to a person.
+    if systemctl is-active --quiet spacegoat-setup; then
+      echo "stop: the setup service is still running after it was asked to stop; nothing was installed." >&2
+      echo "Stop it (systemctl stop spacegoat-setup, see systemctl status spacegoat-setup) and run this again." >&2
+      exit 1
+    fi
+    setup_was_running=1
+  fi
 fi
 
 id spacegoat-display >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin spacegoat-display
@@ -74,7 +105,9 @@ if [ "$setup" = 1 ]; then
   # On the radios of the Raspberry Pi (driver brcmfmac) the firmware takes the handshake of a joining phone on
   # itself and gets it wrong for an access point: no phone gets in. This turns that off in the driver. It takes
   # effect when the driver is next loaded (the next start).
-  if [ -d /sys/module/brcmfmac ] && [ ! -e /etc/modprobe.d/spacegoat-brcmfmac.conf ]; then
+  # Also when the driver is not loaded at this moment, on a Raspberry Pi, whose radio is always this one.
+  if { [ -d /sys/module/brcmfmac ] || grep -qa 'Raspberry Pi' /proc/device-tree/model 2>/dev/null; } &&
+     [ ! -e /etc/modprobe.d/spacegoat-brcmfmac.conf ]; then
     printf '%s\n' '# Written by the SpaceGoat installer for the setup network (see boards/linux/README.md).' \
       'options brcmfmac feature_disable=0x82000' > /etc/modprobe.d/spacegoat-brcmfmac.conf
     chmod 0644 /etc/modprobe.d/spacegoat-brcmfmac.conf
@@ -87,7 +120,8 @@ if [ ! -e /etc/spacegoat/display.conf ]; then
   chown root:root /etc/spacegoat/display.conf
   chmod 0644 /etc/spacegoat/display.conf
 fi
-if ! grep -Eq "^hub *= *$hub\$" /etc/spacegoat/display.conf; then
+# Compared as text: in a pattern the dots of the address would stand for any character.
+if ! sed -n 's/^hub *= *//p' /etc/spacegoat/display.conf | grep -Fxq -- "$hub"; then
   echo "note: /etc/spacegoat/display.conf exists and names another hub; it was left as it is. Edit it to change the hub."
 fi
 install -m 0644 -o root -g root "$here/deploy/spacegoat-display.service" /etc/systemd/system/spacegoat-display.service
@@ -102,7 +136,15 @@ if [ "$cards" = 1 ]; then
   echo "Cards (optional):  systemctl enable --now spacegoat-cards ; usermod -aG spacegoat-cards <user> ; sg-card set hello --title Hello --value 1"
 fi
 if [ "$setup" = 1 ]; then
-  echo "Setup network (optional):  systemctl enable --now spacegoat-setup ; then at the device: hold, \"WiFi setup\""
+  if [ "${setup_was_running:-0}" = 1 ]; then
+    if systemctl start spacegoat-setup; then
+      echo "The setup service was running: it was started again on what was just installed."
+    else
+      echo "The setup service was running and could not be started again:  systemctl status spacegoat-setup" >&2
+    fi
+  else
+    echo "Setup network (optional):  systemctl enable --now spacegoat-setup ; then at the device: hold, \"WiFi setup\""
+  fi
   [ "${brcmfmac_note:-0}" = 1 ] && echo "  A setting for the wireless driver was written (/etc/modprobe.d/spacegoat-brcmfmac.conf): restart the machine once before the setup network is used."
 fi
 echo "To give the screen back:  systemctl disable --now spacegoat-display && systemctl start getty@tty1"

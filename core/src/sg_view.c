@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * Views (spec/device.md, "Views"): what stands on the status screen, laid out the same whether the device made it
- * from the status or it came as a card. Here a card body of either format becomes a local view, a view is checked
- * whole, and the colour of a shape's filled part is decided. Pure.
+ * from the status, the hub service sent it or it came as a card. Here a card body of either format becomes a local
+ * view, a hub view of the views body becomes a service view, a view is checked whole, and the colour of a shape's
+ * filled part is decided. The parts of a view are read by the same code for both: a card is strict about every
+ * name, a hub view skips the names it does not know. Pure.
  */
 #include <string.h>
 
@@ -87,24 +89,20 @@ static int read_line(cursor *c, sg_view *v) {
   return 1;
 }
 
-/* ---- arrays ---- */
+/* ---- the parts of a view ---- */
 
-/* After '[': 1 an element is ahead, 0 the array was empty and is closed, -1 malformed. */
-static int array_open(cursor *c) {
-  skip_space(c);
-  if (!at(c, '[')) return -1;
-  c->p++;
-  skip_space(c);
-  if (at(c, ']')) { c->p++; return 0; }
-  return 1;
-}
+/* A name the reader does not know: a card refuses it, a hub view skips it, whatever it holds (its depth was
+ * checked with the whole body). */
+static int unknown(cursor *c, int hub) { return hub && skip_value(c, 1); }
 
-/* After an element: 1 another follows, 0 the array is closed, -1 malformed. */
-static int array_next(cursor *c) {
-  skip_space(c);
-  if (at(c, ']')) { c->p++; return 0; }
-  if (!at(c, ',')) return -1;
-  c->p++;
+static int read_tone(cursor *c, sg_tone *out) {
+  const char *word;
+  size_t len;
+  if (!raw_string(c, &word, &len)) return 0;
+  if (is_word(word, len, "calm")) *out = SG_TONE_CALM;
+  else if (is_word(word, len, "attention")) *out = SG_TONE_ATTENTION;
+  else if (is_word(word, len, "critical")) *out = SG_TONE_CRITICAL;
+  else return 0;
   return 1;
 }
 
@@ -112,8 +110,8 @@ static int read_upto(cursor *c, uint32_t max, uint32_t *out) { return read_uint(
 
 enum { E_A = 1, E_B = 2, E_C = 4 };
 
-/* {"value":..,"label":..}, each once and nothing else. */
-static int read_figure(cursor *c, sg_figure *f) {
+/* {"value":..,"label":..}, each once. */
+static int read_figure(cursor *c, sg_figure *f, int hub) {
   unsigned seen = 0;
   int more = object_open(c);
   while (more == 1) {
@@ -126,16 +124,16 @@ static int read_figure(cursor *c, sg_figure *f) {
     } else if (is_word(key, key_len, "label")) {
       ONCE(E_B);
       if (!read_text(c, f->label, sizeof f->label, SG_VIEW_FIGURE_LABEL_POINTS)) return 0;
-    } else return 0;
+    } else if (!unknown(c, hub)) return 0;
     more = object_next(c);
   }
   return more == 0 && seen == (E_A | E_B);
 }
 
-static int read_figures(cursor *c, sg_view *v) {
+static int read_figures(cursor *c, sg_view *v, int hub) {
   int more = array_open(c);
   while (more == 1) {
-    if (v->figure_count >= SG_VIEW_FIGURES_MAX || !read_figure(c, &v->figures[v->figure_count])) return 0;
+    if (v->figure_count >= SG_VIEW_FIGURES_MAX || !read_figure(c, &v->figures[v->figure_count], hub)) return 0;
     v->figure_count++;
     more = array_next(c);
   }
@@ -143,7 +141,7 @@ static int read_figures(cursor *c, sg_view *v) {
 }
 
 /* {"name":..,"fill":..,"size":..} */
-static int read_body_item(cursor *c, sg_shape_body *b) {
+static int read_body_item(cursor *c, sg_shape_body *b, int hub) {
   unsigned seen = 0;
   uint32_t n;
   int more = object_open(c);
@@ -162,14 +160,14 @@ static int read_body_item(cursor *c, sg_shape_body *b) {
       ONCE(E_C);
       if (!read_upto(c, SG_VIEW_BODY_SIZE_MAX, &n) || n < 1) return 0;
       b->size = (uint8_t)n;
-    } else return 0;
+    } else if (!unknown(c, hub)) return 0;
     more = object_next(c);
   }
   return more == 0 && seen == (E_A | E_B | E_C);
 }
 
-/* {"name":..,"count":..}: a card's node has no tone. */
-static int read_node(cursor *c, sg_shape_node *node) {
+/* {"name":..,"count":..}, and in a hub view "tone" too: a card's node has none. */
+static int read_node(cursor *c, sg_shape_node *node, int hub) {
   unsigned seen = 0;
   uint32_t n;
   int more = object_open(c);
@@ -184,33 +182,38 @@ static int read_node(cursor *c, sg_shape_node *node) {
       ONCE(E_B);
       if (!read_upto(c, SG_VIEW_NODE_COUNT_MAX, &n)) return 0;
       node->count = (uint16_t)n;
-    } else return 0;
+    } else if (hub && is_word(key, key_len, "tone")) {
+      ONCE(E_C);
+      if (!read_tone(c, &node->tone)) return 0;
+    } else if (!unknown(c, hub)) return 0;
     more = object_next(c);
   }
-  return more == 0 && seen == (E_A | E_B);
+  return more == 0 && seen == (hub ? (E_A | E_B | E_C) : (E_A | E_B));
 }
 
 /* {"ok":true|false} */
-static int read_step(cursor *c, uint8_t *ok) {
+static int read_step(cursor *c, uint8_t *ok, int hub) {
   unsigned seen = 0;
   int more = object_open(c);
   while (more == 1) {
     const char *key;
     size_t key_len;
-    if (!object_key(c, &key, &key_len) || !is_word(key, key_len, "ok")) return 0;
-    ONCE(E_A);
-    if (!read_bool(c, ok)) return 0;
+    if (!object_key(c, &key, &key_len)) return 0;
+    if (is_word(key, key_len, "ok")) {
+      ONCE(E_A);
+      if (!read_bool(c, ok)) return 0;
+    } else if (!unknown(c, hub)) return 0;
     more = object_next(c);
   }
   return more == 0 && seen == E_A;
 }
 
 /* Reads an array of up to `max` items with `item`, into a shape's count. */
-#define READ_ITEMS(c, s, max, item, array) \
+#define READ_ITEMS(c, s, max, item, array, hub) \
   do { \
     int more_ = array_open(c); \
     while (more_ == 1) { \
-      if ((s)->count >= (max) || !item(c, &(s)->array[(s)->count])) return 0; \
+      if ((s)->count >= (max) || !item(c, &(s)->array[(s)->count], hub)) return 0; \
       (s)->count++; \
       more_ = array_next(c); \
     } \
@@ -245,8 +248,9 @@ static unsigned fields_of(sg_shape_kind kind) {
   }
 }
 
-/* A card's shape. Its fields come in any order, so the kind is checked against them once all are read. */
-static int read_shape(cursor *c, sg_shape *s) {
+/* A shape of a card or a hub view. Its fields come in any order, so the kind is checked against them once all are
+ * read; a field of 10.2 that is not of its kind makes it no shape, in a hub view too. */
+static int read_shape(cursor *c, sg_shape *s, int hub) {
   unsigned seen = 0;
   uint32_t n;
   int more = object_open(c);
@@ -267,14 +271,14 @@ static int read_shape(cursor *c, sg_shape *s) {
       s->peak = (uint8_t)n;
     } else if (is_word(key, key_len, "bodies")) {
       ONCE(S_BODIES);
-      READ_ITEMS(c, s, SG_VIEW_BODIES_MAX, read_body_item, bodies);
+      READ_ITEMS(c, s, SG_VIEW_BODIES_MAX, read_body_item, bodies, hub);
     } else if (is_word(key, key_len, "nodes")) {
       ONCE(S_NODES);
-      READ_ITEMS(c, s, SG_VIEW_NODES_MAX, read_node, nodes);
+      READ_ITEMS(c, s, SG_VIEW_NODES_MAX, read_node, nodes, hub);
     } else if (is_word(key, key_len, "steps")) {
       ONCE(S_STEPS);
-      READ_ITEMS(c, s, SG_VIEW_STEPS_MAX, read_step, steps);
-    } else return 0;
+      READ_ITEMS(c, s, SG_VIEW_STEPS_MAX, read_step, steps, hub);
+    } else if (!unknown(c, hub)) return 0;
     more = object_next(c);
   }
   /* Only one of the arrays can be there, so the count is that array's. A sphere is the status's. */
@@ -337,10 +341,10 @@ int sg_view_read_card(const char *body, size_t len, sg_view *out, uint32_t *ttl_
       if (!read_text_or_empty(&c, out->more, sizeof out->more, SG_VIEW_MORE_POINTS)) return 0;
     } else if (is_word(key, key_len, "figures")) {
       ONCE(F_FIGURES);
-      if (!read_figures(&c, out)) return 0;
+      if (!read_figures(&c, out, 0)) return 0;
     } else if (is_word(key, key_len, "shape")) {
       ONCE(F_SHAPE);
-      if (!read_shape(&c, &out->shape)) return 0;
+      if (!read_shape(&c, &out->shape, 0)) return 0;
     } else if (is_word(key, key_len, "ttl_s")) {
       ONCE(F_TTL);
       if (!read_uint(&c, ttl_s) || *ttl_s < SG_CARD_TTL_MIN_S || *ttl_s > SG_CARD_TTL_MAX_S) return 0;
@@ -372,14 +376,67 @@ int sg_view_from_card(const char *body, size_t len, const char *id, sg_view *out
   return -1;
 }
 
+/* ---- a hub view ---- */
+
+enum { H_ID = 1, H_EYEBROW = 2, H_LINE = 4, H_MORE = 8, H_FIGURES = 16, H_SHAPE = 32, H_TONE = 64 };
+
+int sg_view_read_hub(const char *element, size_t len, sg_view *out) {
+  cursor c;
+  unsigned seen = 0;
+  int more;
+  c.p = element;
+  c.end = element + len;
+  more = object_open(&c);
+  while (more == 1) {
+    const char *key, *id;
+    size_t key_len, id_len;
+    if (!object_key(&c, &key, &key_len)) return 0;
+    if (is_word(key, key_len, "id")) {
+      ONCE(H_ID);
+      /* Written plainly: an escape is no character of an id. */
+      if (!raw_string(&c, &id, &id_len) || id_len > SG_VIEW_ID_MAX) return 0;
+      memcpy(out->id, id, id_len);
+      if (!sg_hubview_id_ok(out->id)) return 0;
+    } else if (is_word(key, key_len, "eyebrow")) {
+      ONCE(H_EYEBROW);
+      if (!read_text(&c, out->eyebrow, sizeof out->eyebrow, SG_VIEW_EYEBROW_POINTS)) return 0;
+    } else if (is_word(key, key_len, "line")) {
+      ONCE(H_LINE);
+      if (!read_line(&c, out)) return 0;
+    } else if (is_word(key, key_len, "more")) {
+      ONCE(H_MORE);
+      if (!read_text_or_empty(&c, out->more, sizeof out->more, SG_VIEW_MORE_POINTS)) return 0;
+    } else if (is_word(key, key_len, "figures")) {
+      ONCE(H_FIGURES);
+      if (!read_figures(&c, out, 1)) return 0;
+    } else if (is_word(key, key_len, "shape")) {
+      ONCE(H_SHAPE);
+      if (!read_shape(&c, &out->shape, 1)) return 0;
+    } else if (is_word(key, key_len, "tone")) {
+      ONCE(H_TONE);
+      if (!read_tone(&c, &out->tone)) return 0;
+    } else if (!skip_value(&c, 1)) {
+      /* "source" among them: a hub view is the service's, whatever it says. */
+      return 0;
+    }
+    more = object_next(&c);
+  }
+  if (more != 0 || !at_end(&c)) return 0;
+  if ((seen & (H_ID | H_EYEBROW | H_LINE | H_SHAPE | H_TONE)) != (H_ID | H_EYEBROW | H_LINE | H_SHAPE | H_TONE)) return 0;
+  out->source = SG_VIEW_SERVICE;
+  return sg_view_ok(out);
+}
+
 /* ---- a view checked whole ---- */
 
 static int tone_is_level(int tone) { return tone == SG_TONE_CALM || tone == SG_TONE_ATTENTION || tone == SG_TONE_CRITICAL; }
 
-static int shape_ok(const sg_shape *s, int local) {
+/* `sphere`: the view is the status view, whose shape it is, and its only one (10.7). */
+static int shape_ok(const sg_shape *s, int local, int sphere) {
   unsigned i;
+  if (sphere) return (int)s->kind == SG_SHAPE_SPHERE;
   switch ((int)s->kind) {
-    case SG_SHAPE_SPHERE: return !local;
+    case SG_SHAPE_SPHERE: return 0;
     case SG_SHAPE_HORIZON: return 1;
     case SG_SHAPE_RING: return s->fill <= 100;
     case SG_SHAPE_STREAM: return s->fill <= 100 && s->peak <= 100;
@@ -410,17 +467,21 @@ static int shape_ok(const sg_shape *s, int local) {
 }
 
 int sg_view_ok(const sg_view *v) {
-  int local;
+  int local, status = 0;
   unsigned points, i;
-  if (!v) return 0;
+  if (!v || !text_ok(v->id, sizeof v->id, 1, SG_VIEW_ID_MAX)) return 0;
   if ((int)v->source == SG_VIEW_LOCAL) {
     local = 1;
-    if (!text_ok(v->id, sizeof v->id, 1, SG_VIEW_ID_MAX) || !sg_card_id_ok(v->id) || (int)v->tone != SG_TONE_LOCAL) return 0;
+    if (!sg_card_id_ok(v->id) || (int)v->tone != SG_TONE_LOCAL) return 0;
   } else if ((int)v->source == SG_VIEW_SERVICE) {
     local = 0;
-    if (!text_ok(v->id, sizeof v->id, 1, SG_VIEW_ID_MAX) ||
-        (strcmp(v->id, SG_VIEW_STATUS_ID) != 0 && !sg_card_id_ok(v->id)) ||
-        ((int)v->tone != SG_TONE_NONE && !tone_is_level((int)v->tone))) return 0;
+    /* The status view may be grey (the level unknown); a hub view always says its level. */
+    if (strcmp(v->id, SG_VIEW_STATUS_ID) == 0) {
+      status = 1;
+      if ((int)v->tone != SG_TONE_NONE && !tone_is_level((int)v->tone)) return 0;
+    } else if (!sg_hubview_id_ok(v->id) || !tone_is_level((int)v->tone)) {
+      return 0;
+    }
   } else {
     return 0;
   }
@@ -443,7 +504,7 @@ int sg_view_ok(const sg_view *v) {
     if (!text_ok(v->figures[i].value, sizeof v->figures[i].value, 1, SG_VIEW_FIGURE_VALUE_POINTS) ||
         !text_ok(v->figures[i].label, sizeof v->figures[i].label, 1, SG_VIEW_FIGURE_LABEL_POINTS)) return 0;
   }
-  return shape_ok(&v->shape, local);
+  return shape_ok(&v->shape, local, status);
 }
 
 sg_tone sg_view_fill_tone(const sg_view *v, unsigned fill) {

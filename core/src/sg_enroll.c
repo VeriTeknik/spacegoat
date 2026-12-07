@@ -93,7 +93,12 @@ static int json_scan(const char *body, size_t body_len, const char *key, char *o
     }
     skip_space(&c);
     if (c.p >= c.end) return 0;
-    if (*c.p == '}') return found;
+    if (*c.p == '}') {
+      /* The object is the whole body: nothing but white space may follow it. */
+      c.p++;
+      skip_space(&c);
+      return c.p == c.end ? found : 0;
+    }
     if (*c.p != ',') return 0;
     c.p++;
   }
@@ -171,6 +176,9 @@ sg_enroll_action sg_enroll_next(sg_enroll *e, uint64_t now_s, int clock_known) {
     return SG_ENROLL_NEED_CLOCK;
   }
   if (e->resync) return SG_ENROLL_NEED_CLOCK;
+  /* The clock is known again (set by the board, or synced): the screen does not go on saying it is not until the next
+   * answer. A request the hub holds still shows its code. */
+  if (e->view == SG_VIEW_NO_CLOCK) e->view = e->expires_unix ? SG_VIEW_PAIRING : SG_VIEW_STARTING;
   return now_s < e->next_at ? SG_ENROLL_WAIT : SG_ENROLL_POLL;
 }
 

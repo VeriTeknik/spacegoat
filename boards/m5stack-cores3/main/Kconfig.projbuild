@@ -21,7 +21,8 @@ config SG_SECURE_STORAGE
         Encrypts NVS with a key derived from an HMAC key in eFuse. Turning this on writes that key to an eFuse
         block on first start. That cannot be undone. Read boards/m5stack-cores3/README.md before enabling it.
         Off, the device shows a development-mode banner on every screen: its key and the network password are
-        readable by anyone who can read its flash.
+        readable by anyone who can read its flash. On, the banner stays as well, until this option has been
+        exercised on a board.
 
 config SG_DEV_EXTRA_CA
     string "DEVELOPMENT: trust this CA file instead of the built-in roots (PEM path)"

@@ -26,12 +26,14 @@ What is here:
 cmake -S . -B build && cmake --build build       # tests and the headless runner
 ./build/shots [out-dir]                          # every screen, four sizes, both languages; fails if one does not fit
 ./build/store_test
+./build/view_leave_test                          # a view left for every screen and back, 800 times: LVGL logs no error (Linux; elsewhere it may say SKIPPED)
 cmake -S . -B build-sdl -DSG_BACKEND=sdl && cmake --build build-sdl
 ./build-sdl/sg-display-sdl --state ~/.local/state/spacegoat-display --hub https://hub.example
 ```
 
 Needs CMake, a C compiler, libcurl and, for the window, SDL2; LVGL's build files also ask for a C++ compiler, though nothing of it is used here.
 On Debian and Raspberry Pi OS: `apt install gcc g++ make cmake libcurl4-openssl-dev`. LVGL is fetched at a pinned commit ([`third_party/`](third_party/README.md)).
+The two fonts are built into the program: IBM Plex Sans for every text, Space Grotesk (a subset) for a view's eyebrow and line; both under the SIL Open Font License 1.1, whose texts are next to them in `third_party/fonts/`.
 
 ## On a device (Raspberry Pi OS Bookworm, 64-bit, Lite)
 
@@ -51,7 +53,7 @@ Day to day:
 
 | To | Do |
 |---|---|
-| See what it is doing | `journalctl -u spacegoat-display -f` (status codes, and whether the card service is connected; never a pairing code, a device id, an answer or a card's text) |
+| See what it is doing | `journalctl -u spacegoat-display -f` (status codes, and whether the card service is connected; never a pairing code, a device id, an answer or a card's text). A line the drawing library said at error level starts with `lvgl-error`: `journalctl -u spacegoat-display -g lvgl-error` |
 | Change the hub, the language, the sound output | Edit `/etc/spacegoat/display.conf` (see `deploy/display.conf.example`), then `systemctl restart spacegoat-display`. The program refuses the file if anyone but root can write it |
 | Pair again | On the device, when it says the connection was refused: "Pair again" |
 | Erase the device | On the device: hold for five seconds, then choose "Yes, erase". Or stop the service and empty `/var/lib/spacegoat-display`. Either way, revoke the device at the service too |
@@ -62,7 +64,7 @@ What the unit does:
 
 - The program runs as its own user without any capability. Its state directory (`/var/lib/spacegoat-display`, mode 0700) is made by the service manager when the service starts, never by the program.
 - **It is not able to accept a connection.** The unit refuses the system calls that do it (`listen`, `accept`, `accept4`, and io_uring whole, which can do the same by another road); a program that makes one of them is killed by the kernel. This was tried on a Raspberry Pi 3 with a probe program that listens: it runs without the line and is killed with it. `SocketBindDeny=any` is set as well, but on that Pi's kernel it had no effect (it needs cgroup BPF). What this does not cover: a datagram sent to a port the program itself had opened to send from. Today it opens none except, briefly, for name lookups.
-- **A loop that stops turning does not leave an old status on the screen.** The program watches its own loop from a second thread and makes the screen black after three seconds without a turn; the service manager restarts a program that has been silent for ten seconds (`WatchdogSec=10`). A program that is stopped whole from outside can only be caught by the second of these. Tried by stopping the program with SIGSTOP: restarted within 17 seconds, the pairing and the confirmation intact.
+- **A loop that stops turning does not leave an old status on the screen.** The program watches its own loop from a second thread and makes the screen black after three seconds without a turn; the service manager restarts a program that has been silent for ten seconds (`WatchdogSec=10`). A program that is stopped whole from outside can only be caught by the second of these. Whatever is pressed while the screen is black, or is still held from then when it is drawn again, answers nothing: no screen, no menu and never the reset question (`sg_input_blanked`: the input of that turn is dropped, and anything made before the new frame was on the glass, by the kernel's time stamp, is not taken, a hold neither). Tried by stopping the program with SIGSTOP: restarted within 17 seconds, the pairing and the confirmation intact.
 - No core file is written (`LimitCORE=0`, and the program asks for the same itself): it would hold the device key.
 - `ProtectClock` is not set: it would also forbid asking whether the clock is synchronised. The program cannot set the clock; it has no capability to.
 - When the program ends in order, it makes the screen black before it gives it back. When it is killed, the kernel takes its picture off the screen with it; that is the kernel's documented behaviour and was not looked at on the glass.
@@ -79,7 +81,7 @@ Inputs, on any screen (section 8.1 of the device spec):
 - Input devices are taken for the program alone, so a key does not also reach a console behind the screen. Devices that come and go are found within two seconds; what a device was holding when it went away was not pressed.
 - A keyboard without an F12 key cannot ask for a reset; erase such a device from the console (above).
 - **A single button** is taken only when the configuration names its input device (`button = <name>`, the name as `cat /proc/bus/input/devices` shows it), and only if that device reports exactly one key that is not the power key. Nothing is taken for a button by guessing: an infrared receiver or a board's own power button stays what it is. With the `gpio-key` overlay, wire the button between a GPIO pin and ground and give it a key code that means nothing to the system, for example `dtoverlay=gpio-key,gpio=17,keycode=148,label="sg-button"` in `/boot/firmware/config.txt` (148 is "program 1"); the overlay's default key code is the power key and would shut the machine down. Not tried on hardware.
-- **A touch screen** is one finger: a second finger on the glass makes the touch nothing. It is used as it reports: the program does not turn its coordinates. On a display that is rotated by the system, touches land in the wrong place; the keyboard and the button are not affected. Not tried on hardware.
+- **A touch screen** is one finger: a second finger on the glass makes the touch nothing. It is used as it reports: the program does not turn its coordinates. On a display that is rotated by the system, touches land in the wrong place; the keyboard and the button are not affected. Tried on hardware with one resistive panel only (see "A touch screen" below); a capacitive multi-touch panel was not tried.
 - **Sound** goes to the system's default output; on a Raspberry Pi that is the headphone jack. `sound = <device>` in the configuration names another, with a name from `aplay -L` (on a Raspberry Pi 3 the HDMI screen is `default:CARD=vc4hdmi`). A sound that cannot be made within five seconds is not made later.
 
 ## Cards
@@ -105,6 +107,26 @@ sg-card clear claude
 - If the display runs under another user than `spacegoat-display`, give that name to `sg-cards` as its second argument.
 - Tried on a Raspberry Pi 3, before cards were views: two cards took turns with the status; a critical status and stopping the card service each brought the status back at once; a user outside the group was refused by the socket. The views' turns, the swipe and the `views` line are tried by `tests/rotation_app_test.py` and `tests/press_test.c`, not on hardware yet.
 
+## Views from the hub service
+
+Up to three views of the company's services, made by the hub service ([`spec/device.md`](../../spec/device.md), section 7.7), take their turns right after the status and before the cards, each in the colour of its own tone. Nothing is set up for them: the display asks for them in its `lang` when the status leaves room, and shows nothing new when the hub service has none.
+
+- The request is signed as the status request is. Its whole exchange, the name lookup included, is held to 5 seconds by libcurl's own limit, and a lookup still running then is left behind, so a status read waits for it by about that much at most. Measured with libcurl 7.88.1 by the tests: a name server that never answers (`tests/silent_lookup_test.py`) and a server that reads the request and never answers (`tests/rotation_app_test.py`) each ended the request after 5.0 seconds. Seen once by hand, not tested: an address that never answers a connection ended it after 5.0 seconds too. What the measurements do not cover (another libcurl version, the time a slow board spends on the secure channel's arithmetic between libcurl's checks of its clock) is bounded by libcurl's limit alone. That takes a libcurl of version 7.87 or later whose name lookup does not block (`curl-config --features` lists `AsynchDNS`); with another the display reads no hub views and says so in the journal.
+- The journal gets one line for each views request, as for each status request: the path and how it ended (`status 200`, `network 0`, `tls 0`), never a body.
+- A hub view makes no sound and changes neither the dot nor the face; a tap on it does nothing. The `views` line cannot name one.
+- They go when the status is no longer fresh, and 2 x the hub service's pace + 30 seconds after the last answer that was read, whatever has failed since. While the menu or the setup network is on the screen no request starts, and an answer that comes back meanwhile is not taken.
+- Tried by `tests/rotation_app_test.py` against a stand-in hub that verifies every request's signature (three views in turn, an answer that never comes, 401, 404, a body too long or not JSON, the menu or the setup network opened while a request is out), by `tests/silent_lookup_test.py` (below) and by `build/shots`, not on hardware yet.
+
+## A name server that never answers
+
+The status request and the views request are each the one thing the display's network thread does while they are out, so a name lookup that gets no answer must not hold either past its limit: 10 seconds to connect (the lookup is part of connecting) and 20 in all for the status request, 5 in all for the views request.
+
+- With libcurl 7.87 or later and a name lookup that does not block (`AsynchDNS`), a lookup still running at the limit is left behind, and the request ends at its limit. Measured with libcurl 7.88.1 (Debian bookworm, as on Raspberry Pi OS bookworm) and a resolver told to wait 30 seconds: the status request ended after 10.0 seconds and the views request after 5.0, timed on the display's side.
+- A lookup left behind keeps a thread of the C library's resolver until the resolver gives up on its own, which its settings decide (more name servers, `options timeout:` and `attempts:` in `/etc/resolv.conf`), and a resolver that stays stuck would never. So the display counts its threads before every request (enrollment, status, views), against the count before its first request. While 4 or more are left over (`SG_RESOLVER_LEFTOVER_MAX`), it makes no request: each ends at once as "no network", the status goes stale and the screen says the hub cannot be reached, which is true while lookups hang. The journal says so once when this begins and once when it ends. The display therefore never has more than 4 threads beside its own (the main thread and the network thread), the one of a request that is out included, whatever the resolver does. Without `/proc` (not Linux) the count cannot be read and there is no such ceiling.
+- Observed with the resolver's defaults (one name server, 2 tries of 5 seconds): 30 status and 30 views requests whose lookups were never answered, made back to back with no pause (denser than the device ever asks), left at most 2 threads beside the program's own, none once the resolver had given up, and the same resident memory after 20, 40 and 60 requests. With three silent name servers and 5 tries of 30 seconds, requests at the device's pace stopped after the fourth lookup left behind, and started again once the name was answered and the lookups ended.
+- With an older libcurl, or one whose name lookup blocks, the status request works exactly as before: its 10 and 20 seconds bound connecting and the transfer, but a name lookup that never answers holds it until the C library's resolver gives up (about 10 seconds with its defaults, more with more name servers or longer timeouts). Such a display reads no hub views.
+- `tests/silent_lookup_test.py build` checks all of this against a name server of its own (about 11 minutes). It needs root inside a container, or `sudo` without a password for a mount namespace of its own (`unshare -m`), so that the `resolv.conf` it writes is seen by nothing else; elsewhere it says SKIPPED on one line. CI runs it in a job of its own, where skipping fails.
+
 ## Cards from another machine
 
 Closed until you open it at the device ([`spec/device.md`](../../spec/device.md), section 9.5).
@@ -118,14 +140,15 @@ sg-card --to 192.168.1.50 --sender k3m9x2pa --secret-file ~/.config/sg-card.secr
         set claude --title Claude --value "62%" --bar 62
 ```
 
-- While the door is open every screen of the device says so. What you chose is kept across restarts until you close the door in the same menu; the port itself is open only while the display is running and connected to the card service, so that an open door is always one a screen announces. "Remove senders" takes a sender's secret away.
+- While the door is open every screen of the device says so. What you chose is kept across restarts until you close the door in the same menu; the port itself is open only while the display is running and connected to the card service, so that an open door is always one a screen announces. A screen says the door is open only while the port is listening: when something else holds port 8765 the door is closed, the journal says why, and it stays closed until you open it again in the menu. "Remove senders" takes a sender's secret away.
+- `sg-card --to` gives finding the device and connecting to it 5 seconds in all, however many addresses its name has and however slow the name lookup is, and the whole exchange 10; then it says so and exits 2.
 - One secret for one machine: a sender's times only go up, so two machines sharing a secret refuse each other's requests.
 - At most four senders. The secret is never given on a command line (other users of a machine can read command lines); it comes from the file, or from `$SG_CARD_SECRET`.
 - `sg-card` says "not accepted (401)" for a wrong secret, an unknown sender, and clocks that differ by more than five minutes alike: the device does not say which. Both machines need a synchronised clock, and just after it starts the device believes nobody until its own is. With the door closed nothing answers at all, and `sg-card` says so.
 - The installer sets up no firewall. The card service itself answers only addresses of a local network; if the device is on a network you do not trust, leave the door closed.
 - Anyone on the same network can slow cards from the network down without a secret (section 9.5 says how far that goes); nobody can read anything through the door.
 - The text of a card travels unencrypted and can be read on the network. The secret does not travel.
-- The card service keeps the senders' secrets and the setting in `/var/lib/spacegoat-cards` (its own user, mode 0700). The display never stores a secret; it shows it once.
+- The card service keeps the senders' secrets and the setting in `/var/lib/spacegoat-cards` (its own user, mode 0700). A change whose file was written but whose directory could not be synced holds for the running service and is not called saved: the journal says "not proven saved", and a power cut may bring the earlier state back. The display never stores a secret; it shows it once.
 - The menu's other item, "Reset device", asks the same question the hold used to ask directly.
 - Tried on a Raspberry Pi 3 from another machine, and on every change by `tests/cards_net_test.py`: a signed card is taken; a replayed one, a wrong secret, an unknown sender and anything that is not a request of section 9.5 get 401; the port is closed with no display connected; four silent connections do not keep a sender out.
 
@@ -145,6 +168,7 @@ The shapes, and what each is for:
 | bodies | 1 to 6 things, each a name, a fill and a size (1 to 3) | a few things of one kind and how full each is: disks, servers |
 | constellation | 2 to 7 nodes, each a name and a count (0 to 999) | a centre and the families joined to it |
 
+Bodies and a constellation are drawn large, in the right half of the screen, with their names in a list under them: each name whole (a body's up to 16 letters, a node's up to 12), its number beside it, and a numbered mark in the colour of its body or node, the same mark that stands beside the body or node in the shape. On the 800x480 and 1024x768 screens long names make the list's letters smaller, never the shape.
 A fill is always the used part: a sender whose number is what is left turns it round (100 minus it) before sending.
 Which views take turns, in which order and for how long, is the `views =` line of "Cards" above; without one every card takes its turn.
 
@@ -233,11 +257,11 @@ On a Raspberry Pi restart the machine once after the first install: see "The wir
 
 1. At the device, hold for five seconds and choose "WiFi setup". (A device that starts with no cable and no saved WiFi opens it by itself, once, after it has seen for half a minute that it is on no network; a saved WiFi, from an earlier setup or from Raspberry Pi Imager, is waited for five minutes first.)
 2. The screen shows the network's name, its password and a QR code. Join it with a phone: the form opens by itself, or at `http://10.97.83.1/`.
-3. Enter the network's name and password. The device leaves its setup network and tries yours; its screen says how that went, and names the network it joined. If it could not join, nothing is saved, what was saved before is as it was, the setup network comes back and the form says so.
+3. Enter the network's name and password. The device leaves its setup network and tries yours; its screen says how that went, and names the network it joined. If it could not join, nothing is saved, what was saved before is as it was, and the setup network comes back with a new password on the screen (join it again with the new one) and the form says so.
 
-- It closes after fifteen minutes, when you choose "Cancel", when the network was joined, or when the display program stops (while a network is being tried, up to about a minute, that is noticed only afterwards; the setup network is not reopened without a display).
+- It closes after fifteen minutes, when you choose "Cancel", when the network was joined, or when the display program stops (while a network is being tried, up to about two minutes, that is noticed only afterwards; the setup network is not reopened without a display).
 - While it is open the device asks the hub service nothing and shows no status, cable or no cable. The radio is taken from NetworkManager for that time, so the WiFi the device was on is dropped, and comes back by itself afterwards.
-- The setup network has the same name each time and a new password each time. A phone that joined it once remembers the old password: forget the network on the phone before joining again, or the phone says it cannot join.
+- The setup network has the same name each time and a new password each time it opens, also when it comes back after a network that could not be joined. A phone that joined it once remembers the old password: forget the network on the phone before joining again, or the phone says it cannot join.
 
 **Who does what.**
 
@@ -254,26 +278,28 @@ On a Raspberry Pi restart the machine once after the first install: see "The wir
 - It announces WPA2-PSK and nothing else. NetworkManager's own access point is not used: it announces WPA2-PSK-SHA256 beside WPA2-PSK whatever its profile says, and on the radios this was tried on phones did not get through.
 - Every name resolves to the device inside the setup network only (the unit's own dnsmasq, bound to that interface).
 - No password is put on a command line: the setup network's own goes to hostapd in a file root alone reads, removed once hostapd has it; yours goes to NetworkManager in a file only the service's user reads, removed at once, every byte as you typed it. hostapd writes to the system's log which station came and whether it got through.
-- The network you enter is saved by NetworkManager as `spacegoat-wifi`, once it was joined; the one a previous setup saved is removed after that. Networks saved by other means (Raspberry Pi Imager, `nmcli`) are left as they are, and NetworkManager goes on choosing among all of them.
+- A network whose name was not among those the device saw nearby when the setup network opened is joined, and saved, as a hidden network: the device asks for it by name, also later, wherever it is.
+- The network you enter is saved by NetworkManager as `spacegoat-wifi`, once it was joined; the one a previous setup saved is removed after that. Networks saved by other means (Raspberry Pi Imager, `nmcli`) are left as they are, and NetworkManager goes on choosing among all of them. The names `spacegoat-wifi` and `spacegoat-wifi-new` are the setup's own: a profile of yours under either name is removed by it (`spacegoat-wifi` after the next network entered is joined, `spacegoat-wifi-new` whenever the setup service starts or stops). Give your own profiles other names.
+- A network that offers WPA3 only (SAE, no WPA2) is not supported on this board yet: the try asks for WPA2 and is not joined. WPA2 and mixed WPA2/WPA3 networks are.
 - The setup network is `10.97.83.1/24`, on channel 6. A device whose own network uses those addresses cannot use it.
 - There is no TLS on the form: what you type is protected by the setup network's WPA2, whose password is on the device's screen. Someone who can see the screen and is in radio range can read it.
 
 **The wireless driver.**
 On the radios of the Raspberry Pi (driver `brcmfmac`) the firmware takes a joining phone's handshake on itself and gets it wrong for an access point: the phone associates and is gone within seconds.
-The installer writes `/etc/modprobe.d/spacegoat-brcmfmac.conf` (`options brcmfmac feature_disable=0x82000`), which turns that off; it takes effect when the driver is next loaded, so restart once.
+The installer writes `/etc/modprobe.d/spacegoat-brcmfmac.conf` (`options brcmfmac feature_disable=0x82000`) when that driver is loaded or the machine is a Raspberry Pi, which turns that off; it takes effect when the driver is next loaded, so restart once.
 The cost: with it the device may not be able to join a network that offers WPA3 only (WPA2 and mixed networks are not affected). A narrower value that keeps WPA3 was not tried.
 Remove the file and restart to undo it; the setup network then opens, and a phone cannot join it.
 
-- `install.sh` installs the setup network's files only when it is given `--with-setup`; give it again when you install a newer build. To remove it: `systemctl disable --now spacegoat-setup`, then delete `/usr/local/bin/sg-setup`, `/usr/local/lib/spacegoat/setup-ap`, the two units, `/etc/polkit-1/rules.d/49-spacegoat-setup.rules`, `/etc/modprobe.d/spacegoat-brcmfmac.conf` and the user `spacegoat-setup`.
+- `install.sh` installs the setup network's files only when it is given `--with-setup`; give it again when you install a newer build; a setup service that is running is restarted on the new build (an open setup network closes). To remove it: `systemctl disable --now spacegoat-setup`, then delete `/usr/local/bin/sg-setup`, `/usr/local/lib/spacegoat/setup-ap`, the two units, `/etc/polkit-1/rules.d/49-spacegoat-setup.rules`, `/etc/modprobe.d/spacegoat-brcmfmac.conf` and the user `spacegoat-setup`.
 - Tried on a Raspberry Pi 4 (BCM43455) with an iPhone, from the device's own touch screen: joined by QR, the form opened by itself, the network entered was joined, named on the screen and saved; and with a second device as a client: joined, an address, names resolving to the device, everything taken down afterwards. On a Raspberry Pi 3 (BCM43438) with a second device as a client: the same. An earlier version, with NetworkManager's access point, was tried on that Raspberry Pi 3 with an iPhone; this one was not yet tried there with a phone, and on neither with an Android phone.
 
 ## Known limits
 
 - The device key is a plain file. A general Linux board has no hardware to protect it: whoever can read the disk can read the key. Revoking the device at the service is the remedy.
 - Erasing a value removes its file; it does not overwrite the flash cells that held it.
-- The state directory is not made by the program on a device: the service manager makes it when the service starts. A directory that is missing (a volume that failed to mount) stops the device instead of turning it into a new one. The two development runners make their own.
+- The state directory is not made by the program on a device: the service manager makes it when the service starts. Whether a missing directory stops the device depends on where it was: on a volume that the service manager mounts (fstab or a mount unit) whose mount failed, the service does not start; missing from the root file system, the service manager makes it empty and the device starts as a new one, with a new key, and has to be paired again (the old pairing stays on the hub until it is revoked). The two development runners make their own.
 - `--ca FILE` (development) trusts that root instead of the system's roots, not beside them.
-- The display is drawn into one buffer without waiting for the screen's refresh: a change can be seen while it is drawn. For still screens that is nothing; it buys a loop that its own display cannot hold up.
-- Not tried on hardware yet: a touch screen, a GPIO button, any board other than a Raspberry Pi 3 with an HDMI screen at 1024x768. The sounds were seen to play on the sound devices but were not heard.
+- The display has two buffers: a frame is drawn in the one that is not on the screen and shown when it is whole, by a page flip at the screen's next refresh. Drawing waits for that flip at most 100 ms. A screen that refuses a flip, or does not show one before the next frame is finished, is not asked again until the program restarts: frames then reach the buffer on the screen as they did with one buffer (every other one is drawn there, the rest are copied there when finished), and a change can be seen while it is drawn. The log says which way frames are shown.
+- Not tried on hardware yet: a touch screen other than the resistive ADS7846 panel of "A touch screen" (a capacitive multi-touch panel above all), a GPIO button, any board other than a Raspberry Pi 3 with an HDMI screen at 1024x768 and a Raspberry Pi 4 with a 5 inch 800x480 HDMI display. The sounds were seen to play on the sound devices but were not heard.
 - An HDMI screen that is unplugged, or changes its resolution, while the program runs stays dark until the service is restarted.
 - The program never sets the clock. It waits for the operating system to say the clock is synchronised.
