@@ -283,7 +283,8 @@ The hub service answers only for the `artifact.sha256` of the release currently 
 | `429`, `503` | Not now |
 
 - TLS only, with the server certificate verified; no redirect is followed, and a `3xx` answer is a failure.
-- A device continues a broken download with `Range` from the first byte it does not have.
+- When the bytes the device holds already number `artifact.size`, it checks the file (size and SHA-256, section 4) before sending any further request.
+- A device continues a broken download, when the file it holds is shorter than `artifact.size`, with `Range` from the first byte it does not have.
 - A `206` is checked in this order: a missing or unreadable `Content-Range` is `bad_artifact`; then a total that is not `artifact.size` is `bad_artifact`; then a start other than the one asked for makes the device discard what it has and start again from 0, and a second such answer in a row is `bad_artifact`.
 - A `200` answered to a `Range` request makes the device discard what it had and take the `200` as the whole file.
 - A `200` without a `Content-Length` equal to `artifact.size`, a `206` whose `Content-Range` is missing, unreadable or names a total other than `artifact.size`, a `416`, and a `200` or `206` that sends more bytes than the size all make the result `bad_artifact` (section 4): the file the hub service holds is not the one the manifest describes.
