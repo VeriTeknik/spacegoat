@@ -1,0 +1,84 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * How long something was pressed, and what that means (spec/device.md, section 8.1). Pure: the times come from the
+ * caller, so the three thresholds are tested without a device.
+ *
+ *   keyboard: a key acts when it goes down; a held key does not repeat. The hold key (F12) held 5 s is a hold.
+ *   button:   released before 1 s: short. Released between 1 s and 5 s: long. Held 5 s: a hold, and its release
+ *             is nothing.
+ *   touch:    lifted before 5 s: a touch where it was lifted, or a swipe when it went at least 60 pixels across
+ *             and more across than up or down between where it came down and where it was lifted. Held 5 s: a
+ *             hold, and lifting is nothing, however far it went.
+ */
+#ifndef SG_PRESS_H
+#define SG_PRESS_H
+#include <stdint.h>
+
+#include "app.h"
+
+#define SG_PRESS_LONG_MS 1000u
+#define SG_PRESS_HOLD_MS 5000u
+#define SG_PRESS_SWIPE_PX 60
+
+typedef enum { SG_KEYC_OTHER, SG_KEYC_FOCUS, SG_KEYC_SELECT, SG_KEYC_TAP, SG_KEYC_HOLD } sg_key_class;
+
+/* One thing that can be held: the hold key of a keyboard, a button, a finger. */
+typedef struct {
+  uint64_t since_ms;
+  int down;  /* it is being held */
+  int spent; /* the hold was reported; the release means nothing */
+  int32_t x, y;   /* where it is now */
+  int32_t x0, y0; /* where it came down */
+} sg_press;
+
+/* `value` as evdev gives it: 1 down, 0 up, 2 repeat. */
+sg_raw_input sg_press_keyboard(sg_press *hold_key, sg_key_class key, int value, uint64_t now_ms);
+sg_raw_input sg_press_button(sg_press *button, int value, uint64_t now_ms);
+/* `down`: the finger is on the glass at x, y (already in screen pixels). Call it for every report. */
+sg_raw_input sg_press_touch(sg_press *finger, int down, int32_t x, int32_t y, uint64_t now_ms);
+/* One whole report of a touch screen: sg_press_touch, with `gesture` set when a second finger was on the glass at any
+ * moment of this touch. A gesture is nothing here: the touch is spent, so that lifting the fingers in any order
+ * touches no button, whatever else the same report says. */
+sg_raw_input sg_press_touch_report(sg_press *finger, int down, int32_t x, int32_t y, int gesture, uint64_t now_ms);
+/* Call often: reports the hold at the moment it becomes one, once. */
+sg_raw_input sg_press_tick(sg_press *press, uint64_t now_ms);
+/* Inputs read and not yet taken, each with the moment it was made (on the clock of the press times). At most 16: a
+ * hold is never lost to a full queue (it takes the place of the newest input), anything else that does not fit is
+ * dropped. */
+#define SG_PRESS_QUEUE 16
+typedef struct {
+  sg_raw_input in[SG_PRESS_QUEUE];
+  uint64_t at_ms[SG_PRESS_QUEUE];
+  unsigned head, count;
+  uint64_t shown_ms; /* when the screen that is up now was put on the glass */
+  uint64_t blank_ms; /* when the screen came back after it was made black: nothing made before is taken, a hold neither */
+} sg_press_queue;
+void sg_press_queue_push(sg_press_queue *q, sg_raw_input in, uint64_t at_ms);
+/* The next input that answers the screen that is up, or SG_RAW_NONE. */
+sg_raw_input sg_press_queue_pop(sg_press_queue *q);
+/* A new screen is on the glass since `now_ms`: what was made before it answers the screen that went, and is not
+ * taken. A hold is the exception: it opens the menu from any screen, and five seconds are not asked twice. */
+void sg_press_queue_shown(sg_press_queue *q, uint64_t now_ms);
+/* The screen was black and is drawn again since `now_ms`: what was made before was made on no screen at all, and is
+ * not taken, a hold neither (a hold opens the menu, where the reset question is). Holds for every later pop. */
+void sg_press_queue_blanked(sg_press_queue *q, uint64_t now_ms);
+/* Something that came down before `floor_ms` and is still held is spent: its release and its hold are nothing. */
+void sg_press_void_before(sg_press *press, uint64_t floor_ms);
+/* What an input means on the screen that is up (spec/device.md, section 8.1). `hit`: for a touch, 1 on the primary
+ * button, 2 on the secondary, 0 elsewhere. `focus_secondary` is the caller's: moved here, reset by the caller when
+ * the screen changes. */
+sg_input sg_press_meaning(sg_raw_kind kind, int has_primary, int has_secondary, int hit, int *focus_secondary);
+/* What an input does while views turn on the status screen (spec/device.md, sections 8.1 and 10.5): SG_IN_PRIMARY
+ * is the next view, SG_IN_SECONDARY the previous one. A swipe from right to left, a key that chooses (Enter) and a
+ * long press of a single button are the next view; a swipe from left to right and the key that moves the focus (Tab,
+ * the arrows) the previous one; anything else turns nothing. A single button has no way back. */
+sg_input sg_press_view_input(sg_raw_kind kind);
+/* The device went away while it was held: nothing was pressed. */
+void sg_press_drop(sg_press *press);
+/* Where on a screen `size` pixels across a touch is, when the panel reported `raw` in a range that runs from `from`
+ * (the screen's first pixel) to `to` (its last). `from` may be the larger of the two: a panel mounted the other
+ * way round. What is outside the range is at the edge. */
+int32_t sg_touch_place(int32_t raw, int32_t from, int32_t to, int32_t size);
+/* "x-from x-to y-from y-to", each 0 to 65535, the two ends of an axis not the same. 0, or -1. */
+int sg_touch_range_parse(const char *text, int32_t out[4]);
+#endif

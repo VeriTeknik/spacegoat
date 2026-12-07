@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// What the SpaceGoat setup service may ask for, and nobody else through this rule.
+//
+// Of NetworkManager: bring a network up or down, look for networks nearby, and save the network a person entered
+// at the device. "Save" is NetworkManager's leave to change, delete and read any saved network: it has no narrower
+// one.
+//
+// Of systemd: start and stop the one unit that opens the setup network's access point, and no other unit.
+polkit.addRule(function(action, subject) {
+  if (subject.user != "spacegoat-setup") return polkit.Result.NOT_HANDLED;
+  if (action.id == "org.freedesktop.NetworkManager.network-control" ||
+      action.id == "org.freedesktop.NetworkManager.wifi.scan" ||
+      action.id == "org.freedesktop.NetworkManager.settings.modify.system") return polkit.Result.YES;
+  if (action.id == "org.freedesktop.systemd1.manage-units" &&
+      action.lookup("unit") == "spacegoat-setup-ap.service" &&
+      (action.lookup("verb") == "start" || action.lookup("verb") == "stop")) return polkit.Result.YES;
+  return polkit.Result.NOT_HANDLED;
+});

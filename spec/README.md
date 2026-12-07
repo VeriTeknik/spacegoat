@@ -7,6 +7,9 @@ Licence: Apache-2.0 ([`LICENSE`](LICENSE)), so that anyone may build a compatibl
 |---|---|
 | [`protocol.md`](protocol.md) | What a hub sends, how it signs it, what the service answers |
 | [`vectors/signing.json`](vectors/signing.json) | Canonical JSON cases, signed events, a signed request and a personal-data commitment |
+| [`device.md`](device.md) | What a display device sends to be paired, the pairing code and key fingerprint, and its setup network |
+| [`vectors/device-signing.json`](vectors/device-signing.json) | The signed enrollment request and the signed status and views requests of a paired device, with the same test key |
+| [`vectors/hub-views.json`](vectors/hub-views.json) | Bodies of the views answer of `device.md` section 7.7: those a device takes, with the views it then holds, those it refuses whole, and single views it leaves out |
 | [`update.md`](update.md) | How a device learns of a software release, the signed release manifest, the checks and result codes, the device's counters, and its release, artifact and report endpoints |
 | [`vectors/update.json`](vectors/update.json) | Signed release envelopes, verification cases with the expected result code, and file checks; built by [`vectors/gen_update.py`](vectors/gen_update.py) |
 | [`export.md`](export.md) | The evidence export: a file an auditor can check without SpaceGoat's software, and the checks a verifier runs |

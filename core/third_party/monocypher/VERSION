@@ -1,0 +1,3 @@
+Monocypher 4.0.3, unmodified.
+Source: https://monocypher.org/download/monocypher-4.0.3.tar.gz (src/ and src/optional/).
+Verify: shasum -a 256 -c SHA256SUMS

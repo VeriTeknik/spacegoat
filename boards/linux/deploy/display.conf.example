@@ -1,0 +1,28 @@
+# SpaceGoat display device. Owned by root, readable by all: nothing here is secret. The program refuses this file
+# if anyone but root can write it. After a change: systemctl restart spacegoat-display
+# The hub service: https://host[:port], nothing after it.
+hub = https://hub.example
+# The language of the screen: tr or en.
+lang = tr
+# Where the sounds go: an ALSA device name from `aplay -L`. Without this line, the system's default output.
+# On a Raspberry Pi the default is the headphone jack; for the HDMI screen's speakers:
+# sound = default:CARD=vc4hdmi
+# A single button: the name of its input device, as `cat /proc/bus/input/devices` shows it. It must report exactly
+# one key, and not the power key. Without this line no device is taken for a button.
+# button = button@11
+# A touch panel that does not say it is a screen (a resistive panel on SPI, such as the ADS7846 / XPT2046 of the
+# common 5 inch HDMI displays): the name of its input device. Without this line such a device is left alone, since
+# it could as well be a touch pad. A panel that says it is a screen needs no line here.
+# touch = ADS7846 Touchscreen
+# For that panel, the values it reports at the screen's left, right, top and bottom edges (touch the corners while
+# `evtest` runs on the device to find them). Without this line the range the kernel reports is used. A panel
+# mounted the other way round has its two numbers the other way round.
+# touch_range = 200 3900 470 3900
+# Which views take turns on the status screen, and for how long each stands (spec/device.md, section 10.5): ids of
+# cards, in order, and `status` for the status itself (first when it is not named). One time of 5 to 60 seconds may
+# follow any one id; it is the time of every view. At most 12 ids. Without this line the status comes first and
+# then every card in the order of its id, 9 seconds each; a card this line does not name is not shown. A line the
+# device cannot read is said once in the journal and is not used. Views turn only while the level is calm or a
+# decision is pending. A swipe from right to left on a touch screen, Enter, or a long press of a button shows the
+# next view; a swipe from left to right, Tab or an arrow key the one before.
+# views = status quota build:12

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_QUAD=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=12288
+CONFIG_FREERTOS_HZ=1000
+# Certificate validity dates are checked only with this on; without it an expired certificate is accepted.
+CONFIG_MBEDTLS_HAVE_TIME_DATE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+# The WiFi driver keeps no copy of the network name and password in its own storage (see main/net.c).
+CONFIG_ESP_WIFI_NVS_ENABLED=n
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# The setup network names itself as the name server in its DHCP answers; the form is found through it.
+CONFIG_LWIP_DHCPS_ADD_DNS=y
