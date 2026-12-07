@@ -127,6 +127,18 @@ run refuse 'production with no updater' \
   --production --keyring "$work/keyring.pem" --programs "$work/prog-none"
 run refuse 'production with no programs at all' \
   --production --keyring "$work/keyring.pem"
+# The counter: up to 2^53 - 1 and no further, as the updater and install-check read it.
+counter() { # <expect> <counter>
+  sh "$build" --check-only --model test-model --counter "$2" --version 1.0.0 --bootloader custom --slots /dev/null \
+    --keyring "$work/test/test-keyring.pem" --programs "$work/prog-test" > "$work/out" 2>&1
+  judge "$1" "--counter $2" $? 'counter'
+}
+counter pass   9007199254740991
+counter pass   0
+counter refuse 9007199254740992
+counter refuse 9999999999999999
+counter refuse 10000000000000000
+counter refuse 012
 cert pass   'a fresh bundle signer' "$work/keyring.pem"
 cert refuse 'the test bundle signer' "$work/test/test-signer.pem"
 cert refuse 'the test signer key under another subject' "$work/relabel-32.pem"

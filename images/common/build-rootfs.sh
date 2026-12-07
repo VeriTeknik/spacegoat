@@ -75,7 +75,10 @@ if [ "$check_tools" = 1 ]; then
 fi
 
 printf '%s\n' "$model" | grep -Eqx '[a-z0-9][a-z0-9-]{1,31}' || die "--model must be a model name of spec/update.md section 2"
-printf '%s\n' "$counter" | grep -Eqx '0|[1-9][0-9]{0,15}' || die "--counter must be a counter (0 for a build that is not a release)"
+# At most 2^53 - 1 (spec/update.md section 2): a greater one, even of 16 digits, is one the updater and install-check
+# refuse, and the image could never be updated past.
+printf '%s\n' "$counter" | grep -Eqx '0|[1-9][0-9]{0,15}' && { [ "${#counter}" -lt 16 ] || [ "$counter" -le 9007199254740991 ]; } ||
+  die "--counter must be a counter from 0 to 9007199254740991 (0 for a build that is not a release)"
 printf '%s\n' "$version" | grep -Eqx '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}' || die "--version must be X.Y.Z"
 [ "$family" = gosterge ] || [ "$family" = hub ] || die "--family is gosterge or hub"
 printf '%s\n' "$trial_seconds" | grep -Eqx '[1-9][0-9]{1,4}' && [ "$trial_seconds" -ge 60 ] && [ "$trial_seconds" -le 86400 ] ||
