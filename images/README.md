@@ -198,3 +198,4 @@ Two things about it matter for the image as a whole:
 - RAUC is 1.13 (Debian trixie, with the fix for CVE-2026-34155), not 1.15: the image takes the snapshot's package. Plain bundles, which that issue concerns, are refused anyway.
 - The root hash is read from an unsigned boot partition until a model's signed boot signs it.
 - The QEMU test's boot path is the harness; each model's real one is tried on its hardware.
+- Not tried yet: a data partition that fails to mount (the trial watchdog should still run, since nothing it needs requires `/data`), and the `display.conf` bind mount with a real file.

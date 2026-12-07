@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # A production image never carries a test key: build-rootfs.sh --production refuses a RAUC keyring named `test-` or
 # holding a certificate whose subject is `test-`, and an updater that embeds the published test release keys; a test
-# build takes both. Only the argument checks run (--check-only): nothing is downloaded or built. Needs openssl.
+# build takes both. Only the argument checks run (--check-only): nothing is downloaded or built. Needs openssl 3.4 or
+# later (test-bundle-keys.sh: -not_before, deterministic ECDSA), as in Debian trixie.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 build="$here/../build-rootfs.sh"
@@ -10,9 +11,13 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 sh "$here/../test-bundle-keys.sh" "$work/test" >/dev/null 2>&1 || { echo "FAIL: test keys could not be made"; exit 1; }
-# A keyring that is not the test one: a throwaway certificate, made here and never kept.
-openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$work/k.key" \
-  -subj /CN=spacegoat-bundle-keyring -days 1 -out "$work/keyring.pem" >/dev/null 2>&1
+# A keyring that is not named or subjected as the test one, from the third published test key's bytes (64 ... 95,
+# spec/README.md): what a production keyring looks like to the check, made here and never kept.
+hex=$(i=64; while [ "$i" -lt 96 ]; do printf '%02x' "$i"; i=$((i + 1)); done)
+printf 'asn1=SEQUENCE:k\n[k]\nv=INTEGER:1\np=FORMAT:HEX,OCTETSTRING:%s\nc=EXPLICIT:0,OID:prime256v1\n' "$hex" > "$work/k.cnf"
+openssl asn1parse -genconf "$work/k.cnf" -out "$work/k.der" -noout && openssl ec -inform DER -in "$work/k.der" -out "$work/k.key" 2>/dev/null &&
+  openssl req -new -x509 -key "$work/k.key" -subj /CN=spacegoat-bundle-keyring -days 1 -out "$work/keyring.pem" >/dev/null 2>&1 ||
+  { echo "FAIL: the other keyring could not be made"; exit 1; }
 cp "$work/keyring.pem" "$work/test-renamed.pem"
 cp "$work/test/test-keyring.pem" "$work/renamed.pem"
 mkdir -p "$work/prog-test" "$work/prog-release" "$work/prog-none"
