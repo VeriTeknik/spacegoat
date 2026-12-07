@@ -26,8 +26,20 @@ nl='
 accept "the test set" "$P$nl$B"
 accept "comments and blank lines" "# a comment$nl$nl$B$nl$P"
 grep -q '#define SG_RELEASE_KEYS_TEST 1' "$work/keys.h" && echo "ok   a test set says so" || { echo "FAIL a test set does not say so"; failures=$((failures + 1)); }
-accept "a production set" "release-primary ed25519:A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg${nl}release-backup ed25519:Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+# A production set is two keys made for this run and thrown away: never a published key. Needs openssl.
+fresh() {
+  openssl genpkey -algorithm ed25519 -out "$work/k.pem" 2>/dev/null &&
+    openssl pkey -in "$work/k.pem" -pubout -outform DER 2>/dev/null | tail -c 32 | base64 | tr '+/' '-_' | tr -d '=\n'
+}
+F1=$(fresh)
+F2=$(fresh)
+accept "a production set" "release-primary ed25519:$F1${nl}release-backup ed25519:$F2"
 grep -q '#define SG_RELEASE_KEYS_TEST 0' "$work/keys.h" && echo "ok   a production set says so" || { echo "FAIL a production set does not say so"; failures=$((failures + 1)); }
+# The published test keys are refused under the production ids, whatever they are called: by their bytes, against every
+# key the published vectors name (spec/vectors/update.json).
+refuse "the published test pair under the production ids" "release-primary ed25519:A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg${nl}release-backup ed25519:Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+refuse "one published test key beside a fresh one" "release-primary ed25519:$F1${nl}release-backup ed25519:Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+refuse "the published unknown signer under a production id" "release-primary ed25519:JUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0${nl}release-backup ed25519:$F2"
 refuse "one key" "$P"
 refuse "a test id beside a production one" "$P${nl}release-backup ed25519:Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
 refuse "an id twice" "$P$nl$P"

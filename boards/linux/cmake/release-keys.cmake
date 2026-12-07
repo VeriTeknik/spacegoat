@@ -102,6 +102,7 @@ foreach(line IN LISTS lines)
     refuse("the two keys are the same key")
   endif()
   list(APPEND hexes "${hex}")
+  list(APPEND texts "${text}")
   list(APPEND ids "${id}")
   string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1, " bytes "${hex}")
   string(APPEND body "    {\"${id}\", {${bytes}}},\n")
@@ -114,6 +115,25 @@ elseif(ids STREQUAL "release-backup;release-primary")
   set(test 0)
 else()
   refuse("the file must hold exactly the two ids of one set, test or production")
+endif()
+
+# A production set never holds a published key, whatever its id: every ed25519 key the published vectors name
+# (spec/vectors/update.json: the two test release keys, the unknown signer, the vectors' other keys) is refused by its
+# bytes. Without the vectors file nothing can be told apart, so a production set is refused then too.
+if(NOT test)
+  set(vectors "${CMAKE_CURRENT_LIST_DIR}/../../../spec/vectors/update.json")
+  if(NOT EXISTS "${vectors}")
+    refuse("the published keys to refuse (spec/vectors/update.json) are not there")
+  endif()
+  file(READ "${vectors}" published)
+  string(REGEX MATCHALL "ed25519:[A-Za-z0-9_-]+" published "${published}")
+  # The set's keys are canonical (checked above), and a canonical spelling names its 32 bytes alone: the text is compared.
+  foreach(p IN LISTS published)
+    string(SUBSTRING "${p}" 8 -1 ptext)
+    if(ptext IN_LIST texts)
+      refuse("a production set holds a published test key (${ptext}); its private bytes are public")
+    endif()
+  endforeach()
 endif()
 
 get_filename_component(source "${IN}" NAME)
