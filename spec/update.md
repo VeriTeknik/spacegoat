@@ -171,7 +171,7 @@ A power cut never leaves a device between two images: the boot target changes in
 **On trial.** While `trying` is set, the device accepts no other update: every envelope is `busy` (section 4, step 2).
 A release on trial does not move `confirmed`, so a failed trial never locks a device onto that release.
 
-**Confirming.** A device that started the image whose counter equals `trying` confirms it when it has read a status answer from its hub service to a signed request (for a display device, an answer that was read in the sense of [`device.md`](device.md) section 7.2; for a hub, a `200` of [`protocol.md`](protocol.md) section 10 that confirms events or answers a heartbeat).
+**Confirming.** A device that started the image whose counter equals `trying` confirms it when it has read a status answer from its hub service to a signed request (for a display device, a `200` to its own status request, signed as [`device.md`](device.md) section 7.1 describes, whose body is a valid version 1 status of section 7.3 there; a body of a newer version, a `401` or any other answer of section 7.2 there does not confirm; for a hub, a `200` of [`protocol.md`](protocol.md) section 10 that confirms events or answers a heartbeat).
 It then, in this order:
 
 1. marks the running image good with its platform, so that the platform no longer returns to the previous image;
