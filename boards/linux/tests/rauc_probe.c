@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * The updater's RAUC binding (src/update_rauc.c), driven by hand: for the QEMU test of the image layer
+ * (images/qemu-test), never installed on a device. Each command is one call of the platform interface, run as whoever
+ * starts it (the test runs it as sg-update and as another user):
+ *   rauc_probe running            prints the slot the device started from
+ *   rauc_probe install <bundle>   installs; prints the slot RAUC wrote, read back from its status
+ *   rauc_probe active <slot>      makes <slot> the boot target for one trial start
+ *   rauc_probe good               marks the running slot good
+ *   rauc_probe restart            asks logind for a restart
+ * `install` keeps the bundle open for writing while RAUC reads it, as sg-update does (the downloaded file stays open).
+ * Exit 0 when the call succeeded, 1 when it failed, 2 for a wrong command line.
+ */
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "update_rauc.h"
+
+int main(int argc, char **argv) {
+  sg_upd_platform p;
+  char slot[SG_UPD_SLOT_MAX] = "";
+  int rc = -1, fd = -1;
+  if (argc < 2) return 2;
+  if (sg_upd_platform_open(&p, NULL) != 0) {
+    fprintf(stderr, "rauc_probe: no system bus\n");
+    return 1;
+  }
+  if (strcmp(argv[1], "running") == 0 && argc == 2) {
+    rc = p.running_slot(p.ctx, slot);
+  } else if (strcmp(argv[1], "install") == 0 && argc == 3) {
+    fd = open(argv[2], O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) perror("rauc_probe: open");
+    else rc = p.install(p.ctx, argv[2], slot);
+  } else if (strcmp(argv[1], "active") == 0 && argc == 3) {
+    rc = p.set_boot_target(p.ctx, argv[2]);
+  } else if (strcmp(argv[1], "good") == 0 && argc == 2) {
+    rc = p.mark_good(p.ctx);
+  } else if (strcmp(argv[1], "restart") == 0 && argc == 2) {
+    rc = p.restart(p.ctx);
+  } else {
+    sg_upd_platform_close(&p);
+    return 2;
+  }
+  if (rc == 0 && slot[0]) printf("%s\n", slot);
+  printf("rauc_probe %s: %s\n", argv[1], rc == 0 ? "ok" : "failed");
+  if (fd >= 0) close(fd);
+  sg_upd_platform_close(&p);
+  return rc == 0 ? 0 : 1;
+}

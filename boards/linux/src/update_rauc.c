@@ -5,9 +5,12 @@
  *   - RAUC's system.conf with `activate-installed=false`: InstallBundle writes the other slot and changes no boot
  *     target; Mark("active", <slot>) is the boot-target call, made after `trying` is stored;
  *   - a D-Bus policy that lets only the updater's user call InstallBundle and Mark;
- *   - a polkit rule that lets the updater's user ask logind for a reboot.
+ *   - a polkit rule that lets the updater's user ask logind for a reboot;
+ *   - a status file RAUC can write (`data-directory` on the data partition): the slot an install wrote is read back
+ *     from it (`installed.count`, `installed.timestamp`), never taken to be "the one that is not running".
  */
 #include "update_rauc.h"
+#include "update_slots.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -27,41 +30,63 @@ typedef struct {
 
 static rauc the_rauc;
 
-/* The rootfs slot whose state is `state` ("booted"), or, with `other` set, the rootfs slot whose state is not that. */
-static int find_slot(rauc *r, const char *state, int other, char out[SG_UPD_SLOT_MAX]) {
+/* RAUC's slot status, as the updater needs it: each slot's name, class, whether it runs, and its install record. */
+static int read_slots(rauc *r, sg_upd_slot_seen out[SG_UPD_SLOTS_MAX], size_t *n_out) {
   sd_bus_error error = SD_BUS_ERROR_NULL;
   sd_bus_message *reply = NULL;
-  int found = 0, rc;
-  rc = sd_bus_call_method(r->bus, RAUC, RAUC_PATH, RAUC_INSTALLER, "GetSlotStatus", &error, &reply, "");
-  if (rc < 0) goto done;
+  size_t n = 0;
+  int ok = 0;
+  if (sd_bus_call_method(r->bus, RAUC, RAUC_PATH, RAUC_INSTALLER, "GetSlotStatus", &error, &reply, "") < 0) goto done;
   if (sd_bus_message_enter_container(reply, SD_BUS_TYPE_ARRAY, "(sa{sv})") < 0) goto done;
-  while (!found && sd_bus_message_enter_container(reply, SD_BUS_TYPE_STRUCT, "sa{sv}") > 0) {
-    const char *name = NULL, *slot_class = "", *slot_state = "";
-    if (sd_bus_message_read(reply, "s", &name) < 0 || sd_bus_message_enter_container(reply, SD_BUS_TYPE_ARRAY, "{sv}") < 0) goto done;
+  while (sd_bus_message_enter_container(reply, SD_BUS_TYPE_STRUCT, "sa{sv}") > 0) {
+    sg_upd_slot_seen *s;
+    const char *name = NULL;
+    if (n == SG_UPD_SLOTS_MAX) goto done;
+    s = &out[n++];
+    memset(s, 0, sizeof *s);
+    if (sd_bus_message_read(reply, "s", &name) < 0 || !name || strlen(name) >= sizeof s->name) goto done;
+    snprintf(s->name, sizeof s->name, "%s", name);
+    if (sd_bus_message_enter_container(reply, SD_BUS_TYPE_ARRAY, "{sv}") < 0) goto done;
     while (sd_bus_message_enter_container(reply, SD_BUS_TYPE_DICT_ENTRY, "sv") > 0) {
       const char *key = NULL, *value = NULL;
+      uint32_t count = 0;
       if (sd_bus_message_read(reply, "s", &key) < 0) goto done;
-      if ((strcmp(key, "class") == 0 || strcmp(key, "state") == 0) && sd_bus_message_read(reply, "v", "s", &value) >= 0) {
-        if (strcmp(key, "class") == 0) slot_class = value;
-        else slot_state = value;
+      if ((strcmp(key, "class") == 0 || strcmp(key, "state") == 0 || strcmp(key, "installed.timestamp") == 0) &&
+          sd_bus_message_read(reply, "v", "s", &value) >= 0) {
+        if (strcmp(key, "class") == 0) s->rootfs = strcmp(value, "rootfs") == 0;
+        else if (strcmp(key, "state") == 0) s->booted = strcmp(value, "booted") == 0;
+        else if (strlen(value) < sizeof s->stamp) snprintf(s->stamp, sizeof s->stamp, "%s", value);
+        else goto done;
+      } else if (strcmp(key, "installed.count") == 0 && sd_bus_message_read(reply, "v", "u", &count) >= 0) {
+        s->has_count = 1;
+        s->count = count;
       } else if (sd_bus_message_skip(reply, "v") < 0) {
         goto done;
       }
       if (sd_bus_message_exit_container(reply) < 0) goto done;
     }
     if (sd_bus_message_exit_container(reply) < 0 || sd_bus_message_exit_container(reply) < 0) goto done;
-    if (name && strcmp(slot_class, "rootfs") == 0 && (strcmp(slot_state, state) == 0) != other && sg_upd_slot_ok(name)) {
-      snprintf(out, SG_UPD_SLOT_MAX, "%s", name);
-      found = 1;
-    }
   }
+  ok = n > 0;
 done:
   sd_bus_error_free(&error);
   sd_bus_message_unref(reply);
-  return found ? 0 : -1;
+  *n_out = n;
+  return ok ? 0 : -1;
 }
 
-static int running_slot(void *ctx, char out[SG_UPD_SLOT_MAX]) { return find_slot(ctx, "booted", 0, out); }
+static int running_slot(void *ctx, char out[SG_UPD_SLOT_MAX]) {
+  sg_upd_slot_seen slots[SG_UPD_SLOTS_MAX];
+  size_t n, i, found = 0;
+  if (read_slots(ctx, slots, &n) != 0) return -1;
+  for (i = 0; i < n; i++) {
+    if (slots[i].rootfs && slots[i].booted && sg_upd_slot_ok(slots[i].name)) {
+      if (found++) return -1;
+      memcpy(out, slots[i].name, SG_UPD_SLOT_MAX);
+    }
+  }
+  return found == 1 ? 0 : -1;
+}
 
 static int on_completed(sd_bus_message *m, void *ctx, sd_bus_error *error) {
   rauc *r = ctx;
@@ -79,8 +104,11 @@ static int install(void *ctx, const char *path, char slot_out[SG_UPD_SLOT_MAX]) 
   sd_bus_error error = SD_BUS_ERROR_NULL;
   sd_bus_slot *match = NULL;
   struct timespec start, now;
+  sg_upd_slot_seen before[SG_UPD_SLOTS_MAX], after[SG_UPD_SLOTS_MAX];
+  size_t n_before, n_after;
   int rc;
-  if (find_slot(r, "booted", 1, slot_out) != 0) return -1;
+  /* What RAUC has written so far: the slot this install writes is the one whose record changes. */
+  if (read_slots(r, before, &n_before) != 0) return -1;
   r->completed = 0;
   r->result = -1;
   /* Listened for before the call: a short install could otherwise end before anyone heard it. */
@@ -100,7 +128,10 @@ static int install(void *ctx, const char *path, char slot_out[SG_UPD_SLOT_MAX]) 
     if (rc == 0 && sd_bus_wait(r->bus, 10ULL * 1000000ULL) < 0) break;
   }
   sd_bus_slot_unref(match);
-  return r->completed && r->result == 0 ? 0 : -1;
+  if (!r->completed || r->result != 0) return -1;
+  /* Read back, never assumed: the one root slot, not the running one, that RAUC's own record says it just wrote. */
+  if (read_slots(r, after, &n_after) != 0) return -1;
+  return sg_upd_written_slot(before, n_before, after, n_after, slot_out);
 }
 
 static int mark(rauc *r, const char *state, const char *slot) {

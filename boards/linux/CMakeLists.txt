@@ -121,7 +121,7 @@ target_include_directories(display_flip_test PRIVATE src)
 target_compile_options(display_flip_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 
 # The updater's decisions and its files (spec/update.md, sections 4 to 9): no LVGL, no display.
-add_library(sg_update_flow STATIC src/update_flow.c src/update_state.c)
+add_library(sg_update_flow STATIC src/update_flow.c src/update_state.c src/update_slots.c)
 target_include_directories(sg_update_flow PUBLIC src)
 target_link_libraries(sg_update_flow PUBLIC sg_core)
 target_compile_options(sg_update_flow PRIVATE -Wall -Wextra -Werror -Wshadow)
@@ -131,6 +131,9 @@ target_compile_options(update_flow_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 add_executable(update_state_test tests/update_state_test.c)
 target_link_libraries(update_state_test sg_update_flow)
 target_compile_options(update_state_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+add_executable(update_slots_test tests/update_slots_test.c)
+target_link_libraries(update_slots_test sg_update_flow)
+target_compile_options(update_slots_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 
 # The two release public keys the updater embeds (spec/update.md section 11), decoded from their text at build time;
 # text that is not canonical, a key of small order or a mixed set stops the build (cmake/release-keys.cmake). There is
@@ -164,6 +167,11 @@ if(SG_RELEASE_KEYS)
     target_link_libraries(sg-update sg_update_flow sg_hub PkgConfig::SYSTEMD)
     target_compile_options(sg-update PRIVATE -Wall -Wextra -Werror -Wshadow)
     target_compile_definitions(sg-update PRIVATE _GNU_SOURCE)
+    # The RAUC binding driven by hand, for the QEMU test of the image layer (images/qemu-test): never installed.
+    add_executable(rauc_probe tests/rauc_probe.c src/update_rauc.c)
+    target_include_directories(rauc_probe PRIVATE src)
+    target_link_libraries(rauc_probe sg_update_flow PkgConfig::SYSTEMD)
+    target_compile_options(rauc_probe PRIVATE -Wall -Wextra -Werror -Wshadow)
   endif()
 else()
   message(STATUS "sg-update: no release keys named (-DSG_RELEASE_KEYS=<file>); the updater is not built")
