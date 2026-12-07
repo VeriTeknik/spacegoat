@@ -95,6 +95,7 @@ int main(void) {
   sg_face f;
   char what[160];
   int shift_x_max = 0, shift_y_max = 0, frames = 0, rects_max = 0;
+  int dots_max[sizeof tones / sizeof tones[0]][2] = {{0}}; /* the most dots a face of each tone lit, open or closed */
 
   /* The layout: the band fits the screen, and the status screen's parts follow each other without overlapping. */
   CHECK(SG_BAND_EYE_W == 95 && SG_BAND_EYE_H == 71, "eye %dx%d", SG_BAND_EYE_W, SG_BAND_EYE_H);
@@ -125,6 +126,7 @@ int main(void) {
           sg_face_dots(source, tones[ti], reachable, (float)step * 0.01f, &f);
           snprintf(what, sizeof what, "top %d tone %d reachable %d t %d.%02d", tops[k], (int)tones[ti], reachable, step / 100, step % 100);
           check_paint(&f, tops[k] + SG_ROW_BAND, what);
+          if (lit_dots(&f) > dots_max[ti][reachable]) dots_max[ti][reachable] = lit_dots(&f);
           if (cv.rects > rects_max) rects_max = cv.rects;
           sg_band_shift(&f, &px, &py);
           if (px < 0) px = -px;
@@ -133,6 +135,11 @@ int main(void) {
           if (py > shift_y_max) shift_y_max = py;
           frames++;
         }
+  /* The faces painted are faces: every tone, open and closed, lights dots in the minute, so the checks of the lit
+   * pixels and of the gap between the eyes above were made on eyes and not on an empty band. */
+  for (unsigned ti = 0; ti < sizeof tones / sizeof tones[0]; ti++)
+    for (int reachable = 0; reachable <= 1; reachable++)
+      CHECK(dots_max[ti][reachable] >= 2, "tone %d reachable %d: the face lit %d dots", (int)tones[ti], reachable, dots_max[ti][reachable]);
   /* The core's own movement fits without being held: a held offset would be a face that stops at an edge. */
   CHECK(shift_x_max < SG_BAND_SHIFT_X && shift_y_max < SG_BAND_SHIFT_Y, "the core moved the eyes %d,%d pixels", shift_x_max, shift_y_max);
   CHECK(shift_x_max > 0 && shift_y_max > 0, "the eyes never moved: %d,%d", shift_x_max, shift_y_max);
