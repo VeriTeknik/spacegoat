@@ -284,9 +284,9 @@ The hub service answers only for the `artifact.sha256` of the release currently 
 
 - TLS only, with the server certificate verified; no redirect is followed, and a `3xx` answer is a failure.
 - A device continues a broken download with `Range` from the first byte it does not have.
-- A `206` whose `Content-Range` names a start other than the one asked for makes the device discard what it has and start again from 0; a second such answer in a row is `bad_artifact`.
+- A `206` is checked in this order: a missing or unreadable `Content-Range` is `bad_artifact`; then a total that is not `artifact.size` is `bad_artifact`; then a start other than the one asked for makes the device discard what it has and start again from 0, and a second such answer in a row is `bad_artifact`.
 - A `200` answered to a `Range` request makes the device discard what it had and take the `200` as the whole file.
-- A `200` without a `Content-Length` equal to `artifact.size`, a `206` whose total is not `artifact.size`, a `416`, and a `200` or `206` that sends more bytes than the size all make the result `bad_artifact` (section 4): the file the hub service holds is not the one the manifest describes.
+- A `200` without a `Content-Length` equal to `artifact.size`, a `206` whose `Content-Range` is missing, unreadable or names a total other than `artifact.size`, a `416`, and a `200` or `206` that sends more bytes than the size all make the result `bad_artifact` (section 4): the file the hub service holds is not the one the manifest describes.
 - After a `401` or a `404` the device abandons the download. That is not a result of section 4; the device asks the release endpoint again at the next hint (section 6).
 - A device asks for no other path than the one its accepted manifest names.
 - On `429`, `503`, a lost connection or no answer it waits as in section 7 and continues.
