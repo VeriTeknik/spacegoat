@@ -102,6 +102,32 @@ export.md states each of these; they are listed here because a verifier built in
 - `-0` fails `form`, and object keys are compared after their escapes are decoded, so `"a"` and `"a"` in one object are a duplicate.
 - "The first event" is the first line after the header even when that line is broken.
 
+## The release checker
+
+`spacegoat_update.py` checks a release envelope and its file by [`../update.md`](../update.md) section 4.
+It is a second implementation of that section, beside the device's own, in the same terms as the export verifier: one file of plain Python 3.9 or later, standard library only.
+It was written from `update.md`, protocol.md section 2, export.md sections 4 and 5 and RFC 8032 alone.
+Its first version was written without reading the vector generator (`../vectors/gen_update.py`) or any device code, and passed every vector on its first run. Later rule changes (the artifact format check) edited the contract, the generator and the checker in one change; each such change adds a vector that failed against the old checker first.
+It imports nothing from `spacegoat_verify.py`: the Ed25519 verification routine is a copy, so that each file can be read alone.
+
+It has two functions and no command line:
+
+- `check_envelope(envelope, device, keys)` returns one of the codes of update.md section 4 (`malformed`, `busy`, `unknown_key`, `bad_signature`, `wrong_family`, `wrong_model`, `not_newer`, `failed_before`, `needs_intermediate`, `ok`). The envelope is the bytes the device received; a `str` is taken as its UTF-8 encoding. `device` holds `family`, `model`, `format` (the `artifact.format` its model installs), `confirmed`, `trying` and `lastFailed` (`None` when empty). `keys` maps each embedded key id to its public key text.
+- `check_artifact(manifest, data)` returns `ok` or `bad_artifact`: the length first, then the SHA-256.
+
+```sh
+python3 -m unittest spec/verify/test_update.py     # from the repository root
+```
+
+The tests run every `cases` and `artifacts` entry of [`../vectors/update.json`](../vectors/update.json), and rebuild that file with the generator and compare it byte for byte.
+The rebuild needs the `cryptography` package; without it that one test is skipped and says so, unless `SPACEGOAT_REQUIRE_REGEN=1` is set, in which case it fails (CI sets it and installs a pinned `cryptography`).
+
+Where it differs from the export verifier:
+
+- A public key of **small order** is refused (`bad_signature`), as update.md section 3 adds; the export verifier does not refuse one.
+- JSON whitespace around the envelope is allowed (update.md section 4), where an export line must start with `{` and end with `}`.
+- An envelope longer than 2048 bytes is `malformed`.
+
 ## Memory
 
 The verifier reads the whole file into memory before checking it.

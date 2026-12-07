@@ -10,6 +10,8 @@ Licence: Apache-2.0 ([`LICENSE`](LICENSE)), so that anyone may build a compatibl
 | [`device.md`](device.md) | What a display device sends to be paired, the pairing code and key fingerprint, and its setup network |
 | [`vectors/device-signing.json`](vectors/device-signing.json) | The signed enrollment request and the signed status and views requests of a paired device, with the same test key |
 | [`vectors/hub-views.json`](vectors/hub-views.json) | Bodies of the views answer of `device.md` section 7.7: those a device takes, with the views it then holds, those it refuses whole, and single views it leaves out |
+| [`update.md`](update.md) | How a device learns of a software release, the signed release manifest, the checks and result codes, the device's counters, and its release, artifact and report endpoints |
+| [`vectors/update.json`](vectors/update.json) | Signed release envelopes, verification cases with the expected result code, and file checks; built by [`vectors/gen_update.py`](vectors/gen_update.py) |
 | [`export.md`](export.md) | The evidence export: a file an auditor can check without SpaceGoat's software, and the checks a verifier runs |
 | [`vectors/export/`](vectors/export/) | Ten export files, four valid (one plain, one with redacted personal data, one with a declared gap, one with a reset) and six each broken in one way, and the expected result for each in `expected.json` |
 | [`verify/spacegoat_verify.py`](verify/spacegoat_verify.py) | A reference verifier for exports in one file of standard-library Python, written from these documents alone; see [`verify/README.md`](verify/README.md) |
@@ -35,3 +37,17 @@ That key is deliberately absent from the header; never register it anywhere real
 The files are built by `hub/tests/export_vectors.rs` from fixed values only (times, nonces, UUIDs), so the suite rebuilds every file and compares it byte for byte with the one here.
 
 The addresses in the vectors are documentation ranges (`192.0.2.0/24`, and hardware addresses `00-00-5E-00-53-xx`, RFC 7042); the names are under `.example`.
+
+The vectors of `update.md` sign release manifests with the two published test keys above: `vector-key-1` stands for the release key `test-release-primary` and `vector-key-2` for `test-release-backup`.
+A **third published test key**, whose 32 private bytes are 64, 65, 66, ... 95, signs the manifests a device must refuse because it does not embed the signer's key.
+Never register any of the three anywhere real.
+
+`update.json` holds:
+
+- `keys`: the two public keys a test build embeds, by key id.
+- `unknownSigner`: the public key of the third test key, which no device embeds.
+- `envelopes`: named envelopes, each with exactly one of `envelopeText` and `envelopeHex`. The bytes a device receives are the UTF-8 encoding of `envelopeText`, so the malformed ones (a duplicate key, a float, a byte order mark) carry their defect byte for byte; an envelope whose bytes are not valid UTF-8 is given instead as `envelopeHex`, those exact bytes in lowercase hex.
+- `cases`: an envelope by name, a device (`family`, `model`, `format`, the `artifact.format` its model installs, `confirmed`, `trying`, `lastFailed`, `null` when empty) and the result of section 4 of `update.md`. A case may carry its own `keys`, which replace the top-level `keys` as the two keys that device embeds; `small-order-embedded-key` uses it to embed a key of small order.
+- `artifacts`: the bytes received for a named envelope's file, and whether the file checks of section 4 give `ok` or `bad_artifact`.
+
+`python3 vectors/gen_update.py > vectors/update.json` rebuilds the file byte for byte; it needs the `cryptography` package, which no device and no checker uses.

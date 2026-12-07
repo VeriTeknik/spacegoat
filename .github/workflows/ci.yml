@@ -42,6 +42,16 @@ jobs:
         run: python3 -m unittest spec/verify/test_verify.py
       - name: Reference verifier agrees with every export vector
         run: python3 spec/verify/spacegoat_verify.py --self-test spec/vectors/export
+      # The release checker is standard-library Python too. Only its regeneration test needs the cryptography
+      # package (gen_update.py signs the vectors), pinned here. The runner's python3 is marked externally managed
+      # (PEP 668), so a --user install needs --break-system-packages; it touches only this runner's user site.
+      # SPACEGOAT_REQUIRE_REGEN=1 makes that test fail instead of skip, so CI proves update.json rebuilds byte for byte.
+      - name: Install the vector generator's dependency
+        run: python3 -m pip install --user --break-system-packages 'cryptography==50.0.2'
+      - name: Release checker agrees with every update vector
+        env:
+          SPACEGOAT_REQUIRE_REGEN: "1"
+        run: python3 -m unittest -v spec/verify/test_update.py
 
   core:
     name: Display device core
