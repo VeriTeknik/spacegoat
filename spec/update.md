@@ -197,7 +197,7 @@ The state of a partition is not evidence either. Only the marker, written after 
 - Otherwise (a power cut before the boot target changed), it empties `trying`, leaves `lastFailed` as it is, and reports `lastResult` `none`.
 
 A device decides from the evidence of the table above; it never infers a rollback from `trying` alone.
-For both formats, a power cut after the switch returns and before the marker is written can leave one failed trial unrecorded, so that release may be tried once more: the rule errs toward retrying, never toward recording a failure that did not happen.
+For both formats, a power cut after the switch returns and before the marker is written leaves that failed trial unrecorded, and the release may be tried again. Each such cut costs one more trial; only a cut that lands in that window on every attempt keeps a broken release in trial, and a person with that control of the device's power can reflash it anyway. The rule errs toward retrying, never toward recording a failure that did not happen.
 `confirmed` does not change in either case.
 The previous image is the one already in the device; it is not downloaded again, and a rollback is not an exception to step 7 of section 4.
 
