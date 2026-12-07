@@ -1,0 +1,116 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * For the tests only, never on a device: a stand-in for RAUC that keeps the two slots as files in one directory, so
+ * that tests/update_app_test.py can play the device's starts. `running` names the running slot (the test writes it
+ * when it "starts" the device); install copies the bundle to `slot-<name>` of the other slot; the boot target goes to
+ * `boot-target`; mark-good writes `good`; a restart writes `restart`. Every call is appended to `calls`, in order.
+ * A file `fail-install` or `fail-boot-target` makes that call fail.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "update_rauc.h"
+
+static char dir[256];
+
+static void path_of(char *out, size_t cap, const char *name) { snprintf(out, cap, "%s/%s", dir, name); }
+
+static void note(const char *what, const char *arg) {
+  char path[512];
+  FILE *f;
+  path_of(path, sizeof path, "calls");
+  f = fopen(path, "a");
+  if (!f) return;
+  fprintf(f, "%s%s%s\n", what, arg ? " " : "", arg ? arg : "");
+  fclose(f);
+}
+
+static int present(const char *name) {
+  char path[512];
+  path_of(path, sizeof path, name);
+  return access(path, F_OK) == 0;
+}
+
+static int put(const char *name, const char *text) {
+  char path[512];
+  FILE *f;
+  path_of(path, sizeof path, name);
+  f = fopen(path, "w");
+  if (!f) return -1;
+  fputs(text, f);
+  return fclose(f) == 0 ? 0 : -1;
+}
+
+static int running_slot(void *ctx, char out[SG_UPD_SLOT_MAX]) {
+  char path[512];
+  FILE *f;
+  size_t n;
+  (void)ctx;
+  path_of(path, sizeof path, "running");
+  f = fopen(path, "r");
+  if (!f) return -1;
+  n = fread(out, 1, SG_UPD_SLOT_MAX - 1, f);
+  fclose(f);
+  out[n] = 0;
+  while (n && (out[n - 1] == '\n')) out[--n] = 0;
+  return sg_upd_slot_ok(out) ? 0 : -1;
+}
+
+static int install(void *ctx, const char *source, char slot_out[SG_UPD_SLOT_MAX]) {
+  char running[SG_UPD_SLOT_MAX], path[512], buf[4096], target[64];
+  FILE *in, *out;
+  size_t n;
+  if (running_slot(ctx, running) != 0) return -1;
+  snprintf(slot_out, SG_UPD_SLOT_MAX, "%s", strcmp(running, "rootfs.0") == 0 ? "rootfs.1" : "rootfs.0");
+  note("install", slot_out);
+  if (present("fail-install")) return -1;
+  snprintf(target, sizeof target, "slot-%s", slot_out);
+  path_of(path, sizeof path, target);
+  in = fopen(source, "rb");
+  out = fopen(path, "wb");
+  if (!in || !out) {
+    if (in) fclose(in);
+    if (out) fclose(out);
+    return -1;
+  }
+  while ((n = fread(buf, 1, sizeof buf, in)) > 0) fwrite(buf, 1, n, out);
+  fclose(in);
+  return fclose(out) == 0 ? 0 : -1;
+}
+
+static int set_boot_target(void *ctx, const char *slot) {
+  (void)ctx;
+  note("boot-target", slot);
+  if (present("fail-boot-target")) return -1;
+  return put("boot-target", slot);
+}
+
+static int mark_good(void *ctx) {
+  char running[SG_UPD_SLOT_MAX];
+  if (running_slot(ctx, running) != 0) return -1;
+  note("mark-good", running);
+  return put("good", running);
+}
+
+static int restart(void *ctx) {
+  (void)ctx;
+  note("restart", NULL);
+  return put("restart", "");
+}
+
+int sg_upd_platform_open(sg_upd_platform *p, const char *where) {
+  if (!where || strlen(where) >= sizeof dir) return -1;
+  snprintf(dir, sizeof dir, "%s", where);
+  p->ctx = NULL;
+  p->running_slot = running_slot;
+  p->install = install;
+  p->set_boot_target = set_boot_target;
+  p->mark_good = mark_good;
+  p->restart = restart;
+  return 0;
+}
+
+void sg_upd_platform_close(sg_upd_platform *p) { (void)p; }

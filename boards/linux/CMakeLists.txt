@@ -73,10 +73,15 @@ target_compile_options(shots PRIVATE -Wall -Wextra -Werror -Wshadow)
 
 find_package(CURL REQUIRED)
 find_package(Threads REQUIRED)
-add_library(sg_board STATIC src/store.c src/hub.c src/app.c src/press.c src/config.c src/net_address.c)
+# The signed requests to the hub service: the display's and the updater's.
+add_library(sg_hub STATIC src/hub.c)
+target_include_directories(sg_hub PUBLIC src)
+target_compile_options(sg_hub PRIVATE -Wall -Wextra -Werror -Wshadow)
+target_link_libraries(sg_hub PUBLIC sg_core CURL::libcurl)
+add_library(sg_board STATIC src/store.c src/app.c src/press.c src/config.c src/net_address.c)
 target_include_directories(sg_board PUBLIC src)
 target_compile_options(sg_board PRIVATE -Wall -Wextra -Werror -Wshadow)
-target_link_libraries(sg_board PUBLIC sg_core sg_ui sg_setup_form CURL::libcurl Threads::Threads)
+target_link_libraries(sg_board PUBLIC sg_core sg_hub sg_ui sg_setup_form CURL::libcurl Threads::Threads)
 
 add_executable(store_test tests/store_test.c)
 target_link_libraries(store_test sg_board)
@@ -126,6 +131,35 @@ target_compile_options(update_flow_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 add_executable(update_state_test tests/update_state_test.c)
 target_link_libraries(update_state_test sg_update_flow)
 target_compile_options(update_state_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+# The two release public keys the updater embeds (spec/update.md section 11), decoded from their text at build time;
+# text that is not canonical, a key of small order or a mixed set stops the build (cmake/release-keys.cmake). The
+# default is the published test pair: a production build names its own file.
+set(SG_RELEASE_KEYS "${CMAKE_CURRENT_SOURCE_DIR}/release-keys/test.keys" CACHE FILEPATH "release public keys, one `<id> ed25519:<base64url>` per line")
+set(SG_RELEASE_KEYS_H ${CMAKE_CURRENT_BINARY_DIR}/release-keys/sg_release_keys.h)
+add_custom_command(OUTPUT ${SG_RELEASE_KEYS_H}
+  COMMAND ${CMAKE_COMMAND} -DIN=${SG_RELEASE_KEYS} -DOUT=${SG_RELEASE_KEYS_H} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/release-keys.cmake
+  DEPENDS ${SG_RELEASE_KEYS} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/release-keys.cmake VERBATIM)
+add_custom_target(sg_release_keys DEPENDS ${SG_RELEASE_KEYS_H})
+set(SG_UPDATE_SRC src/update_main.c src/config.c src/press.c ${ROOT}/boards/common/sg_strings.c)
+# The updater with a stand-in for RAUC, for tests/update_app_test.py only: never installed.
+add_executable(sg-update-standin ${SG_UPDATE_SRC} tests/update_standin.c)
+add_dependencies(sg-update-standin sg_release_keys)
+target_include_directories(sg-update-standin PRIVATE src ${ROOT}/boards/common ${CMAKE_CURRENT_BINARY_DIR}/release-keys)
+target_compile_definitions(sg-update-standin PRIVATE SG_UPDATE_STANDIN)
+target_link_libraries(sg-update-standin sg_update_flow sg_hub)
+target_compile_options(sg-update-standin PRIVATE -Wall -Wextra -Werror -Wshadow)
+# The updater itself: Linux, RAUC over D-Bus (sd-bus).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(SYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
+  add_executable(sg-update ${SG_UPDATE_SRC} src/update_rauc.c)
+  add_dependencies(sg-update sg_release_keys)
+  target_include_directories(sg-update PRIVATE src ${ROOT}/boards/common ${CMAKE_CURRENT_BINARY_DIR}/release-keys)
+  target_link_libraries(sg-update sg_update_flow sg_hub PkgConfig::SYSTEMD)
+  target_compile_options(sg-update PRIVATE -Wall -Wextra -Werror -Wshadow)
+  target_compile_definitions(sg-update PRIVATE _GNU_SOURCE)
+endif()
 
 # For the tests only, not installed: the hub requests timed on their own (tests/silent_lookup_test.py).
 add_executable(hub_probe tests/hub_probe.c)
