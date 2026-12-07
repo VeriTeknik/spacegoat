@@ -149,7 +149,7 @@ The display's own overlay goes in `/boot/firmware/config.txt` as its maker says 
 ## The setup network
 
 For a device with no keyboard, with or without a cable: the device opens a short-lived WiFi network of its own, and a phone that joins it is shown one form for the name and password of the network the device should use ([`spec/device.md`](../../spec/device.md), section 5).
-Optional, and it needs NetworkManager, `nft` and polkit (Raspberry Pi OS Bookworm has them):
+Optional, and it needs NetworkManager, hostapd, dnsmasq, `nft`, `iw` and polkit (on Raspberry Pi OS Bookworm: `sudo apt install hostapd`; the rest is there, and hostapd's own service stays off):
 
 ```
 sudo sh deploy/install.sh https://hub.example --with-setup
@@ -157,21 +157,43 @@ sudo systemctl enable --now spacegoat-setup
 sudo systemctl restart spacegoat-display
 ```
 
+On a Raspberry Pi restart the machine once after the first install: see "The wireless driver" below.
+
 1. At the device, hold for five seconds and choose "WiFi setup". (A device that starts with no cable and no saved WiFi opens it by itself, once, after it has seen for half a minute that it is on no network; a saved WiFi, from an earlier setup or from Raspberry Pi Imager, is waited for five minutes first.)
 2. The screen shows the network's name, its password and a QR code. Join it with a phone: the form opens by itself, or at `http://10.97.83.1/`.
 3. Enter the network's name and password. The device leaves its setup network and tries yours; its screen says how that went, and names the network it joined. If it could not join, nothing is saved, what was saved before is as it was, the setup network comes back and the form says so.
 
 - It closes after fifteen minutes, when you choose "Cancel", when the network was joined, or when the display program stops (while a network is being tried, up to about a minute, that is noticed only afterwards; the setup network is not reopened without a display).
-- While it is open the device asks the hub service nothing and shows no status, cable or no cable. On a board with one radio (a Raspberry Pi 3) the WiFi it was on is dropped for that time and comes back by itself afterwards.
-- The setup service (`sg-setup`) is a program of its own under its own user, not root. It asks NetworkManager for what it needs, and a polkit rule gives that user leave for it: bring networks up and down, open a WPA2 shared network, scan, and save a network. NetworkManager has no narrower leave than these: the one for saving is leave to change, delete and read any network saved on the machine, its password included, and the one for bringing networks up and down is leave to take the machine off its network. That is what a fault in `sg-setup` could reach, and why it is a program of its own that takes two form fields and nothing else. The device's key, its configuration and the card service's secrets are hidden from it by its unit.
+- While it is open the device asks the hub service nothing and shows no status, cable or no cable. The radio is taken from NetworkManager for that time, so the WiFi the device was on is dropped, and comes back by itself afterwards.
+- The setup network has the same name each time and a new password each time. A phone that joined it once remembers the old password: forget the network on the phone before joining again, or the phone says it cannot join.
+
+**Who does what.**
+
+- `sg-setup` is a program of its own under its own user, not root. It decides when the network opens, serves the form, and has NetworkManager join and save the network you entered. A polkit rule gives its user leave for that. NetworkManager has no narrower leave than these: the one for saving is leave to change, delete and read any network saved on the machine, its password included, and the one for bringing networks up and down is leave to take the machine off its network. That is what a fault in `sg-setup` could reach, and why it is a program of its own that takes two form fields and nothing else.
+- The access point itself is opened by a unit that runs as root, `spacegoat-setup-ap.service` (the script `deploy/setup-ap`): hostapd, addresses and name resolution for what joins, and a fence of packet rules. `sg-setup` may start and stop that one unit and no other; it hands it the network's name and password in a file only the two of them read (the unit reads it as a member of `sg-setup`'s group, not by a privilege that reads every file), and the unit reads it once, checks both again and takes nothing else from anywhere. That file is there for as long as the setup network is open and is removed when it closes. The unit is stopped when `sg-setup` stops, and `sg-setup` stops it when it starts, so a setup network is not left on the air by a service that was restarted; apart from that it ends by itself after seventeen minutes. If the access point ends by itself, `sg-setup` closes the setup network and the screen says so.
+- The device's key, its configuration and the card service's secrets are hidden from both by their units.
+
+**What is around the setup network.**
+
+- A phone on it reaches the form, DNS and DHCP on the device and nothing else: not the cable the device may be plugged into, not the internet, not another port of the device. The rules are by interface, not by address, and they stand before anything is on the air; when the network closes the access point goes off the air first and the rules after. If the rules cannot be put up the network is not opened, and `sg-setup` serves nothing until the unit says they stand. When it closes the radio is also taken down by itself, whatever became of the access point.
+- What a phone on it can still learn about the device: its hardware address and its link-local IPv6 address (address resolution is not packet traffic the rules see), and nothing that is served.
+- A machine with two wireless interfaces: the setup network takes the first one the kernel names, which may be the one the device is on.
+- Phones on it are kept from each other (`ap_isolate`). A program running on the device itself is not served the form.
+- It announces WPA2-PSK and nothing else. NetworkManager's own access point is not used: it announces WPA2-PSK-SHA256 beside WPA2-PSK whatever its profile says, and on the radios this was tried on phones did not get through.
+- Every name resolves to the device inside the setup network only (the unit's own dnsmasq, bound to that interface).
+- No password is put on a command line: the setup network's own goes to hostapd in a file root alone reads, removed once hostapd has it; yours goes to NetworkManager in a file only the service's user reads, removed at once, every byte as you typed it. hostapd writes to the system's log which station came and whether it got through.
 - The network you enter is saved by NetworkManager as `spacegoat-wifi`, once it was joined; the one a previous setup saved is removed after that. Networks saved by other means (Raspberry Pi Imager, `nmcli`) are left as they are, and NetworkManager goes on choosing among all of them.
-- No password is put on a command line or in a log: it is handed to NetworkManager in a file only the service's user can read, removed at once, every byte as you typed it. The setup network's own password is new each time and is not saved.
-- A phone on the setup network reaches the form, DNS and DHCP on the device and nothing else: a rule NetworkManager applies when that network comes up (`/etc/NetworkManager/dispatcher.d/90-spacegoat-setup`) drops the rest, including the route to the cable. The rule is by interface, not by address, so a phone that gives itself another address gains nothing. If the rules cannot be put in place the hook takes the setup network down, and the service does not serve its form until the hook says they stand. Phones on the setup network are kept from each other where the radio supports it (`ap-isolation`). A program running on the device itself is not served the form.
-- Every name resolves to the device inside a network this machine shares (`/etc/NetworkManager/dnsmasq-shared.d/spacegoat-setup.conf`). That file applies to any network NetworkManager shares from this machine, not only this one.
-- On a Raspberry Pi 3 the same hook takes one of the two ways NetworkManager announces for proving the password (WPA2-PSK-SHA256) off the access point once it is up: the Pi's radio does not put it on the air, and a phone that sees the two disagree cannot join. The password and the cipher are unchanged. A phone that tries in the first second may have to try again.
-- The setup network is `10.97.83.1/24`. A device whose own network uses those addresses cannot use it.
-- `install.sh` installs the setup network's files only when it is given `--with-setup`; give it again when you install a newer build. To remove it: `systemctl disable --now spacegoat-setup`, then delete `/usr/local/bin/sg-setup`, the unit, `/etc/polkit-1/rules.d/49-spacegoat-setup.rules`, `/etc/NetworkManager/dnsmasq-shared.d/spacegoat-setup.conf`, the two `90-spacegoat-setup` entries under `/etc/NetworkManager/dispatcher.d`, and the user `spacegoat-setup`.
+- The setup network is `10.97.83.1/24`, on channel 6. A device whose own network uses those addresses cannot use it.
 - There is no TLS on the form: what you type is protected by the setup network's WPA2, whose password is on the device's screen. Someone who can see the screen and is in radio range can read it.
+
+**The wireless driver.**
+On the radios of the Raspberry Pi (driver `brcmfmac`) the firmware takes a joining phone's handshake on itself and gets it wrong for an access point: the phone associates and is gone within seconds.
+The installer writes `/etc/modprobe.d/spacegoat-brcmfmac.conf` (`options brcmfmac feature_disable=0x82000`), which turns that off; it takes effect when the driver is next loaded, so restart once.
+The cost: with it the device may not be able to join a network that offers WPA3 only (WPA2 and mixed networks are not affected). A narrower value that keeps WPA3 was not tried.
+Remove the file and restart to undo it; the setup network then opens, and a phone cannot join it.
+
+- `install.sh` installs the setup network's files only when it is given `--with-setup`; give it again when you install a newer build. To remove it: `systemctl disable --now spacegoat-setup`, then delete `/usr/local/bin/sg-setup`, `/usr/local/lib/spacegoat/setup-ap`, the two units, `/etc/polkit-1/rules.d/49-spacegoat-setup.rules`, `/etc/modprobe.d/spacegoat-brcmfmac.conf` and the user `spacegoat-setup`.
+- Tried on a Raspberry Pi 4 (BCM43455) with an iPhone, from the device's own touch screen: joined by QR, the form opened by itself, the network entered was joined, named on the screen and saved; and with a second device as a client: joined, an address, names resolving to the device, everything taken down afterwards. On a Raspberry Pi 3 (BCM43438) with a second device as a client: the same. An earlier version, with NetworkManager's access point, was tried on that Raspberry Pi 3 with an iPhone; this one was not yet tried there with a phone, and on neither with an Android phone.
 
 ## Known limits
 

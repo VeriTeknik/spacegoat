@@ -2,15 +2,15 @@
 /*
  * sg-setup: the setup network of a Linux display device (spec/device.md section 5).
  *
- * A program of its own, under its own user, never root. It asks NetworkManager (through nmcli) to open a short-
- * lived WPA2 network, serves the one form on that network's own address, and has NetworkManager save the network
- * a person entered. It holds no device key and cannot read one.
+ * A program of its own, under its own user, never root. It has a small root unit (deploy/setup-ap) open a short-
+ * lived WPA2 network, serves the one form on that network's own address, and has NetworkManager (through nmcli)
+ * join and save the network a person entered. It holds no device key and cannot read one.
  *
  * It opens the network only when the display says `open`, and only while the display is connected: a network whose
  * password no screen shows is not opened. What it would open by itself (no saved network and no cable) it asks
  * the display for (`want`).
  *
- *   sg-setup [runtime-dir] [display-user] [nmcli] [hook-file]
+ *   sg-setup [runtime-dir] [display-user] [nmcli] [ok-file] [systemctl] [address]
  */
 #include <arpa/inet.h>
 #include <errno.h>
@@ -33,7 +33,7 @@
 
 #include "setup_form.h"
 
-#define AP_PROFILE "spacegoat-setup"
+#define AP_UNIT "spacegoat-setup-ap.service"
 #define NEW_PROFILE "spacegoat-wifi-new"
 #define KEPT_PROFILE "spacegoat-wifi"
 #define CONNS 4
@@ -50,8 +50,12 @@ typedef struct {
 } conn;
 
 static const char *nmcli = "/usr/bin/nmcli";
-/* Written by the root hook once its rules stand around the setup network, removed by it when the network goes. */
-static const char *hook_file = "/run/spacegoat-setup-hook.ok";
+static const char *systemctl = "/usr/bin/systemctl";
+/* The setup network's own address on this machine; the root unit that opens the network gives it this one. */
+static const char *address = "10.97.83.1";
+/* Written by the root unit that opens the access point, once its rules stand around the setup network and the
+ * network is up; removed by it when the network goes. */
+static const char *hook_file = "/run/spacegoat-setup-ap/ok";
 static const char *run_dir;
 static sg_setup_state state;
 static char token[SG_SETUP_TOKEN_LEN + 1], own[INET_ADDRSTRLEN], wifi_dev[32];
@@ -82,7 +86,7 @@ static uint64_t mono_ms(void) {
  * to `out` when given. Returns its exit status, or -1. Nothing a person typed is ever part of a command line that
  * carries a secret: passwords go in a file only this user can read (see `secret_file`).
  */
-static int nm(const char *const args[], char *out, size_t cap, unsigned timeout_s) {
+static int run_tool(const char *tool, const char *const args[], char *out, size_t cap, unsigned timeout_s) {
   const char *argv[40];
   char *const env[] = {"LC_ALL=C", "PATH=/usr/bin:/bin", NULL};
   int pipefd[2], status = -1, n = 0, i;
@@ -90,7 +94,7 @@ static int nm(const char *const args[], char *out, size_t cap, unsigned timeout_
   uint64_t until = mono_ms() + (uint64_t)timeout_s * 1000u;
   pid_t pid;
   if (out && cap) out[0] = 0;
-  argv[n++] = nmcli;
+  argv[n++] = tool;
   for (i = 0; args[i]; i++) {
     if (n >= 39) return -1; /* never a command with its end cut off */
     argv[n++] = args[i];
@@ -108,7 +112,7 @@ static int nm(const char *const args[], char *out, size_t cap, unsigned timeout_
     dup2(null, 0);
     dup2(pipefd[1], 1);
     dup2(null, 2); /* what nmcli complains about may name a network; it is not logged */
-    execve(nmcli, (char *const *)argv, env);
+    execve(tool, (char *const *)argv, env);
     _exit(127);
   }
   close(pipefd[1]);
@@ -136,6 +140,8 @@ static int nm(const char *const args[], char *out, size_t cap, unsigned timeout_
   close(pipefd[0]);
   return status == -1 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
+
+static int nm(const char *const args[], char *out, size_t cap, unsigned timeout_s) { return run_tool(nmcli, args, out, cap, timeout_s); }
 
 /* A file only this user can read, holding one secret in the form nmcli's `passwd-file` takes. */
 static int secret_file(char *path, size_t cap, const char *secret) {
@@ -191,7 +197,7 @@ static int has_saved_wifi(void) {
   for (line = out; line && *line; line = next) {
     next = strchr(line, '\n');
     if (next) *next++ = 0;
-    if (strncmp(line, "802-11-wireless:", 16) == 0 && strcmp(line + 16, AP_PROFILE) != 0 && strcmp(line + 16, NEW_PROFILE) != 0) return 1;
+    if (strncmp(line, "802-11-wireless:", 16) == 0 && strcmp(line + 16, NEW_PROFILE) != 0) return 1;
   }
   return 0;
 }
@@ -262,50 +268,52 @@ static void http_close(void) {
 }
 
 /* Takes the setup network down. NetworkManager goes back to the network it knew by itself. */
+/*
+ * The access point itself is opened by a unit that runs as root (deploy/setup-ap): hostapd, a fence of packet
+ * rules, addresses and name resolution for what joins. This program hands it the network's name and password in a
+ * file only the two of them read, starts it, and stops it; it never touches the radio itself.
+ */
 static void ap_down(void) {
-  const char *args[] = {"connection", "down", "id", AP_PROFILE, NULL};
+  const char *args[] = {"stop", AP_UNIT, NULL};
+  char path[128];
   http_close();
-  (void)nm(args, NULL, 0, 15);
-  forget(AP_PROFILE);
+  (void)run_tool(systemctl, args, NULL, 0, 30);
+  if ((size_t)snprintf(path, sizeof path, "%s/ap-request", run_dir) < sizeof path) unlink(path);
   own[0] = 0;
 }
 
 static int ap_up(void) {
-  const char *add[] = {"connection", "add", "save", "no", "type", "wifi", "ifname", wifi_dev, "con-name", AP_PROFILE, "autoconnect", "no",
-                       "802-11-wireless.ssid", state.name, "802-11-wireless.mode", "ap", "802-11-wireless.band", "bg",
-                       /* What joins it talks to this device, not to the other phones on it. */
-                       "802-11-wireless.ap-isolation", "1",
-                       "ipv4.method", "shared", "ipv4.addresses", "10.97.83.1/24", "ipv6.method", "disabled", "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.proto", "rsn",
-                       "wifi-sec.pairwise", "ccmp", "wifi-sec.group", "ccmp",
-                       /* Management frame protection off: with it advertised, the radio of a Raspberry Pi 3 in access
-                        * point mode lets no phone in. The network lives minutes and carries one form. */
-                       "wifi-sec.pmf", "1", NULL};
-  const char *show[] = {"-t", "-f", "IP4.ADDRESS", "device", "show", wifi_dev, NULL};
-  char path[128], out[256], *slash, *colon;
-  const char *up[] = {"--wait", "20", "connection", "up", "id", AP_PROFILE, "passwd-file", path, NULL};
+  const char *args[] = {"start", AP_UNIT, NULL};
+  char path[128];
   struct sockaddr_in addr;
   int fd, yes = 1, ok;
-  forget(AP_PROFILE);
-  if (nm(add, NULL, 0, 15) != 0 || secret_file(path, sizeof path, state.password) != 0) {
-    forget(AP_PROFILE);
-    return -1;
-  }
-  ok = nm(up, NULL, 0, 25) == 0;
+  uint64_t until;
+  if ((size_t)snprintf(path, sizeof path, "%s/ap-request", run_dir) >= sizeof path) return -1;
   unlink(path);
-  if (!ok || nm(show, out, sizeof out, 10) != 0) {
+  fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (fd < 0) return -1;
+  /* This user and its group, which the access point's unit is given and nothing else is in: that unit reads the
+   * request as a member, not by a privilege that reads every file on the machine. */
+  ok = fchmod(fd, 0640) == 0 && dprintf(fd, "%s\n%s\n", state.name, state.password) > 0;
+  close(fd);
+  if (!ok || run_tool(systemctl, args, NULL, 0, 30) != 0) {
     ap_down();
     return -1;
   }
-  /* "IP4.ADDRESS[1]:10.97.83.1/24" */
-  colon = strchr(out, ':');
-  slash = colon ? strchr(colon, '/') : NULL;
+  /* Not open until the unit says its rules stand and the network is up: without that word nothing is served, and
+   * the unit is stopped again. */
+  until = mono_ms() + 20000u;
+  while (access(hook_file, F_OK) != 0) {
+    struct timespec nap = {0, 100000000};
+    if (mono_ms() >= until) {
+      ap_down();
+      fprintf(stderr, "sg-setup: the setup network did not come up with its rules in place; it was not opened\n");
+      return -1;
+    }
+    nanosleep(&nap, NULL);
+  }
+  snprintf(own, sizeof own, "%s", address);
   memset(&addr, 0, sizeof addr);
-  if (!slash || (size_t)(slash - colon - 1) >= sizeof own) {
-    ap_down();
-    return -1;
-  }
-  memcpy(own, colon + 1, (size_t)(slash - colon - 1));
-  own[slash - colon - 1] = 0;
   addr.sin_family = AF_INET;
   addr.sin_port = htons(80);
   fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -316,23 +324,21 @@ static int ap_up(void) {
     ap_down();
     return -1;
   }
-  /* Not open until the rules stand that keep what joins it away from everything but the form: the hook that
-   * NetworkManager runs as root says so, and without its word the network is taken down again. */
-  {
-    uint64_t until = mono_ms() + 5000u;
-    while (access(hook_file, F_OK) != 0) {
-      struct timespec nap = {0, 100000000};
-      if (mono_ms() >= until) {
-        close(fd);
-        ap_down();
-        fprintf(stderr, "sg-setup: the rules around the setup network are not in place; it was not opened\n");
-        return -1;
-      }
-      nanosleep(&nap, NULL);
-    }
-  }
   http_fd = fd;
   return 0;
+}
+
+/* After the access point is gone the radio goes back to NetworkManager; a network can be joined once it has it. */
+static void wait_for_radio(void) {
+  static const char *const args[] = {"-t", "-f", "TYPE,STATE", "device", NULL};
+  uint64_t until = mono_ms() + 15000u;
+  char out[1024];
+  for (;;) {
+    struct timespec nap = {0, 500000000};
+    if (nm(args, out, sizeof out, 10) == 0 && strstr(out, "wifi:") && !strstr(out, "wifi:unmanaged") && !strstr(out, "wifi:unavailable")) return;
+    if (mono_ms() >= until) return;
+    nanosleep(&nap, NULL);
+  }
 }
 
 static int random_text(char *out, size_t len, const char *alphabet, unsigned usable) {
@@ -375,7 +381,7 @@ static void open_setup(const char *suffix) {
   }
   scan();
   if (ap_up() != 0) {
-    fprintf(stderr, "sg-setup: NetworkManager did not open the setup network\n");
+    fprintf(stderr, "sg-setup: the setup network could not be opened\n");
     close_setup(SG_SETUP_UNAVAILABLE);
     return;
   }
@@ -437,6 +443,7 @@ static void join(void) {
   state.phase = SG_SETUP_TRYING;
   tell();
   ap_down();
+  wait_for_radio();
   if (nm(has_pass ? add_psk : add_open, said, sizeof said, 15) == 0 && added_uuid(said, uuid) == 0 &&
       (!has_pass || secret_file(path, sizeof path, pending.pass) == 0)) {
     joined = nm(has_pass ? up_psk : up_open, NULL, 0, JOIN_WAIT_S + 5) == 0;
@@ -619,6 +626,8 @@ int main(int argc, char **argv) {
   if (!run_dir || !run_dir[0] || strchr(run_dir, ':')) run_dir = "/run/spacegoat-setup";
   if (argc > 3) nmcli = argv[3];
   if (argc > 4) hook_file = argv[4];
+  if (argc > 5) systemctl = argv[5];
+  if (argc > 6) address = argv[6];
   pw = getpwnam(display_user);
   if (!pw) {
     fprintf(stderr, "sg-setup: there is no user %s\n", display_user);
@@ -637,7 +646,10 @@ int main(int argc, char **argv) {
     return 2;
   }
   /* Whatever an earlier life of this program left open is closed before anything else. */
-  forget(AP_PROFILE);
+  {
+    const char *stop[] = {"stop", AP_UNIT, NULL};
+    (void)run_tool(systemctl, stop, NULL, 0, 30);
+  }
   forget(NEW_PROFILE);
   started_ms = mono_ms();
   state.phase = SG_SETUP_CLOSED;
@@ -696,6 +708,13 @@ int main(int argc, char **argv) {
     if (display_fd < 0 && (state.phase == SG_SETUP_OPEN || state.phase == SG_SETUP_TRYING)) {
       fprintf(stderr, "sg-setup: the display went away; the setup network closes\n");
       close_setup(SG_SETUP_CLOSED);
+    }
+
+    /* The access point's own word that it is up: when that is gone it has ended by itself (the radio was pulled,
+     * hostapd died), and a screen is not left showing the password of a network that is not there. */
+    if (state.phase == SG_SETUP_OPEN && access(hook_file, F_OK) != 0) {
+      fprintf(stderr, "sg-setup: the access point ended by itself; the setup network closes\n");
+      close_setup(SG_SETUP_UNAVAILABLE);
     }
 
     if (state.phase == SG_SETUP_OPEN) {
