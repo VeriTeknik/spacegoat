@@ -23,6 +23,12 @@ Group=sg-update
 # directory stays the display's. The updater signs its requests as the device (spec/update.md section 7).
 LoadCredential=seed:/var/lib/spacegoat-display/seed
 LoadCredential=device_id:/var/lib/spacegoat-display/device_id
+# Before pairing the display has written neither file, and a missing LoadCredential= source fails the whole unit
+# (status 243/CREDENTIALS): the start-up rule would then never run on an unpaired device. A SetCredential= of the
+# same name is what systemd hands over when the file cannot be read; "-" is no seed and no device id, so the updater
+# runs, says it has no identity and asks nothing of the hub service. Tried on the QEMU test image (images/README.md).
+SetCredential=seed:-
+SetCredential=device_id:-
 # What lasts until the device starts again; kept between runs.
 RuntimeDirectory=spacegoat-update
 RuntimeDirectoryMode=0700
