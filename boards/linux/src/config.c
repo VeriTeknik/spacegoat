@@ -15,13 +15,14 @@ static char *trim(char *s) {
   return s;
 }
 
-/* `line` starts with `key`, as a key: only spaces or tabs, then `=`, after it. */
-static int is_key(const char *line, const char *key) {
-  size_t n = strlen(key);
-  while (*line == ' ' || *line == '\t') line++;
-  if (strncmp(line, key, n) != 0) return 0;
-  for (line += n; *line == ' ' || *line == '\t'; line++) {}
-  return *line == '=';
+/* The `len` bytes at `line` start with `key`, as a key: spaces or tabs before it, and only spaces or tabs, then `=`,
+ * after it. Read in the line itself, however long: a key behind more spaces than a line can hold is still the key. */
+static int is_key(const char *line, size_t len, const char *key) {
+  size_t n = strlen(key), i = 0;
+  while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
+  if (len - i < n || memcmp(line + i, key, n) != 0) return 0;
+  for (i += n; i < len && (line[i] == ' ' || line[i] == '\t'); i++) {}
+  return i < len && line[i] == '=';
 }
 
 int sg_config_parse(const char *text, size_t len, sg_settings *config) {
@@ -44,9 +45,7 @@ int sg_config_parse(const char *text, size_t len, sg_settings *config) {
     if (n >= sizeof line) {
       /* A line longer than a line can be is dropped whole, and only it. A views line dropped is still a views line
        * that the device does not read: it is kept empty, and the loop says so. */
-      memcpy(line, text + at, sizeof line - 1);
-      line[sizeof line - 1] = 0;
-      if (is_key(line, "views")) {
+      if (is_key(text + at, n, "views")) {
         config->views[0] = 0;
         config->have_views = 1;
       }
