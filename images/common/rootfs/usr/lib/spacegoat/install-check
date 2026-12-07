@@ -6,10 +6,16 @@
 #   - the bundle's counter ([meta.spacegoat] counter=, signed with the manifest) is a counter of spec/update.md
 #     section 2 and equals the counter the bundle's own image embeds (etc/spacegoat/image in rootfs.img);
 #   - it is above the device's `confirmed` and above its `lastFailed` when one is stored
-#     (/data/spacegoat/update/state, written by sg-update; section 5).
+#     (/data/spacegoat/update/state, written by sg-update; section 5);
+#   - it is the counter of the release sg-update judged (spec/update.md section 4), which sg-update writes just before
+#     it calls RAUC to /run/spacegoat-update/installing: a regular file of sg-update's, 0600, one counter and a newline.
+#     Only sg-update may call RAUC, and only sg-update can write that file, so a bundle whose own counter is not the
+#     manifest's is refused before any slot is written.
 # Anything it cannot read refuses. A refusal exits 10 or more with one line on stderr, which RAUC reports.
 set -u
 state_file=${SG_STATE_FILE:-/data/spacegoat/update/state}
+judged_file=${SG_INSTALLING_FILE:-/run/spacegoat-update/installing}
+judged_owner=${SG_INSTALLING_OWNER:-sg-update}
 
 refuse() {
   echo "spacegoat install-check: $1" >&2
@@ -53,6 +59,13 @@ embedded=$(unsquashfs -cat "$RAUC_BUNDLE_MOUNT_POINT/rootfs.img" etc/spacegoat/i
 embedded_counter=$(printf '%s\n' "$embedded" | sed -n 's/^counter=//p')
 [ "$(printf '%s\n' "$embedded" | grep -c '^counter=')" = 1 ] && [ "$embedded_counter" = "$counter" ] ||
   refuse "the bundle says counter $counter, its image embeds '$embedded_counter'"
+
+[ ! -L "$judged_file" ] && [ -n "$(find "$judged_file" -maxdepth 0 -type f -user "$judged_owner" -perm 600 2>/dev/null)" ] ||
+  refuse "no judged counter from the updater ($judged_file: a file of $judged_owner's, 0600)"
+[ "$(wc -l < "$judged_file" | tr -d ' ')" = 1 ] && [ "$(tail -c 1 "$judged_file" | od -An -tx1 | tr -d ' ')" = 0a ] ||
+  refuse "the judged counter file is not one line"
+judged=$(cat "$judged_file")
+[ "$judged" = "$counter" ] || refuse "the bundle says counter $counter, the release the updater judged is '$judged'"
 
 read_state || refuse "the device's update state ($state_file) cannot be read"
 [ "$counter" -gt "$confirmed" ] || refuse "counter $counter is not above the confirmed counter $confirmed"

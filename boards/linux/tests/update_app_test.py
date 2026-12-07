@@ -247,7 +247,7 @@ def install_then_confirm(build, home):
     check("every request was signed by the device", hub.unsigned == [])
     check("the download was continued with Range from the first byte not held", hub.artifact_requests() == [None, "bytes=20-"])
     check("the stand-in RAUC was asked to install, then to switch the boot target, then to restart",
-          dev.calls() == ["install rootfs.1", "boot-target rootfs.1", "restart"])
+          dev.calls() == ["install rootfs.1 12", "boot-target rootfs.1", "restart"])
     check("the slot holds exactly the file the manifest describes", dev.read("platform", "slot-rootfs.1") == ARTIFACT)
     check("trying is stored", dev.read("state", "state") == b"11 12 -\n")
     check("the marker names the slot and the counter", dev.read("state", "marker") == b"switchedTo rootfs.1 12\n")
@@ -310,7 +310,7 @@ def complete_local_file(build, home):
         dev.run(hub)
         check("a whole local file (%s) is judged with no artifact request" % result, hub.artifact_requests() == [])
         if result == "installed":
-            check("... and installed", dev.calls()[:2] == ["install rootfs.1", "boot-target rootfs.1"])
+            check("... and installed", dev.calls()[:2] == ["install rootfs.1 12", "boot-target rootfs.1"])
         else:
             check("... and refused", dev.calls() == [] and hub.reports[-1]["lastResult"] == "bad_artifact")
         hub.close()
@@ -361,7 +361,7 @@ def boot_target_fails(build, home):
     dev.put(os.path.join(dev.platform, "fail-boot-target"), b"")
     dev.run(hub)
     check("a failed boot-target call empties trying and asks for no restart",
-          dev.read("state", "state") == b"11 - -\n" and dev.calls() == ["install rootfs.1", "boot-target rootfs.1"])
+          dev.read("state", "state") == b"11 - -\n" and dev.calls() == ["install rootfs.1 12", "boot-target rootfs.1"])
     check("... writes no marker and reports none", dev.read("state", "marker") is None and hub.reports[-1]["lastResult"] == "none")
     asked = sum(1 for p, _ in hub.asked if p == "/api/ops/devices/release")
     dev.run(hub)

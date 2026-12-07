@@ -71,6 +71,7 @@ typedef struct {
   int primary, oneshot, running;
   int fail_boot_target, fail_install;
   int64_t installing; /* the counter of the file handed to install */
+  int64_t install_counter; /* the counter install was told, the judged one */
   /* hub */
   int online;
   int release_status[8], release_count, release_calls; /* the answers in turn; past them, `release_default` */
@@ -140,9 +141,10 @@ static void f_log(void *c, const char *line) {
   snprintf(w.last_log, sizeof w.last_log, "%s", line);
 }
 static int f_running_slot(void *c, char out[SG_UPD_SLOT_MAX]) { (void)c; snprintf(out, SG_UPD_SLOT_MAX, "%s", slot_name(w.running)); return 0; }
-static int f_install(void *c, char out[SG_UPD_SLOT_MAX]) {
+static int f_install(void *c, int64_t counter, char out[SG_UPD_SLOT_MAX]) {
   int other = !w.running;
   (void)c;
+  w.install_counter = counter;
   step();
   if (w.fail_install) return -1;
   w.slot_counter[other] = w.installing;
@@ -386,6 +388,8 @@ static void every_cut(void) {
   CHECK_I(w.steps, 9);
   CHECK(strcmp(w.session.last_result, "installed") == 0);
   CHECK(!w.have_marker);
+  /* The installer is told the counter of the release judged, so that it refuses a file carrying another. */
+  CHECK_I(w.install_counter, 12);
   fresh_world();
   CHECK_I(run_device(0, 0), SG_UPD_DONE);
   CHECK_I(w.steps, 8);

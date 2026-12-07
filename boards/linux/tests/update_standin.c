@@ -59,13 +59,18 @@ static int running_slot(void *ctx, char out[SG_UPD_SLOT_MAX]) {
   return sg_upd_slot_ok(out) ? 0 : -1;
 }
 
-static int install(void *ctx, const char *source, char slot_out[SG_UPD_SLOT_MAX]) {
+static int install(void *ctx, const char *source, int64_t counter, char slot_out[SG_UPD_SLOT_MAX]) {
   char running[SG_UPD_SLOT_MAX], path[512], buf[4096], target[64];
   FILE *in, *out;
   size_t n;
   if (running_slot(ctx, running) != 0) return -1;
   snprintf(slot_out, SG_UPD_SLOT_MAX, "%s", strcmp(running, "rootfs.0") == 0 ? "rootfs.1" : "rootfs.0");
-  note("install", slot_out);
+  {
+    /* The slot and the judged counter it was told: the app test sees the manifest's counter reach the installer. */
+    char what[SG_UPD_SLOT_MAX + 24];
+    snprintf(what, sizeof what, "%s %lld", slot_out, (long long)counter);
+    note("install", what);
+  }
   if (present("fail-install")) return -1;
   snprintf(target, sizeof target, "slot-%s", slot_out);
   path_of(path, sizeof path, target);

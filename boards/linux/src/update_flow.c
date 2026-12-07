@@ -382,7 +382,7 @@ static sg_upd_outcome install(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_se
   sg_upd_marker m;
   int r;
   /* 1. The file to the slot that is not running. */
-  r = ops->install(ops->ctx, slot);
+  r = ops->install(ops->ctx, counter, slot);
   ops->part_remove(ops->ctx);
   if (r != 0 || !sg_upd_slot_ok(slot) || ops->running_slot(ops->ctx, running) != 0 || strcmp(slot, running) == 0) {
     ops->log(ops->ctx, "the installer did not write the other slot");

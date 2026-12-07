@@ -6,14 +6,18 @@
  *     target; Mark("active", <slot>) is the boot-target call, made after `trying` is stored;
  *   - a D-Bus policy that lets only the updater's user call InstallBundle and Mark;
  *   - a polkit rule that lets the updater's user ask logind for a reboot;
+ *   - an install-check that reads the judged counter this binding writes to its runtime directory before each install;
  *   - a status file RAUC can write (`data-directory` on the data partition): the slot an install wrote is read back
  *     from it (`installed.count`, `installed.timestamp`), never taken to be "the one that is not running".
  */
 #include "update_rauc.h"
 #include "update_slots.h"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <systemd/sd-bus.h>
 #include <time.h>
 
@@ -22,6 +26,9 @@
 #define RAUC_INSTALLER "de.pengutronix.rauc.Installer"
 /* A bundle of a few gigabytes on a slow card: RAUC is waited for this long before the install counts as failed. */
 #define INSTALL_LIMIT_S (60 * 60)
+/* The updater's runtime directory (spacegoat-update.service, RuntimeDirectory=) and the judged counter in it. */
+#define JUDGED_DIR "/run/spacegoat-update"
+#define JUDGED_NAME "installing"
 
 typedef struct {
   sd_bus *bus;
@@ -99,8 +106,7 @@ static int on_completed(sd_bus_message *m, void *ctx, sd_bus_error *error) {
   return 0;
 }
 
-static int install(void *ctx, const char *path, char slot_out[SG_UPD_SLOT_MAX]) {
-  rauc *r = ctx;
+static int install_bundle(rauc *r, const char *path, char slot_out[SG_UPD_SLOT_MAX]) {
   sd_bus_error error = SD_BUS_ERROR_NULL;
   sd_bus_slot *match = NULL;
   struct timespec start, now;
@@ -132,6 +138,41 @@ static int install(void *ctx, const char *path, char slot_out[SG_UPD_SLOT_MAX]) 
   /* Read back, never assumed: the one root slot, not the running one, that RAUC's own record says it just wrote. */
   if (read_slots(r, after, &n_after) != 0) return -1;
   return sg_upd_written_slot(before, n_before, after, n_after, slot_out);
+}
+
+/* The judged counter, for the image's install-check (images/common/rootfs/usr/lib/spacegoat/install-check): written
+ * whole (a temporary file, then a rename) to this user's own runtime directory, 0600, before RAUC is called, and
+ * removed after. RAUC refuses the bundle when the file is missing or names another counter. */
+static int write_judged(int64_t counter) {
+  char text[32];
+  int dir, fd, n, ok;
+  if (counter < 1) return -1;
+  dir = open(JUDGED_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (dir < 0) return -1;
+  n = snprintf(text, sizeof text, "%lld\n", (long long)counter);
+  unlinkat(dir, JUDGED_NAME ".tmp", 0);
+  fd = openat(dir, JUDGED_NAME ".tmp", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+  ok = fd >= 0 && fchmod(fd, 0600) == 0 && write(fd, text, (size_t)n) == n;
+  if (fd >= 0 && close(fd) != 0) ok = 0;
+  ok = ok && renameat(dir, JUDGED_NAME ".tmp", dir, JUDGED_NAME) == 0;
+  if (!ok) unlinkat(dir, JUDGED_NAME ".tmp", 0);
+  close(dir);
+  return ok ? 0 : -1;
+}
+
+static void remove_judged(void) {
+  int dir = open(JUDGED_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (dir < 0) return;
+  unlinkat(dir, JUDGED_NAME, 0);
+  close(dir);
+}
+
+static int install(void *ctx, const char *path, int64_t counter, char slot_out[SG_UPD_SLOT_MAX]) {
+  int r;
+  if (write_judged(counter) != 0) return -1;
+  r = install_bundle(ctx, path, slot_out);
+  remove_judged();
+  return r;
 }
 
 static int mark(rauc *r, const char *state, const char *slot) {

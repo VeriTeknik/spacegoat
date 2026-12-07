@@ -4,7 +4,8 @@
  * (images/qemu-test), never installed on a device. Each command is one call of the platform interface, run as whoever
  * starts it (the test runs it as sg-update and as another user):
  *   rauc_probe running            prints the slot the device started from
- *   rauc_probe install <bundle>   installs; prints the slot RAUC wrote, read back from its status
+ *   rauc_probe install <bundle> <counter>   installs as the release of <counter> (the judged counter); prints the
+ *                                 slot RAUC wrote, read back from its status
  *   rauc_probe active <slot>      makes <slot> the boot target for one trial start
  *   rauc_probe good               marks the running slot good
  *   rauc_probe restart            asks logind for a restart
@@ -13,6 +14,7 @@
  */
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -29,10 +31,10 @@ int main(int argc, char **argv) {
   }
   if (strcmp(argv[1], "running") == 0 && argc == 2) {
     rc = p.running_slot(p.ctx, slot);
-  } else if (strcmp(argv[1], "install") == 0 && argc == 3) {
+  } else if (strcmp(argv[1], "install") == 0 && argc == 4) {
     fd = open(argv[2], O_RDWR | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) perror("rauc_probe: open");
-    else rc = p.install(p.ctx, argv[2], slot);
+    else rc = p.install(p.ctx, argv[2], strtoll(argv[3], NULL, 10), slot);
   } else if (strcmp(argv[1], "active") == 0 && argc == 3) {
     rc = p.set_boot_target(p.ctx, argv[2]);
   } else if (strcmp(argv[1], "good") == 0 && argc == 2) {

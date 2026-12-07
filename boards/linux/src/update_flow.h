@@ -81,7 +81,9 @@ typedef struct {
   /* The platform. `install` writes the downloaded file to the slot that is not running and does not change the boot
    * target; it says which slot it wrote. `set_boot_target` makes that slot the target of one trial start. */
   int (*running_slot)(void *ctx, char out[SG_UPD_SLOT_MAX]);
-  int (*install)(void *ctx, char slot_out[SG_UPD_SLOT_MAX]);
+  /* `counter` is the counter of the release judged (section 4): the platform hands it to the installer, which refuses a
+   * file whose own counter is another (images/README.md, install-check). */
+  int (*install)(void *ctx, int64_t counter, char slot_out[SG_UPD_SLOT_MAX]);
   int (*set_boot_target)(void *ctx, const char *slot);
   int (*mark_good)(void *ctx);
   int (*restart)(void *ctx);

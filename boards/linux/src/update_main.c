@@ -337,14 +337,14 @@ static int running_slot(void *ctx, char out[SG_UPD_SLOT_MAX]) { (void)ctx; retur
 static int set_boot_target(void *ctx, const char *slot) { (void)ctx; return u.platform.set_boot_target(u.platform.ctx, slot); }
 static int mark_good(void *ctx) { (void)ctx; return u.platform.mark_good(u.platform.ctx); }
 static int restart(void *ctx) { (void)ctx; return u.platform.restart(u.platform.ctx); }
-static int install(void *ctx, char slot_out[SG_UPD_SLOT_MAX]) {
+static int install(void *ctx, int64_t counter, char slot_out[SG_UPD_SLOT_MAX]) {
   char path[sizeof u.state_dir + sizeof u.part_name + 2];
   (void)ctx;
   if (u.part_fd < 0) return -1;
   /* The whole file is on the disk before it is handed on. */
   if (fsync(u.part_fd) != 0) return -1;
   snprintf(path, sizeof path, "%s/%s", u.state_dir, u.part_name);
-  return u.platform.install(u.platform.ctx, path, slot_out);
+  return u.platform.install(u.platform.ctx, path, counter, slot_out);
 }
 
 /* ---- the hub service ---- */
