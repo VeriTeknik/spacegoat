@@ -29,7 +29,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 
 out= model= counter= version= bootloader= slots= keyring= handlers= programs= packages_extra= arch=arm64
-family=gosterge production=0 check_only=0 overlays= trial_seconds=600
+family=gosterge production=0 check_only=0 check_tools=0 overlays= trial_seconds=600
 die() { echo "build-rootfs: $1" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case $1 in
@@ -49,9 +49,30 @@ while [ $# -gt 0 ]; do
     --trial-seconds) trial_seconds=$2; shift 2 ;;
     --production) production=1; shift ;;
     --check-only) check_only=1; shift ;;
+    --check-tools) check_tools=1; shift ;;
     *) die "unknown argument: $1" ;;
   esac
 done
+
+# The build tools at the versions recorded in build-tools (build-env.sh installs exactly those from the snapshot): a
+# build with other tools could give other bytes for the same recipe, so it does not start.
+tools_match() {
+  sed -e 's/#.*//' -e '/^ *$/d' "$here/build-tools" | sort > "$tmp_tools/recorded"
+  [ -s "$tmp_tools/recorded" ] || { echo "build-rootfs: build-tools records nothing" >&2; return 1; }
+  dpkg-query -W -f='${Package} ${Version}\n' $(cut -d' ' -f1 "$tmp_tools/recorded") 2>/dev/null | sort > "$tmp_tools/installed"
+  if ! cmp -s "$tmp_tools/recorded" "$tmp_tools/installed"; then
+    echo "build-rootfs: the installed build tools are not the recorded ones (images/common/build-tools); run build-env.sh:" >&2
+    diff "$tmp_tools/recorded" "$tmp_tools/installed" >&2 || true
+    return 1
+  fi
+}
+if [ "$check_tools" = 1 ]; then
+  tmp_tools=$(mktemp -d)
+  trap 'rm -rf "$tmp_tools"' EXIT
+  tools_match || die "the build tools differ from build-tools"
+  echo "build-rootfs: the build tools are the recorded ones"
+  exit 0
+fi
 
 printf '%s\n' "$model" | grep -Eqx '[a-z0-9][a-z0-9-]{1,31}' || die "--model must be a model name of spec/update.md section 2"
 printf '%s\n' "$counter" | grep -Eqx '0|[1-9][0-9]{0,15}' || die "--counter must be a counter (0 for a build that is not a release)"
@@ -96,6 +117,8 @@ fi
 # ---- the build ----
 [ -n "$out" ] || die "--out names the output directory"
 [ "$(id -u)" = 0 ] || die "needs root (mmdebstrap --mode=root)"
+tmp_tools=$tmp
+tools_match || die "the build tools differ from build-tools"
 . "$here/snapshot"
 SOURCE_DATE_EPOCH=$(date -u -d "$(echo "$SNAPSHOT" | sed -E 's/^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$/\1-\2-\3T\4:\5:\6Z/')" +%s)
 export SOURCE_DATE_EPOCH
@@ -141,6 +164,16 @@ mmdebstrap --mode=root --variant=minbase --arch="$arch" --include="$packages" \
 rm -rf "$tree/var/lib/apt/lists/"* "$tree/var/cache/apt/"*.bin "$tree/var/cache/ldconfig/aux-cache" \
   "$tree/var/log/"* "$tree/var/lib/dbus/machine-id" "$tree/var/lib/systemd/random-seed" "$tree/etc/ssh/ssh_host_"*
 : > "$tree/etc/machine-id"
+# The resolver is the device's, never the build machine's (mmdebstrap brings the machine's in): a fixed link to
+# /run/resolv.conf, which the model's network service writes (NetworkManager with rc-manager=file follows the link).
+# A model overlay that ships its own etc/resolv.conf keeps it.
+if [ -e "$stage/overlay/etc/resolv.conf" ] || [ -L "$stage/overlay/etc/resolv.conf" ]; then
+  rm -f "$tree/etc/resolv.conf"
+  cp -P "$stage/overlay/etc/resolv.conf" "$tree/etc/resolv.conf"
+else
+  rm -f "$tree/etc/resolv.conf"
+  ln -s /run/resolv.conf "$tree/etc/resolv.conf"
+fi
 
 cp "$tree/boot/vmlinuz-"* "$out/vmlinuz"
 cp "$tree/boot/initrd.img-"* "$out/initrd.img"

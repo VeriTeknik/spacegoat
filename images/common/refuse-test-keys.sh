@@ -54,8 +54,15 @@ certs() { # <file>: refuses the published keys among its certificates; a file wi
   n=0 found=0
   for c in "$work"/cert.*.pem; do
     [ -s "$c" ] || continue
-    spki=$(openssl x509 -in "$c" -noout -pubkey 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | cut -c1-64)
     subject=$(openssl x509 -in "$c" -noout -subject 2>/dev/null) || { echo "refuse-test-keys: a certificate in $1 cannot be read" >&2; exit 1; }
+    # A public key that cannot be exported is refused: an empty export would hash to the sha256 of nothing and pass
+    # as "not a published key".
+    if ! openssl x509 -in "$c" -noout -pubkey > "$work/cert-pub.pem" 2>/dev/null || [ ! -s "$work/cert-pub.pem" ] ||
+      ! openssl pkey -pubin -in "$work/cert-pub.pem" -outform DER > "$work/cert-pub.der" 2>/dev/null || [ ! -s "$work/cert-pub.der" ]; then
+      echo "refuse-test-keys: the public key of a certificate in $1 ($subject) cannot be exported; refused" >&2
+      exit 1
+    fi
+    spki=$(sha256sum < "$work/cert-pub.der" | cut -c1-64)
     n=$((n + 1))
     if grep -qx "$spki" "$work/published"; then
       echo "refuse-test-keys: $1 holds a published test key ($subject); its private bytes are public" >&2

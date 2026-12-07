@@ -244,6 +244,8 @@ jobs:
           persist-credentials: false
       - name: RAUC's install-check lets through only the judged counter, above confirmed and lastFailed, and refuses what it cannot read
         run: sh images/common/tests/install_check_test.sh
+      - name: The build refuses tools other than the recorded versions
+        run: sh images/common/tests/tool_versions_test.sh
       - name: A production image refuses published test keys by their bytes, under any name
         # In Debian trixie with the tools from the image's snapshot: the test keys need openssl 3.4 or later (the runner has 3.0).
         run: >-

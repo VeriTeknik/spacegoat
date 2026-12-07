@@ -62,6 +62,14 @@ case " \$* " in *" pkey "*"-inform DER"*) exit 1 ;; esac
 exec "$real_openssl" "\$@"
 EOF
 chmod 0755 "$work/brokenssl/openssl"
+# An openssl that exports no public key from a certificate (empty output), and otherwise works.
+mkdir -p "$work/nopubkey"
+cat > "$work/nopubkey/openssl" <<EOF
+#!/bin/sh
+case " \$* " in *" x509 "*"-pubkey"*) exit 0 ;; esac
+exec "$real_openssl" "\$@"
+EOF
+chmod 0755 "$work/nopubkey/openssl"
 
 failed=0
 checked=0
@@ -129,6 +137,9 @@ judge refuse 'the published keys cannot be derived (a fresh signer is not passed
 PATH="$work/brokenssl:$PATH" sh "$build" --check-only --model test-model --counter 1 --version 1.0.0 --bootloader custom \
   --slots /dev/null --production --keyring "$work/keyring.pem" --programs "$work/prog-release" --overlay "$work/model" > "$work/out" 2>&1
 judge refuse 'a production build whose published keys cannot be derived' $? 'derived'
+# A certificate whose public key cannot be exported is refused, never taken for an unmatched key.
+PATH="$work/nopubkey:$PATH" sh "$refuse_keys" --keyring "$work/keyring.pem" > "$work/out" 2>&1
+judge refuse 'a keyring certificate whose public key cannot be exported' $? 'public key'
 
 echo "$((checked - failed))/$checked checks passed"
 [ "$failed" -eq 0 ]

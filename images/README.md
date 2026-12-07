@@ -146,7 +146,8 @@ Each model therefore supplies its own boot path semantics and its own `boot-tria
 ## How to build
 
 On a Debian trixie machine or container, as root (mmdebstrap's root mode), with the network to `snapshot.debian.org`.
-`build-env.sh` points apt at the image's own snapshot and installs the build tools from it, so the tools are as fixed as the image's packages; `build-rootfs.sh` writes their versions to `tool-versions.txt` next to its output.
+`build-env.sh` points apt at the image's own snapshot and installs the tools that shape the root's bytes at exactly the versions recorded in [`common/build-tools`](common/build-tools), downgrading if need be; `build-rootfs.sh` refuses to build when the installed versions differ (`--check-tools` asks only that) and writes them to `tool-versions.txt` next to its output.
+Moving the snapshot moves `build-tools` with it, in the same change.
 
 ```
 sh images/common/build-env.sh
@@ -181,6 +182,7 @@ Every field is fixed and the certificates are signed with deterministic ECDSA, s
 
 The same recipe and the same snapshot give the same `rootfs.img`, byte for byte, and so the same root hash.
 `SOURCE_DATE_EPOCH` is the snapshot's time; mmdebstrap, the initramfs and mksquashfs follow it; the build removes what changes from one run to the next (package lists, logs, caches, the machine id); the dm-verity salt and id are made from the model and counter.
+Nothing of the build machine stays in the root: `/etc/resolv.conf`, which mmdebstrap copies from the machine, becomes a fixed link to `/run/resolv.conf` (the model's network service writes that file; NetworkManager with `rc-manager=file` follows the link), unless the model's overlay ships its own. The test changes the machine's resolver between the two builds.
 `sh images/common/tests/reproducible_test.sh` builds the common layer twice and compares; CI runs it.
 
 ## The QEMU test
