@@ -79,7 +79,7 @@ def slot_files(disk, slot):
     return os.path.join(d, "vmlinuz"), os.path.join(d, "initrd.img"), cmdline
 
 
-def start(disk, step, name, timeout=1500, slot=None):
+def start(disk, step, name, timeout=1500, slot=None, extra="", append=None):
     """One start: the step script in the share, QEMU until the guest powers off or restarts. Returns the console."""
     if os.path.isdir(SHARE):
         for f in os.listdir(SHARE):
@@ -91,8 +91,9 @@ def start(disk, step, name, timeout=1500, slot=None):
     if slot is None:
         slot = boot_path(disk)
     kernel, initrd, cmdline = slot_files(disk, slot)
-    append = "console=ttyAMA0 panic=5 ro root=/dev/mapper/sgroot rootfstype=squashfs sg.root=PARTLABEL=root-%s rauc.slot=%s %s" % (
-        slot.lower(), slot, cmdline)
+    if append is None:
+        append = "console=ttyAMA0 panic=5 ro root=/dev/mapper/sgroot rootfstype=squashfs sg.root=PARTLABEL=root-%s rauc.slot=%s %s %s" % (
+            slot.lower(), slot, cmdline, extra)
     log = os.path.join(WORK, "console-%s.log" % name)
     cmd = ["qemu-system-aarch64", "-M", "virt", "-cpu", "cortex-a72", "-smp", "4", "-m", "1536", "-nographic",
            "-no-reboot", "-kernel", kernel, "-initrd", initrd, "-append", append,
@@ -184,7 +185,11 @@ grep -qx 'activate-installed=false' /etc/rauc/system.conf && pass "RAUC: activat
 grep -qx 'bundle-formats=-plain' /etc/rauc/system.conf && pass "RAUC: plain bundles are not accepted" || fail "bundle formats" "$(grep bundle-formats /etc/rauc/system.conf)"
 [ -c /dev/watchdog0 ] && [ "$(systemctl show -p RuntimeWatchdogUSec --value)" = 30s ] && pass "the hardware watchdog is armed by systemd (30 s)" || fail "hardware watchdog" "$(ls /dev/watchdog* 2>&1; systemctl show -p RuntimeWatchdogUSec)"
 systemctl is-enabled spacegoat-trial-watchdog.timer >/dev/null && pass "the trial watchdog timer is enabled" || fail "trial watchdog enabled" "$(systemctl is-enabled spacegoat-trial-watchdog.timer)"
-out=$(/usr/lib/spacegoat/trial-watchdog 2>&1) && echo "$out" | grep -q '(A) is good' && pass "the trial watchdog reads RAUC and leaves the good slot A alone ($out)" || fail "trial watchdog on a good slot" "$out"
+out=$(/usr/lib/spacegoat/trial-watchdog 2>&1) && echo "$out" | grep -q '(A) is good' && pass "the trial watchdog asks the boot path and leaves the good slot A alone ($out)" || fail "trial watchdog on a good slot" "$out"
+# One trial time: the updater's and the watchdog's come from the same build value (160 s here; the watchdog at 1.5 times).
+systemctl show -p ExecStart --value spacegoat-update.service | grep -q -- '--trial-seconds 160' && pass "the updater runs with the image's trial time (160 s)" || fail "updater trial time" "$(systemctl show -p ExecStart --value spacegoat-update.service)"
+timers=$(systemctl show -p TimersMonotonic --value spacegoat-trial-watchdog.timer)
+echo "$timers" | grep -q 'OnBootUSec=4min' && echo "$timers" | grep -q 'OnUnitActiveUSec=' && pass "the trial watchdog is due at 1.5 times the trial time and then repeats ($timers)" || fail "watchdog timer" "$timers"
 [ "$(systemctl is-enabled rauc-mark-good.service 2>&1)" = masked ] && pass "rauc-mark-good is masked" || fail "rauc-mark-good" "$(systemctl is-enabled rauc-mark-good.service 2>&1)"
 
 # The updater's unit on a device that is not paired (no seed, no device_id yet).
@@ -216,12 +221,13 @@ out=$(as_user spacegoat-display busctl call org.freedesktop.login1 /org/freedesk
 echo "$out" | grep -qi 'interactive authentication required\|access denied\|not authorized' && pass "another user cannot ask logind for a restart (polkit) ($out)" || fail "other user reboot" "$out"
 out=$(as_user spacegoat-display busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanReboot 2>&1)
 note "CanReboot for another user: $out; for sg-update: $(as_user sg-update busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanReboot 2>&1)"
+echo "$out" | grep -q '"no"' && pass "logind answers another user's CanReboot with no (polkit rule: only sg-update)" || fail "other user CanReboot" "$out"
 as_user sg-update busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanReboot 2>&1 | grep -q '"yes"' && pass "logind answers sg-update's CanReboot with yes (polkit rule)" || fail "sg-update CanReboot" "$(as_user sg-update busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanReboot 2>&1)"
 
 # A bundle whose counter is the one the device runs: refused by install-check, through the updater's own call.
 B1=$(place bundle-1.raucb)
 since=$(date '+%Y-%m-%d %H:%M:%S')
-if out=$(probe install "$B1" 2>&1); then fail "a bundle with counter 1 (= confirmed) is refused" "it installed: $out"; else
+if out=$(probe install "$B1" 1 2>&1); then fail "a bundle with counter 1 (= confirmed) is refused" "it installed: $out"; else
   msg=$(journalctl -u rauc.service --since "$since" --no-pager | grep 'spacegoat install-check' | tail -1)
   [ -n "$msg" ] && pass "a bundle with counter 1 (= confirmed) is refused by install-check: ${msg#*: }" || fail "lower counter refused by the hook" "refused, but not by install-check: $(journalctl -u rauc.service --since "$since" --no-pager | tail -4 | tr '\n' ' ')"
 fi
@@ -229,8 +235,14 @@ rm -f "$B1"
 
 # The updater's call: the bundle file is sg-update's, 0600, and still open for writing while RAUC reads it.
 [ "$(stat -c '%U %a' "$B2")" = "sg-update 600" ] && pass "the bundle handed to RAUC is sg-update's, 0600" || fail "bundle file" "$(stat -c '%U %a' "$B2")"
-before=$(rauc status --detailed --output-format=json 2>/dev/null)
-if out=$(probe install "$B2" 2>&1); then
+# A bundle whose own counter is not the one the updater judged: refused by install-check before any slot is written.
+since=$(date '+%Y-%m-%d %H:%M:%S')
+if out=$(probe install "$B2" 3 2>&1); then fail "a bundle of counter 2 judged as 3 is refused" "it installed: $out"; else
+  msg=$(journalctl -u rauc.service --since "$since" --no-pager | grep 'spacegoat install-check' | tail -1)
+  [ -n "$msg" ] && pass "a bundle of counter 2 judged as release 3 is refused by install-check: ${msg#*: }" || fail "judged counter refused by the hook" "refused, but not by install-check: $(journalctl -u rauc.service --since "$since" --no-pager | tail -4 | tr '\n' ' ')"
+fi
+[ ! -e /run/spacegoat-update/installing ] && pass "the judged counter file is gone after the install" || fail "judged file removed" "$(ls -l /run/spacegoat-update)"
+if out=$(probe install "$B2" 2 2>&1); then
   slot=$(echo "$out" | head -1)
   [ "$slot" = rootfs.1 ] && pass "sg-update's RAUC call installs bundle-2 and reads back the slot RAUC wrote: $slot" || fail "install read-back" "$out"
 else
@@ -256,7 +268,7 @@ grep -qx 'counter=2' /etc/spacegoat/image && pass "slot B embeds counter 2" || f
 [ "$(cat /data/qemu-test-kept 2>/dev/null)" = kept ] && pass "the data partition kept what slot A wrote" || fail "data kept" "missing"
 [ "$(stat -c '%U %a' /data/spacegoat/update)" = "sg-update 700" ] && pass "the updater's state directory is still sg-update's" || fail "state dir" "$(stat -c '%U %a' /data/spacegoat/update)"
 [ "$(/usr/lib/spacegoat/qemu-boot-backend get-state B)" = bad ] && pass "slot B is not marked good" || fail "B not good" "$(/usr/lib/spacegoat/qemu-boot-backend get-state B)"
-note "nothing confirms; the trial watchdog is due 240 s after the start"
+note "nothing confirms; the trial watchdog is due 240 s after the start (1.5 times the 160 s trial)"
 diag
 '''
 
@@ -268,13 +280,13 @@ systemctl start spacegoat-update.service
 [ "$(cat /data/spacegoat/update/state)" = "1 - 2" ] && pass "sg-update's start-up rule recorded the failed trial: state '1 - 2'" || fail "failed trial recorded" "state '$(cat /data/spacegoat/update/state)'"
 B2=$(place bundle-2.raucb)
 since=$(date '+%Y-%m-%d %H:%M:%S')
-if out=$(probe install "$B2" 2>&1); then fail "the failed counter 2 is refused" "it installed: $out"; else
+if out=$(probe install "$B2" 2 2>&1); then fail "the failed counter 2 is refused" "it installed: $out"; else
   msg=$(journalctl -u rauc.service --since "$since" --no-pager | grep 'spacegoat install-check' | tail -1)
   [ -n "$msg" ] && pass "bundle-2, the counter that failed, is refused by install-check: ${msg#*: }" || fail "failed counter refused by the hook" "$(journalctl -u rauc.service --since "$since" --no-pager | tail -4 | tr '\n' ' ')"
 fi
 rm -f "$B2"
 B3=$(place bundle-3.raucb)
-if out=$(probe install "$B3" 2>&1); then
+if out=$(probe install "$B3" 3 2>&1); then
   [ "$(echo "$out" | head -1)" = rootfs.1 ] && pass "bundle-3 installs; RAUC wrote rootfs.1, read back" || fail "install bundle-3" "$out"
 else fail "bundle-3 installs" "$out"; fi
 as_user sg-update sh -c 'printf "1 3 2\n" > /data/spacegoat/update/state'
@@ -304,8 +316,21 @@ diag; poweroff
 sleep 600
 '''
 
+STEP_NOBUS = r'''
+grep -q 'rauc.slot=B' /proc/cmdline && pass "slot B starts on trial" || fail "slot B on trial" "$(cat /proc/cmdline)"
+systemctl stop dbus.socket dbus.service
+busctl status >/dev/null 2>&1 && fail "the system bus is down" "busctl still answers" || pass "the system bus is down: neither RAUC nor logind answers"
+note "a trial whose system bus is broken: only the trial watchdog can end it"
+'''
+
+STEP_NODATA = r'''
+grep -q 'rauc.slot=B' /proc/cmdline && pass "slot B starts on trial" || fail "slot B on trial" "$(cat /proc/cmdline)"
+findmnt -n /data >/dev/null && fail "the data partition is not mounted" "it is" || pass "the data partition is not mounted (data.mount masked)"
+note "a trial without its data partition: only the trial watchdog can end it"
+'''
+
 STEP_NOTHING = r'''
-fail "the system started" "a root with a flipped byte was used"
+fail "the system started" "a root that dm-verity does not vouch for was used"
 poweroff
 '''
 
@@ -320,6 +345,16 @@ def main():
     subprocess.run(["cp", "--sparse=always", clean, disk], check=True)
     subprocess.run(["cp", "--sparse=always", clean, pristine], check=True)
 
+    # QT_ONLY=initramfs: only the initramfs cases (start 7), on a fresh copy of the disk.
+    if os.environ.get("QT_ONLY") != "initramfs":
+        main_starts(disk, pristine)
+    initramfs_starts(clean)
+    failed = [r for r in RESULTS if not r[2]]
+    print("%d/%d checks passed" % (len(RESULTS) - len(failed), len(RESULTS)))
+    return 1 if failed else 0
+
+
+def main_starts(disk, pristine):
     slot, console = start(disk, STEP_FIRST, "1-first")
     guest_results("1-first")
     asked = os.path.exists(os.path.join(SHARE, "result")) and "restart-asked" in open(os.path.join(SHARE, "result")).read()
@@ -337,6 +372,29 @@ def main():
     slot, console = start(disk, STEP_FALLBACK, "3-fallback")
     check("3-fallback", "the boot path started A (B's one trial was used)", slot == "A")
     guest_results("3-fallback")
+
+    def left_by_watchdog(name, console):
+        wd = [l for l in console.splitlines() if "spacegoat-trial-watchdog:" in l]
+        check(name, "the trial watchdog restarted the device", any("still on trial" in l for l in wd) and "reboot: Restarting system" in console,
+              "\n".join(wd) or console[-400:])
+        st = read_bootstate(disk)
+        check(name, "the boot path's next start is the previous slot (the trial was used)", st["try"] == "B" and st["tried"] == "1", str(st))
+
+    def arm_trial():
+        # What `Mark active` does through the backend: slot B, already written, for one more trial.
+        st = read_bootstate(disk)
+        st["try"], st["tried"] = "B", "0"
+        write_bootstate(disk, st)
+
+    arm_trial()
+    slot, console = start(disk, STEP_NOBUS, "4a-nobus", timeout=900)
+    guest_results("4a-nobus")
+    left_by_watchdog("4a-nobus", console)
+    arm_trial()
+    slot, console = start(disk, STEP_NODATA, "4b-nodata", timeout=900, extra="systemd.mask=data.mount")
+    guest_results("4b-nodata")
+    left_by_watchdog("4b-nodata", console)
+    arm_trial()
 
     slot, console = start(disk, STEP_TRIAL_CONFIRMED, "4-confirm")
     check("4-confirm", "the boot path started B", slot == "B")
@@ -360,6 +418,26 @@ def main():
           "\n".join(l for l in console.splitlines() if "verity" in l.lower())[-800:] or console[-600:])
     check("6-verity", "the system never started from it (no step ran, the start ended)",
           not os.path.exists(os.path.join(SHARE, "result")) and "SpaceGoat QEMU test step" not in console)
+
+
+
+def initramfs_starts(clean):
+    # The initramfs of this layer never starts a root without dm-verity: no sg.root=, or a root= that is not the verity
+    # device, stops the start.
+    m3 = os.path.join(WORK, "m3-disk.img")
+    subprocess.run(["cp", "--sparse=always", clean, m3], check=True)
+    _, _, verity_arg = slot_files(m3, "A")
+    for name, append, said in (
+            ("7a-no-sg-root", "console=ttyAMA0 panic=5 ro root=/dev/vda4 rootfstype=squashfs rauc.slot=A",
+             "spacegoat: no sg.root= on the command line"),
+            ("7b-plain-root", "console=ttyAMA0 panic=5 ro root=/dev/vda4 rootfstype=squashfs sg.root=PARTLABEL=root-a rauc.slot=A " + verity_arg,
+             "is not the dm-verity device")):
+        slot, console = start(m3, STEP_NOTHING, name, timeout=900, slot="A", append=append)
+        check(name, "the initramfs refuses to start a root without dm-verity, and says why",
+              said in console and "Rebooting automatically due to panic" in console,
+              "\n".join(l for l in console.splitlines() if "spacegoat" in l or "panic" in l.lower())[-600:] or console[-600:])
+        check(name, "the system never started (no step ran)",
+              not os.path.exists(os.path.join(SHARE, "result")) and "SpaceGoat QEMU test step" not in console)
 
     failed = [r for r in RESULTS if not r[2]]
     print("%d/%d checks passed" % (len(RESULTS) - len(failed), len(RESULTS)))

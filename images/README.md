@@ -22,6 +22,8 @@ Every model shares the common layer here and adds its kernel, its boot path and 
 | What the common layer puts in the root | [`common/rootfs/`](common/rootfs/) |
 | The data partition as a device is first written | [`common/make-data.sh`](common/make-data.sh) |
 | The TEST bundle keys | [`common/test-bundle-keys.sh`](common/test-bundle-keys.sh) |
+| The refusal of published test keys, by their bytes | [`common/refuse-test-keys.sh`](common/refuse-test-keys.sh) |
+| The build tools, from the same snapshot | [`common/build-env.sh`](common/build-env.sh), [`common/tool-versions.sh`](common/tool-versions.sh) |
 | Tests that need no image | [`common/tests/`](common/tests/) |
 | The QEMU test image and its harness | [`qemu-test/`](qemu-test/) |
 
@@ -81,9 +83,10 @@ It lets a bundle through only when:
 
 - its `[meta.spacegoat] counter=` (signed with the bundle) is a counter of spec section 2;
 - that counter equals the counter the bundle's own image embeds (`etc/spacegoat/image` in `rootfs.img`);
-- it is above the device's `confirmed` and above its `lastFailed` when one is stored (`/data/spacegoat/update/state`).
+- it is above the device's `confirmed` and above its `lastFailed` when one is stored (`/data/spacegoat/update/state`);
+- it is the counter of the release the updater judged: just before it calls RAUC, the updater writes that counter to `/run/spacegoat-update/installing` (a file of `sg-update`'s, 0600, one line, in its own runtime directory) and removes it afterwards. A bundle whose own counter is not the signed manifest's is refused before any slot is written. The plan asked for a root-owned file; the updater has no privilege to make one, and the file's owner is the only user allowed to call RAUC at all.
 
-Anything it cannot read refuses: a missing or malformed state file, a bundle without the counter or without the image.
+Anything it cannot read refuses: a missing or malformed state file, a missing judged counter, a bundle without the counter or without the image.
 A refusal exits 10 with one line, which RAUC reports.
 The updater has judged the release before (spec section 4); this is the second look, so that a bundle the updater did not judge cannot roll the device back.
 
@@ -117,37 +120,52 @@ The manifest's `artifact.sha256` and `artifact.size` are the bundle file's (spec
 The boot path starts the trial slot once; a start that does not mark it good returns to the previous slot.
 The updater marks the slot good when it confirms (spec section 5).
 
-When the new image's updater never runs, or never confirms, something outside it must end the trial: `spacegoat-trial-watchdog.timer` runs 15 minutes after every start (the updater's trial time is 600 s) and, when the root slot the device started from is still not marked good in RAUC's view of the boot path, starts the device again, so that the boot path starts the previous image.
-It leaves a good slot alone, every time.
-It reads RAUC, never the data partition.
-When RAUC cannot answer, or gives a boot status that is neither `good` nor `bad`, it does nothing but say so: restarting then would restart a good slot at every start for as long as RAUC cannot answer (the QEMU test met exactly that, when the bus policy refused a status call the watchdog makes). A trial in that state is still left at the next start, since the boot path starts a trial slot once, and a hang by the hardware watchdog.
+When the new image's updater never runs, or never confirms, something outside it must end the trial: `spacegoat-trial-watchdog.timer` runs at 1.5 times the updater's trial time after every start (900 s for the default 600 s) and every 2 minutes after that.
+When the slot the device started from is on trial and not marked good, it starts the device again, so that the boot path starts the previous image; a good slot is left alone, every time.
+The updater's trial time and the watchdog's first run come from one value, `build-rootfs.sh --trial-seconds`, so the watchdog never ends a trial the updater would still confirm.
+
+"Is this start a trial?" is answered by the model, never by RAUC: `/usr/lib/spacegoat/boot-trial`, from the model's overlay, reads the boot path's own record and needs neither the system bus nor the data partition.
+It prints the bootname of the slot started from and exits 0 (on trial, not marked good), 1 (a good slot) or 2 (cannot say).
+The restart goes to systemd over its own socket (`systemctl start reboot.target`), not over the bus.
+So a trial image whose bus, RAUC, logind or data partition is broken is still left (the QEMU test stops the bus, and masks the data partition, on a trial start).
+When the hook cannot say, nothing is done at that run and the next run asks again; a model without a hook gets no watchdog, and says so.
 `rauc-mark-good.service` is masked: a mark at every start would end every trial at once.
 The hardware watchdog, where the board has one, is armed by systemd (30 s) for a kernel or service manager that hangs.
 
 A model's boot path must give what the QEMU test's does: a slot made the boot target that is not the good one is started once; a good slot is started at every start without anything marking it again.
-The boot paths of `rpi-display`, `rpi3-display` and `getac-t800` are their own tasks.
+RAUC's stock boot-count integrations do not: its U-Boot and GRUB scripts count attempts down on every start of every slot, so with `rauc-mark-good` masked a confirmed slot would be given up after a few restarts, and their `get-state` calls a fresh trial slot `good` as long as it has attempts left, so a watchdog asking RAUC would never end a trial.
+Each model therefore supplies its own boot path semantics and its own `boot-trial` hook, from these sources (to be confirmed on the hardware, Tasks 4 to 6):
+
+| Model | The trial start, read without the bus |
+|---|---|
+| `qemu-test` | the record on the partition `bootstate` ([`qemu-test/rootfs/usr/lib/spacegoat/boot-trial`](qemu-test/rootfs/usr/lib/spacegoat/boot-trial)) |
+| `rpi-display` (tryboot) | `/proc/device-tree/chosen/bootloader/tryboot` is 1 on the one start the firmware made with `tryboot.txt` |
+| `rpi3-display` (U-Boot) | the model's own variables in the U-Boot environment, read with `fw_printenv` |
+| `getac-t800` (GRUB) | the model's own variables in the GRUB environment block, read with `grub-editenv list` |
 
 ## How to build
 
-On a Debian trixie machine or container, as root (mmdebstrap's root mode), with the network to `snapshot.debian.org`:
+On a Debian trixie machine or container, as root (mmdebstrap's root mode), with the network to `snapshot.debian.org`.
+`build-env.sh` points apt at the image's own snapshot and installs the build tools from it, so the tools are as fixed as the image's packages; `build-rootfs.sh` writes their versions to `tool-versions.txt` next to its output.
 
 ```
-apt install mmdebstrap squashfs-tools cryptsetup-bin openssl python3 ca-certificates
+sh images/common/build-env.sh
 sh images/common/build-rootfs.sh --out out --model <model> --counter <n> --version <x.y.z> \
   --bootloader <rauc bootloader> --slots <slots.conf> --keyring <keyring.pem> \
-  [--handlers <file>] [--programs <dir>] [--overlay <dir>] [--packages <kernel,...>] [--production]
+  [--handlers <file>] [--programs <dir>] [--overlay <dir>] [--packages <kernel,...>] [--trial-seconds 600] [--production]
 ```
 
 It writes `rootfs.img` (the root, then its hash tree), `verity.env` (`ROOT_HASH`, `HASH_OFFSET`), the kernel and initrd the root carries, `image` and `packages.txt`.
 `sh images/common/make-data.sh data.img 256M` makes the data partition.
 
 A build from these files is a TEST build unless it says `--production`, and says so.
-`--production` refuses:
+`--production` refuses test keys by the keys themselves, never only by their names ([`common/refuse-test-keys.sh`](common/refuse-test-keys.sh)):
 
-- a keyring whose file name starts with `test-`, or that holds a certificate whose subject starts with `test-` (the test keyring is `test-keyring.pem`, subject `test-spacegoat-bundle-keyring`);
-- an `sg-update` that embeds the published test release keys (`test-release-primary`, `test-release-backup`, [`../boards/linux/release-keys/test.keys`](../boards/linux/release-keys/test.keys)), or none at all.
+- a keyring holding any certificate whose public key is a published test key: the private bytes 0..31, 32..63 and 64..95 of [`../spec/README.md`](../spec/README.md), as P-256 or as Ed25519, under any name or subject; a keyring with no PEM certificate; a keyring file named `test-`;
+- an `sg-update` that embeds any Ed25519 key of [`../spec/vectors/update.json`](../spec/vectors/update.json), under any id, or no `sg-update` at all. The release-key builder (`boards/linux/cmake/release-keys.cmake`) already refuses a production set holding one of those keys.
 
-`sh images/common/tests/production_refusal_test.sh` checks both without building anything.
+`refuse-test-keys.sh --cert <signer.pem>` does the same for a bundle signer's certificate, for whatever signs production bundles.
+`sh images/common/tests/production_refusal_test.sh` checks all of it without building anything; its production fixtures are keys made for each run and thrown away.
 
 ### The TEST bundle keys
 
@@ -170,26 +188,29 @@ RAUC's boot path there is [`qemu-test/rootfs/usr/lib/spacegoat/qemu-boot-backend
 
 ```
 sh images/qemu-test/build.sh work        # keys, sg-update and rauc_probe, three roots and bundles, the disk
-python3 images/qemu-test/run.py work      # six starts; exit 0 when every check passed
+python3 images/qemu-test/run.py work      # ten starts; exit 0 when every check passed
 ```
 
-Needs, besides the build's tools: `qemu-system-arm`, `rauc`, `mtools`, `dosfstools`, `fdisk`, `e2fsprogs`, cmake, a C compiler, `libcurl4-openssl-dev`, `libsystemd-dev`, `pkg-config`.
+Needs, besides the build's tools: `qemu-system-arm`, `ipxe-qemu`, `rauc`, `mtools`, `dosfstools`, `fdisk`, `e2fsprogs`, cmake, a C compiler, `libcurl4-openssl-dev`, `libsystemd-dev`, `pkg-config`.
 The guest runs sg-update's own RAUC binding (`rauc_probe`, [`../boards/linux/tests/rauc_probe.c`](../boards/linux/tests/rauc_probe.c)) as `sg-update` and as another user.
 The starts:
 
-1. Slot A: the verity root, the data partition and its binds, the fixed ids; the trial watchdog, run by hand, reads RAUC and leaves the good slot alone; the updater's unit runs and ends cleanly on a device that is not paired, storing its first state; another user's `InstallBundle`, `Install`, `Mark` and `rauc install` are refused by the bus, its restart request by polkit; a bundle of the counter the device runs is refused by install-check; bundle-2 (counter 2) is installed by the updater's call from a 0600 file of `sg-update`'s that is still open for writing, and the slot RAUC wrote is read back (`rootfs.1`); the install changes no boot target; the step stores `trying` and the marker as the updater does, the updater's `Mark active` changes the boot target; the updater asks for the restart.
+1. Slot A: the verity root, the data partition and its binds, the fixed ids; the trial watchdog, run by hand, asks the boot-trial hook and leaves the good slot alone; the updater's unit runs and ends cleanly on a device that is not paired, storing its first state; another user's `InstallBundle`, `Install`, `Mark` and `rauc install` are refused by the bus, its restart request by polkit; a bundle of the counter the device runs is refused by install-check; bundle-2 (counter 2) is installed by the updater's call from a 0600 file of `sg-update`'s that is still open for writing, and the slot RAUC wrote is read back (`rootfs.1`); the install changes no boot target; the step stores `trying` and the marker as the updater does, the updater's `Mark active` changes the boot target; the updater asks for the restart.
 2. Slot B on trial: counter 2, the data partition kept; nothing confirms, and the trial watchdog restarts the device.
 3. Slot A again (B's one trial was used): the updater's start-up rule records the failed trial (`1 - 2`); bundle-2 is now refused by install-check (the counter that failed); bundle-3 installs, and the restart.
-4. Slot B on trial with counter 3: the updater marks it good; the trial watchdog runs later and leaves it alone.
+4. Slot B on trial with counter 3, three times: with the system bus stopped, and with the data partition masked, the trial watchdog still restarts the device and the boot path's next start is A; then the updater marks it good and the trial watchdog, which keeps running, leaves it alone.
 5. Slot B again, at the next start.
 6. Slot A's root with one flipped byte: dm-verity reports the block and the start ends; nothing ran from it.
+7. A command line without `sg.root=`, and one whose `root=` is the plain partition: the initramfs stops the start; nothing ran.
+
+Start 1 also checks the judged counter (a bundle of counter 2 handed over as release 3 is refused by install-check), that another user's `CanReboot` is `no`, and that the updater's trial time and the watchdog's timer come from the same value.
 
 ## The updater on the image
 
 The updater and what it needs from the image are described in [`../boards/linux/README.md`](../boards/linux/README.md#the-updater).
 Two things about it matter for the image as a whole:
 
-- The display cannot cause an install. It writes the update hint, a counter the updater takes as a hint only; every install is judged by the release check under the release keys built into the updater, and RAUC checks the bundle's signature and counter again (install-check). The display can keep a release from confirming, by changing its own identity files, which the updater signs with: the trial then runs out and the previous image starts. That is a denial, not a takeover.
+- The display cannot cause an install. It writes the update hint, a counter the updater takes as a hint only; every install is judged by the release check under the release keys built into the updater, and RAUC checks the bundle's signature and counter again (install-check, which also requires the counter the updater judged). The display can keep a release from confirming, by changing its own identity files, which the updater signs with: the trial then runs out and the previous image starts. That is a denial, not a takeover.
 - Two cases cost one restart that was not needed, and nothing else. M1: the updater is killed after it stored that a restart is due and before the boot-target call. M2: the boot-target call fails, and clearing the stored "restart due" fails too. In both the next run asks for the restart, the device starts the same slot, and the start-up rule empties `trying` (no marker, `lastResult` `none`).
 
 ## Known limits
@@ -198,4 +219,5 @@ Two things about it matter for the image as a whole:
 - RAUC is 1.13 (Debian trixie, with the fix for CVE-2026-34155), not 1.15: the image takes the snapshot's package. Plain bundles, which that issue concerns, are refused anyway.
 - The root hash is read from an unsigned boot partition until a model's signed boot signs it.
 - The QEMU test's boot path is the harness; each model's real one is tried on its hardware.
-- Not tried yet: a data partition that fails to mount (the trial watchdog should still run, since nothing it needs requires `/data`), and the `display.conf` bind mount with a real file.
+- Not tried yet: the `display.conf` bind mount with a real file. A data partition that fails to mount is tried only by masking its unit.
+- The initramfs stops a start without `sg.root=`; a boot path must pass `panic=<seconds>` so that the stop is a restart and never a shell on the console.

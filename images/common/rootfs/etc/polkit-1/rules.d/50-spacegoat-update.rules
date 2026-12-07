@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The updater may ask logind to start the device again (the trial start of an installed image, spec/update.md
-// section 5); no other user without a session may. Nothing else is granted.
+// Only the updater may ask logind to start the device again (the trial start of an installed image, spec/update.md
+// section 5): sg-update is allowed, every other user is refused, whether or not it has a session (a display run in a
+// seat session must not be able to end a trial). root is left as it is.
+var REBOOT = [
+  "org.freedesktop.login1.reboot",
+  "org.freedesktop.login1.reboot-multiple-sessions",
+  "org.freedesktop.login1.reboot-ignore-inhibit"
+];
 polkit.addRule(function (action, subject) {
-  if (subject.user === "sg-update" &&
-      (action.id === "org.freedesktop.login1.reboot" ||
-       action.id === "org.freedesktop.login1.reboot-multiple-sessions")) {
-    return polkit.Result.YES;
+  if (REBOOT.indexOf(action.id) < 0 || subject.user === "root") {
+    return polkit.Result.NOT_HANDLED;
   }
-  return polkit.Result.NOT_HANDLED;
+  return subject.user === "sg-update" ? polkit.Result.YES : polkit.Result.NO;
 });

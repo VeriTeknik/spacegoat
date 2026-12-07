@@ -36,7 +36,7 @@ rootfs() { # <dir> <counter>
   sh "$repo/images/common/build-rootfs.sh" --out "$work/$1" --model qemu-test --counter "$2" --version "1.0.$2" \
     --bootloader custom --handlers "$here/handlers.conf" --slots "$here/slots.conf" \
     --keyring "$work/keys/test-keyring.pem" --programs "$work/programs" --overlay "$here/rootfs" \
-    --packages linux-image-arm64
+    --packages linux-image-arm64 --trial-seconds 160
 }
 rootfs a 1
 rootfs b 2

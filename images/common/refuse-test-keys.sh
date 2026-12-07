@@ -1,0 +1,68 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Refuses published test key material, by the keys themselves and never by their names (a test key relabelled is still
+# a test key). Exit 0 when nothing published was found, 1 with one line per finding on stderr, 2 for a wrong call.
+#
+#   refuse-test-keys.sh --keyring FILE     every certificate in a RAUC keyring (PEM); a file with none is refused
+#   refuse-test-keys.sh --cert FILE        a bundle signer's certificate (PEM), the same way
+#   refuse-test-keys.sh --sg-update FILE   an updater binary: none of the published Ed25519 keys may be embedded
+#
+# Published: the private bytes 0..31, 32..63 and 64..95 of spec/README.md, as P-256 scalars and as Ed25519 seeds (the
+# TEST bundle keys of test-bundle-keys.sh are the first two as P-256), and every Ed25519 public key in
+# spec/vectors/update.json. Needs openssl and python3.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+vectors="$here/../../spec/vectors/update.json"
+mode=${1:-}
+file=${2:-}
+[ $# -eq 2 ] && [ -r "$file" ] || { echo "usage: refuse-test-keys.sh --keyring|--cert|--sg-update FILE" >&2; exit 2; }
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# The sha256 of the DER public key (SubjectPublicKeyInfo) of each published private key, one per line.
+published_spki() {
+  for first in 0 32 64; do
+    hex=$(i=$first; while [ "$i" -lt $((first + 32)) ]; do printf '%02x' "$i"; i=$((i + 1)); done)
+    printf 'asn1=SEQUENCE:k\n[k]\nv=INTEGER:1\np=FORMAT:HEX,OCTETSTRING:%s\nc=EXPLICIT:0,OID:prime256v1\n' "$hex" > "$work/ec.cnf"
+    openssl asn1parse -genconf "$work/ec.cnf" -out "$work/ec.der" -noout &&
+      openssl pkey -inform DER -in "$work/ec.der" -pubout -outform DER 2>/dev/null | sha256sum | cut -c1-64
+    printf '302e020100300506032b657004220420%s' "$hex" | python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.stdin.read()))' > "$work/ed.der"
+    openssl pkey -inform DER -in "$work/ed.der" -pubout -outform DER 2>/dev/null | sha256sum | cut -c1-64
+  done
+}
+
+certs() { # <file>: refuses the published keys among its certificates; a file with no certificate is refused too
+  awk -v d="$work" '/-----BEGIN CERTIFICATE-----/{n++; f=d "/cert." n ".pem"} n && f {print > f} /-----END CERTIFICATE-----/{f=""}' "$1"
+  published_spki > "$work/published"
+  [ "$(wc -l < "$work/published")" -eq 6 ] || { echo "refuse-test-keys: the published keys could not be derived" >&2; exit 1; }
+  n=0 found=0
+  for c in "$work"/cert.*.pem; do
+    [ -s "$c" ] || continue
+    spki=$(openssl x509 -in "$c" -noout -pubkey 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | cut -c1-64)
+    subject=$(openssl x509 -in "$c" -noout -subject 2>/dev/null) || { echo "refuse-test-keys: a certificate in $1 cannot be read" >&2; exit 1; }
+    n=$((n + 1))
+    if grep -qx "$spki" "$work/published"; then
+      echo "refuse-test-keys: $1 holds a published test key ($subject); its private bytes are public" >&2
+      found=1
+    fi
+  done
+  [ "$n" -gt 0 ] || { echo "refuse-test-keys: $1 holds no PEM certificate" >&2; exit 1; }
+  [ "$found" = 0 ] || exit 1
+}
+
+case $mode in
+  --keyring | --cert) certs "$file" ;;
+  --sg-update)
+    [ -r "$vectors" ] || { echo "refuse-test-keys: the published keys (spec/vectors/update.json) are not there" >&2; exit 1; }
+    python3 - "$vectors" "$file" <<'EOF' || exit 1
+import base64, re, sys
+keys = set(re.findall(r'ed25519:([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])', open(sys.argv[1]).read()))
+blob = open(sys.argv[2], 'rb').read()
+found = [k for k in sorted(keys) if base64.urlsafe_b64decode(k + '=') in blob]
+for k in found:
+    print('refuse-test-keys: %s embeds the published key %s; its private bytes are public' % (sys.argv[2], k), file=sys.stderr)
+sys.exit(1 if found else 0)
+EOF
+    ;;
+  *) echo "usage: refuse-test-keys.sh --keyring|--cert|--sg-update FILE" >&2; exit 2 ;;
+esac

@@ -308,9 +308,10 @@ What it needs from the image, and where the image gives it:
 | The device key and id, handed over by systemd (`LoadCredential=`) from the display's state on the data partition | `deploy/spacegoat-update.service` |
 | RAUC with `activate-installed=false`, so that an install changes no boot target | `images/common/rootfs/etc/rauc/system.conf.in` |
 | Only `sg-update` may call RAUC's `InstallBundle` and `Mark` | the image's bus policy for RAUC |
-| Only `sg-update` may ask logind for a restart | the image's polkit rule |
-| The counter checked again by RAUC itself before any slot is written | `install-check`, the image's pre-install handler |
-| A trial that is never confirmed is ended from outside | `spacegoat-trial-watchdog.timer` |
+| Only `sg-update` may ask logind for a restart; every other user is refused, root aside | the image's polkit rule |
+| The counter checked again by RAUC itself before any slot is written, and bound to the release judged: the updater writes the judged counter to `/run/spacegoat-update/installing` before each install | `install-check`, the image's pre-install handler; `src/update_rauc.c` |
+| A trial that is never confirmed is ended from outside, without the bus or `/data` | `spacegoat-trial-watchdog.timer` and the model's `boot-trial` hook |
+| One trial time for the updater and the watchdog | `build-rootfs.sh --trial-seconds` (the unit's `--trial-seconds` and the watchdog's first run, at 1.5 times it) |
 
 The bundle it hands to RAUC is its own download, `<sha256>.part` in its state directory, mode 0600, still open: RAUC (as root) reads it by path.
 The slot RAUC wrote is read back from RAUC's own record (`installed.count` and `installed.timestamp` before and after the install, `src/update_slots.c`), never taken to be "the slot that is not running"; an install after which no slot, more than one, or the running one shows a new record counts as failed.

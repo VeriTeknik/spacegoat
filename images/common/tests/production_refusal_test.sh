@@ -1,62 +1,112 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# A production image never carries a test key: build-rootfs.sh --production refuses a RAUC keyring named `test-` or
-# holding a certificate whose subject is `test-`, and an updater that embeds the published test release keys; a test
-# build takes both. Only the argument checks run (--check-only): nothing is downloaded or built. Needs openssl 3.4 or
-# later (test-bundle-keys.sh: -not_before, deterministic ECDSA), as in Debian trixie.
+# A production image never carries a test key, by the key and not by its name: build-rootfs.sh --production refuses a
+# RAUC keyring holding a published test key under any name or subject, a keyring with no certificate, a keyring
+# named `test-`, and an updater that embeds a published Ed25519 key under any id; refuse-test-keys.sh --cert does the
+# same for a bundle signer's certificate. The production fixtures are keys made for this run and thrown away. Only the
+# argument checks run (--check-only): nothing is downloaded or built. Needs openssl 3.4 or later (test-bundle-keys.sh:
+# -not_before, deterministic ECDSA), as in Debian trixie, and python3.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 build="$here/../build-rootfs.sh"
+refuse_keys="$here/../refuse-test-keys.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 sh "$here/../test-bundle-keys.sh" "$work/test" >/dev/null 2>&1 || { echo "FAIL: test keys could not be made"; exit 1; }
-# A keyring that is not named or subjected as the test one, from the third published test key's bytes (64 ... 95,
-# spec/README.md): what a production keyring looks like to the check, made here and never kept.
-hex=$(i=64; while [ "$i" -lt 96 ]; do printf '%02x' "$i"; i=$((i + 1)); done)
-printf 'asn1=SEQUENCE:k\n[k]\nv=INTEGER:1\np=FORMAT:HEX,OCTETSTRING:%s\nc=EXPLICIT:0,OID:prime256v1\n' "$hex" > "$work/k.cnf"
-openssl asn1parse -genconf "$work/k.cnf" -out "$work/k.der" -noout && openssl ec -inform DER -in "$work/k.der" -out "$work/k.key" 2>/dev/null &&
-  openssl req -new -x509 -key "$work/k.key" -subj /CN=spacegoat-bundle-keyring -days 1 -out "$work/keyring.pem" >/dev/null 2>&1 ||
-  { echo "FAIL: the other keyring could not be made"; exit 1; }
+# A production keyring: a key made for this run, never kept.
+openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$work/fresh.key" \
+  -subj /CN=spacegoat-bundle-keyring -days 1 -out "$work/keyring.pem" >/dev/null 2>&1 || { echo "FAIL: no fresh key"; exit 1; }
+# Published keys under a neutral subject: the scalar 0..31 (the test keyring's), 32..63 (the test signer's), 64..95,
+# as P-256, and 0..31 as Ed25519.
+relabel() { # <first byte> <ec|ed> <out>
+  hex=$(i=$1; while [ "$i" -lt $(($1 + 32)) ]; do printf '%02x' "$i"; i=$((i + 1)); done)
+  if [ "$2" = ec ]; then
+    printf 'asn1=SEQUENCE:k\n[k]\nv=INTEGER:1\np=FORMAT:HEX,OCTETSTRING:%s\nc=EXPLICIT:0,OID:prime256v1\n' "$hex" > "$work/k.cnf"
+    openssl asn1parse -genconf "$work/k.cnf" -out "$work/k.der" -noout
+  else
+    printf '302e020100300506032b657004220420%s' "$hex" | python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.stdin.read()))' > "$work/k.der"
+  fi
+  openssl pkey -inform DER -in "$work/k.der" -out "$work/k.pem" 2>/dev/null
+  openssl req -new -x509 -key "$work/k.pem" -subj /CN=prod-keyring -days 1 -out "$3" >/dev/null 2>&1
+}
+relabel 0 ec "$work/relabel-0.pem"
+relabel 32 ec "$work/relabel-32.pem"
+relabel 64 ec "$work/relabel-64.pem"
+relabel 0 ed "$work/relabel-ed.pem"
+cat "$work/keyring.pem" "$work/relabel-0.pem" > "$work/mixed.pem"
 cp "$work/keyring.pem" "$work/test-renamed.pem"
-cp "$work/test/test-keyring.pem" "$work/renamed.pem"
-mkdir -p "$work/prog-test" "$work/prog-release" "$work/prog-none"
-printf 'ELF...test-release-primary\0test-release-backup\0' > "$work/prog-test/sg-update"
-printf 'ELF...release-primary\0release-backup\0' > "$work/prog-release/sg-update"
+openssl x509 -in "$work/keyring.pem" -outform DER -out "$work/keyring.der"
+: > "$work/empty.pem"
+
+# Updaters: the published test pair under its own ids, the same pair under production ids (a build from a relabelled
+# test.keys), the published unknown signer beside a fresh key, and two keys made for this run.
+mkdir -p "$work/prog-test" "$work/prog-relabel" "$work/prog-unknown" "$work/prog-release" "$work/prog-none"
+b64raw() { python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.urlsafe_b64decode(sys.argv[1] + "="))' "$1"; }
+fresh_raw() { openssl genpkey -algorithm ed25519 2>/dev/null | openssl pkey -pubout -outform DER 2>/dev/null | tail -c 32; }
+{ printf 'ELF...test-release-primary\0'; b64raw A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg; printf 'test-release-backup\0'; b64raw Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc; } > "$work/prog-test/sg-update"
+{ printf 'ELF...release-primary\0'; b64raw A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg; printf 'release-backup\0'; b64raw Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc; } > "$work/prog-relabel/sg-update"
+{ printf 'ELF...release-primary\0'; b64raw JUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0; printf 'release-backup\0'; fresh_raw; } > "$work/prog-unknown/sg-update"
+{ printf 'ELF...release-primary\0'; fresh_raw; printf 'release-backup\0'; fresh_raw; } > "$work/prog-release/sg-update"
 
 failed=0
 checked=0
-# run <expect: pass|refuse> <what> <arguments...>
-run() {
+judge() { # <expect: pass|refuse> <what> <rc> <words a refusal names>
+  checked=$((checked + 1))
+  if [ "$1" = pass ] && [ "$3" -eq 0 ]; then return; fi
+  if [ "$1" = refuse ] && [ "$3" -ne 0 ] && grep -qi "$4" "$work/out"; then return; fi
+  failed=$((failed + 1))
+  echo "FAIL: $2 (exit $3, expected $1)"
+  sed 's/^/  /' "$work/out"
+}
+run() { # <expect> <what> <arguments...>
   expect=$1 what=$2
   shift 2
   sh "$build" --check-only --model test-model --counter 1 --version 1.0.0 --bootloader custom --slots /dev/null "$@" \
     > "$work/out" 2>&1
-  rc=$?
-  checked=$((checked + 1))
-  if [ "$expect" = pass ] && [ "$rc" -eq 0 ]; then return; fi
-  if [ "$expect" = refuse ] && [ "$rc" -ne 0 ] && grep -qi 'production' "$work/out"; then return; fi
-  failed=$((failed + 1))
-  echo "FAIL: $what (exit $rc, expected $expect)"
-  sed 's/^/  /' "$work/out"
+  judge "$expect" "$what" $? 'production\|published\|certificate'
+}
+cert() { # <expect> <what> <file>
+  sh "$refuse_keys" --cert "$3" > "$work/out" 2>&1
+  judge "$1" "$2" $? 'published\|certificate'
 }
 
 run pass   'a test build with the test keyring and test release keys' \
   --keyring "$work/test/test-keyring.pem" --programs "$work/prog-test"
-run pass   'a production build with its own keyring and release keys' \
+run pass   'a production build with a fresh keyring and fresh release keys' \
   --production --keyring "$work/keyring.pem" --programs "$work/prog-release"
 run refuse 'production with the test keyring' \
   --production --keyring "$work/test/test-keyring.pem" --programs "$work/prog-release"
 run refuse 'production with a keyring file named test-' \
   --production --keyring "$work/test-renamed.pem" --programs "$work/prog-release"
-run refuse 'production with the test keyring under another name' \
-  --production --keyring "$work/renamed.pem" --programs "$work/prog-release"
+run refuse 'production with the test keyring key under another subject' \
+  --production --keyring "$work/relabel-0.pem" --programs "$work/prog-release"
+run refuse 'production with the test signer key as a keyring' \
+  --production --keyring "$work/relabel-32.pem" --programs "$work/prog-release"
+run refuse 'production with the third published key' \
+  --production --keyring "$work/relabel-64.pem" --programs "$work/prog-release"
+run refuse 'production with a published key as Ed25519' \
+  --production --keyring "$work/relabel-ed.pem" --programs "$work/prog-release"
+run refuse 'production with a fresh key beside a published one' \
+  --production --keyring "$work/mixed.pem" --programs "$work/prog-release"
+run refuse 'production with a keyring that holds no PEM certificate (DER)' \
+  --production --keyring "$work/keyring.der" --programs "$work/prog-release"
+run refuse 'production with an empty keyring' \
+  --production --keyring "$work/empty.pem" --programs "$work/prog-release"
 run refuse 'production with an updater that embeds the test release keys' \
   --production --keyring "$work/keyring.pem" --programs "$work/prog-test"
+run refuse 'production with an updater that embeds the test keys under production ids' \
+  --production --keyring "$work/keyring.pem" --programs "$work/prog-relabel"
+run refuse 'production with an updater that embeds the published unknown signer' \
+  --production --keyring "$work/keyring.pem" --programs "$work/prog-unknown"
 run refuse 'production with no updater' \
   --production --keyring "$work/keyring.pem" --programs "$work/prog-none"
 run refuse 'production with no programs at all' \
   --production --keyring "$work/keyring.pem"
+cert pass   'a fresh bundle signer' "$work/keyring.pem"
+cert refuse 'the test bundle signer' "$work/test/test-signer.pem"
+cert refuse 'the test signer key under another subject' "$work/relabel-32.pem"
+cert refuse 'a signer file with no certificate' "$work/empty.pem"
 
 echo "$((checked - failed))/$checked checks passed"
 [ "$failed" -eq 0 ]

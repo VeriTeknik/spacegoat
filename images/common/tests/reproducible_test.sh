@@ -10,10 +10,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 common=$(cd "$here/.." && pwd)
 work=${1:-$(mktemp -d)}
 mkdir -p "$work"
-if ! command -v mmdebstrap >/dev/null; then
-  apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mmdebstrap squashfs-tools cryptsetup-bin openssl python3 ca-certificates >/dev/null
-fi
+# The build tools from the same snapshot as the image (build-env.sh), so that this holds on another day too.
+command -v mmdebstrap >/dev/null || sh "$common/build-env.sh"
 sh "$common/test-bundle-keys.sh" "$work/keys"
 printf '[slot.rootfs.0]\ndevice=/dev/disk/by-partlabel/root-a\ntype=raw\nbootname=A\n' > "$work/slots.conf"
 for n in 1 2; do
@@ -21,7 +19,7 @@ for n in 1 2; do
     --bootloader noop --slots "$work/slots.conf" --keyring "$work/keys/test-keyring.pem" --packages linux-image-arm64
 done
 failed=0
-for f in rootfs.img verity.env vmlinuz initrd.img image packages.txt; do
+for f in rootfs.img verity.env vmlinuz initrd.img image packages.txt tool-versions.txt; do
   if cmp -s "$work/build-1/$f" "$work/build-2/$f"; then
     echo "same: $f $(sha256sum "$work/build-1/$f" | cut -c1-64)"
   else

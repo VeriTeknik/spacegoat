@@ -6,7 +6,7 @@
 #   sg.verity=<offset>:<root hash>  where the hash tree starts, in bytes, and its root hash
 #   root=/dev/mapper/sgroot
 # A block whose hash does not match restarts the device (restart-on-corruption): a slot on trial is then left by the
-# boot path; nothing ever runs from a block that does not match.
+# boot path; nothing ever runs from a block that does not match. Without sg.root= or with another root= the start stops.
 PREREQ="udev"
 prereqs() { echo "$PREREQ"; }
 case ${1:-} in prereqs) prereqs; exit 0 ;; esac
@@ -19,7 +19,11 @@ for arg in $(cat /proc/cmdline); do
     sg.verity=*) verity=${arg#sg.verity=} ;;
   esac
 done
-[ -n "$dev" ] || exit 0
+# This initramfs belongs to an image of this layer: its root is started through dm-verity or not at all. A command line
+# without sg.root=, or whose root= is not the verity device, is a boot path that lost its arguments (or was edited):
+# never a reason to start the root unverified. The boot path passes panic=<seconds>, so the device restarts.
+[ -n "$dev" ] || panic "spacegoat: no sg.root= on the command line; this image starts only through dm-verity"
+[ "${ROOT:-}" = /dev/mapper/sgroot ] || panic "spacegoat: root=${ROOT:-} is not the dm-verity device /dev/mapper/sgroot; not started"
 [ -n "$verity" ] || panic "spacegoat: sg.root without sg.verity; this slot is not started"
 offset=${verity%%:*}
 hash=${verity#*:}

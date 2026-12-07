@@ -7,26 +7,29 @@
 #
 #   build-rootfs.sh --out DIR --model NAME --counter N --version X.Y.Z --bootloader B --slots FILE --keyring FILE
 #                   [--handlers FILE] [--programs DIR] [--overlay DIR]... [--packages a,b] [--arch arm64]
-#                   [--family gosterge] [--production] [--check-only]
+#                   [--family gosterge] [--trial-seconds 600] [--production] [--check-only]
 #
 # Out: rootfs.img (squashfs, then its dm-verity hash tree from `hash_offset`), verity.env (ROOT_HASH, HASH_OFFSET,
-# DATA_SIZE), vmlinuz and initrd.img (the kernel the image carries), image (the description it embeds) and
-# packages.txt (every package and version in it).
+# DATA_SIZE), vmlinuz and initrd.img (the kernel the image carries), image (the description it embeds),
+# packages.txt (every package and version in it) and tool-versions.txt (the build tools that shaped it).
 #
-# --keyring    the RAUC keyring the image trusts (PEM). A file named `test-`, or holding a certificate whose subject
-#              is `test-`, is the test keyring (test-bundle-keys.sh): --production refuses it.
+# --keyring    the RAUC keyring the image trusts (PEM). --production refuses a file named `test-`, one with no PEM
+#              certificate, and one holding any published test key under any name (refuse-test-keys.sh).
 # --programs   files put in /usr/local/bin (sg-update, sg-display, ...). --production needs sg-update there, and
-#              refuses one that embeds the published test release keys (boards/linux/release-keys/test.keys).
-# --overlay    a directory copied over the root after the common layer (a model's files; the QEMU test's).
+#              refuses one that embeds a published release key under any id (refuse-test-keys.sh --sg-update).
+# --overlay    a directory copied over the root after the common layer (a model's files; the QEMU test's). A model's
+#              overlay gives /usr/lib/spacegoat/boot-trial, the trial watchdog's hook (images/README.md, "The trial").
+# --trial-seconds  the updater's trial time; the trial watchdog's first run is due at 1.5 times it (one value for both).
 # --check-only check the arguments, the production rules included, and stop: nothing is downloaded or built.
 #
-# Needs root (mmdebstrap --mode=root), mmdebstrap, mksquashfs, veritysetup, and the network to snapshot.debian.org.
+# Needs root (mmdebstrap --mode=root), the tools build-env.sh installs from the same snapshot, and the network to
+# snapshot.debian.org.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 
 out= model= counter= version= bootloader= slots= keyring= handlers= programs= packages_extra= arch=arm64
-family=gosterge production=0 check_only=0 overlays=
+family=gosterge production=0 check_only=0 overlays= trial_seconds=600
 die() { echo "build-rootfs: $1" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case $1 in
@@ -43,6 +46,7 @@ while [ $# -gt 0 ]; do
     --packages) packages_extra=$2; shift 2 ;;
     --arch) arch=$2; shift 2 ;;
     --family) family=$2; shift 2 ;;
+    --trial-seconds) trial_seconds=$2; shift 2 ;;
     --production) production=1; shift ;;
     --check-only) check_only=1; shift ;;
     *) die "unknown argument: $1" ;;
@@ -53,6 +57,8 @@ printf '%s\n' "$model" | grep -Eqx '[a-z0-9][a-z0-9-]{1,31}' || die "--model mus
 printf '%s\n' "$counter" | grep -Eqx '0|[1-9][0-9]{0,15}' || die "--counter must be a counter (0 for a build that is not a release)"
 printf '%s\n' "$version" | grep -Eqx '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}' || die "--version must be X.Y.Z"
 [ "$family" = gosterge ] || [ "$family" = hub ] || die "--family is gosterge or hub"
+printf '%s\n' "$trial_seconds" | grep -Eqx '[1-9][0-9]{1,4}' && [ "$trial_seconds" -ge 60 ] && [ "$trial_seconds" -le 86400 ] ||
+  die "--trial-seconds is 60 to 86400 (the updater's own range)"
 [ -n "$bootloader" ] || die "--bootloader is the model's (RAUC's bootloader= value)"
 [ -n "$slots" ] && [ -r "$slots" ] || die "--slots names the model's [slot.*] sections"
 [ -z "$handlers" ] || [ -r "$handlers" ] || die "--handlers cannot be read"
@@ -60,27 +66,23 @@ printf '%s\n' "$version" | grep -Eqx '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}' || die
 [ -z "$programs" ] || [ -d "$programs" ] || die "--programs is not a directory"
 for o in $overlays; do [ -d "$o" ] || die "--overlay $o is not a directory"; done
 
-# ---- the production rules: a production image never carries a test key ----
+# ---- the production rules: a production image never carries a test key, by the key and not by its name ----
 keyring_name=$(basename "$keyring")
-keyring_is_test() {
-  case $keyring_name in test-*) return 0 ;; esac
-  # Every certificate in the file, by subject.
-  awk '/-----BEGIN CERTIFICATE-----/{n++} {print > (f "/cert." n ".pem")}' f="$tmp" "$keyring"
-  for c in "$tmp"/cert.*.pem; do
-    [ -s "$c" ] || continue
-    subject=$(openssl x509 -in "$c" -noout -subject -nameopt multiline 2>/dev/null) || return 0
-    printf '%s\n' "$subject" | grep -Eq 'commonName *= *test-' && return 0
-  done
-  return 1
-}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-if keyring_is_test; then test_keyring=1; else test_keyring=0; fi
 if [ "$production" = 1 ]; then
-  [ "$test_keyring" = 0 ] || die "a production image never trusts the test keyring ($keyring_name): name the production keyring"
+  case $keyring_name in
+    test-*) die "a production image never trusts a keyring named test- ($keyring_name): name the production keyring" ;;
+  esac
+  # Every certificate in the keyring against the published test keys (refuse-test-keys.sh); a keyring with none is
+  # refused too, since nothing in it could be checked.
+  sh "$here/refuse-test-keys.sh" --keyring "$keyring" ||
+    die "a production image never trusts a published test key, nor a keyring with no certificate: see above"
   [ -n "$programs" ] && [ -f "$programs/sg-update" ] || die "a production image carries the updater: --programs has no sg-update"
   ! grep -aq 'test-release-' "$programs/sg-update" ||
     die "a production image never embeds the published test release keys: sg-update was built with release-keys/test.keys"
+  sh "$here/refuse-test-keys.sh" --sg-update "$programs/sg-update" ||
+    die "a production image never embeds a published release key, whatever its id: see above"
 else
   echo "build-rootfs: a TEST image (not --production): it may trust the test keyring and the test release keys"
 fi
@@ -115,7 +117,7 @@ cp "$slots" "$stage/slots"
 if [ -n "$handlers" ]; then cp "$handlers" "$stage/handlers"; else : > "$stage/handlers"; fi
 cp "$keyring" "$stage/$keyring_name"
 printf 'family=%s\nmodel=%s\ncounter=%s\nversion=%s\n' "$family" "$model" "$counter" "$version" > "$stage/image"
-printf 'MODEL=%s\nBOOTLOADER=%s\nKEYRING=%s\n' "$model" "$bootloader" "$keyring_name" > "$stage/env"
+printf 'MODEL=%s\nBOOTLOADER=%s\nKEYRING=%s\nTRIAL_SECONDS=%s\n' "$model" "$bootloader" "$keyring_name" "$trial_seconds" > "$stage/env"
 cp "$here/customize.sh" "$stage/customize.sh"
 
 archive=http://snapshot.debian.org/archive
@@ -153,4 +155,6 @@ root_hash=$(veritysetup format "$out/rootfs.img" "$out/rootfs.img" --hash-offset
   --data-block-size=4096 --hash-block-size=4096 --salt="$salt" --uuid="$uuid" | sed -n 's/^Root hash:[[:space:]]*//p')
 printf '%s\n' "$root_hash" | grep -Eqx '[0-9a-f]{64}' || die "veritysetup gave no root hash"
 printf 'ROOT_HASH=%s\nHASH_OFFSET=%s\nDATA_SIZE=%s\n' "$root_hash" "$data_size" "$data_size" > "$out/verity.env"
+# The tools that shaped these bytes (build-env.sh installs them from the same snapshot).
+sh "$here/tool-versions.sh" > "$out/tool-versions.txt"
 echo "build-rootfs: $out/rootfs.img, root hash $root_hash"

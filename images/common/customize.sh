@@ -45,6 +45,15 @@ for u in "$sg/units/"*; do install -m 0644 "$u" "/usr/lib/systemd/system/$(basen
 if [ -x /usr/local/bin/sg-update ]; then systemctl enable spacegoat-update.timer spacegoat-update.path; fi
 if [ -x /usr/local/bin/sg-display ]; then systemctl enable spacegoat-display.service; fi
 
+# One trial time for the updater and its watchdog: the watchdog's first look is at 1.5 times the updater's trial, so
+# that it never ends a trial the updater would still confirm.
+install -d -m 0755 /usr/lib/systemd/system/spacegoat-update.service.d /usr/lib/systemd/system/spacegoat-trial-watchdog.timer.d
+printf '# Written by customize.sh from build-rootfs.sh --trial-seconds.\n[Service]\nExecStart=\nExecStart=/usr/local/bin/sg-update --trial-seconds %s\n' \
+  "$TRIAL_SECONDS" > /usr/lib/systemd/system/spacegoat-update.service.d/trial.conf
+# An empty OnBootSec= clears every monotonic timer of the unit, so the repeat is said again here.
+printf '# Written by customize.sh from build-rootfs.sh --trial-seconds: 1.5 times the updater'"'"'s trial time.\n[Timer]\nOnBootSec=\nOnBootSec=%ss\nOnUnitActiveSec=2min\n' \
+  "$((TRIAL_SECONDS * 3 / 2))" > /usr/lib/systemd/system/spacegoat-trial-watchdog.timer.d/trial.conf
+
 install -d -m 0755 /data
 # Where the display's state is bound from the data partition (var-lib-spacegoat\x2ddisplay.mount).
 install -d -m 0700 /var/lib/spacegoat-display

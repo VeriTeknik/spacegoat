@@ -1,12 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # The trial's watchdog, outside the updater (spec/update.md section 5, rolling back): a while after every start, a
-# slot that is still not marked good is left. The updater's trial time is 600 s; this waits longer.
+# slot that is on trial and still not marked good is left. Then again every 2 minutes, so that a moment when the boot
+# path could not say is not final for the whole start.
+#
+# The first run is due at 1.5 times the updater's trial time. Both come from one value, build-rootfs.sh
+# --trial-seconds, which writes the updater's --trial-seconds and this OnBootSec= together (customize.sh); the 15
+# minutes here are for the default 600 s and are replaced by that drop-in.
 [Unit]
 Description=SpaceGoat trial watchdog
 Documentation=https://github.com/VeriTeknik/spacegoat
 
 [Timer]
 OnBootSec=15min
+OnUnitActiveSec=2min
 AccuracySec=10s
 
 [Install]

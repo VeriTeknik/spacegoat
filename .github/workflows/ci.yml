@@ -242,16 +242,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: RAUC's install-check lets through only a counter above confirmed and lastFailed, and refuses what it cannot read
+      - name: RAUC's install-check lets through only the judged counter, above confirmed and lastFailed, and refuses what it cannot read
         run: sh images/common/tests/install_check_test.sh
-      - name: A production image refuses the test keyring and the test release keys
-        # In Debian trixie: the test keys need openssl 3.4 or later (the runner has 3.0).
+      - name: A production image refuses published test keys by their bytes, under any name
+        # In Debian trixie with the tools from the image's snapshot: the test keys need openssl 3.4 or later (the runner has 3.0).
         run: >-
           docker run --rm -v "$PWD":/src:ro
           debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
-          sh -c 'apt-get update -qq && apt-get install -y -qq openssl >/dev/null && sh /src/images/common/tests/production_refusal_test.sh'
+          sh -c 'sh /src/images/common/build-env.sh >/dev/null && sh /src/images/common/tests/production_refusal_test.sh'
       - name: The common root, built twice from the same recipe and snapshot, gives the same bytes
-        # In Debian trixie, as the images are built; root for mmdebstrap's root mode.
+        # In Debian trixie with the build tools from the image's own snapshot (build-env.sh); root for mmdebstrap's root mode.
         run: >-
           docker run --rm --privileged -v "$PWD":/src:ro
           debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
