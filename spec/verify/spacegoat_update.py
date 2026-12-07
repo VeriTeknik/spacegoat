@@ -117,21 +117,28 @@ def _base_point():
     return (x, y, 1, x * y % _P)
 
 
-_BASE_DOUBLINGS = []  # [2^i]B for i = 0..252, filled on first use
+_BASE_DOUBLINGS = ()  # [2^i]B for i = 0..252, published whole on first use
 
 
 def _base_mult(k):
     """[k]B for 0 <= k < 2^253, from a table of doublings of B."""
-    if not _BASE_DOUBLINGS:
+    global _BASE_DOUBLINGS
+    table = _BASE_DOUBLINGS
+    if not table:
+        # Built in a local list and published as a complete tuple in one assignment,
+        # so a concurrent first call never sees a partial table.
+        doublings = []
         point = _base_point()
         for _ in range(253):
-            _BASE_DOUBLINGS.append(point)
+            doublings.append(point)
             point = _point_add(point, point)
+        table = tuple(doublings)
+        _BASE_DOUBLINGS = table
     result = _IDENTITY
     i = 0
     while k:
         if k & 1:
-            result = _point_add(result, _BASE_DOUBLINGS[i])
+            result = _point_add(result, table[i])
         k >>= 1
         i += 1
     return result
