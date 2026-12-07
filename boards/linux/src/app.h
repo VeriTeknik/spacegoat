@@ -31,6 +31,10 @@ typedef struct {
   char cards_socket[104]; /* where the card service hands cards over; empty: this display shows no cards */
   char setup_socket[104]; /* where the setup service is told to open its network; empty: this device has none */
   int create_state_dir; /* make the state directory when it is missing; a device never sets this */
+  /* Where the update hint's counter is written for the updater (spec/update.md section 6), whenever a status answer
+   * carries a different one, and removed when one carries none; empty: this display tells no updater. The display
+   * never installs anything: sg-update, a program of its own user, reads this file. */
+  char update_hint[108];
   sg_hub_config hub;
   sg_lang lang;
   /* The rotation of views as the configuration writes it (spec/device.md, section 10.5), without the key and with

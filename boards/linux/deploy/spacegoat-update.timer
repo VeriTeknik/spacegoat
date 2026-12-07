@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Runs the updater soon after every start (the start-up rule, and the confirming status read of a release on trial,
+# well within its trial time), then every 15 minutes: a report that was not recorded is sent again, and a hint that had
+# to wait its 60 minutes is looked at again (spec/update.md sections 6 and 9).
+[Unit]
+Description=SpaceGoat updater, at start and every 15 minutes
+Documentation=https://github.com/VeriTeknik/spacegoat
+
+[Timer]
+OnBootSec=20s
+OnUnitInactiveSec=15min
+RandomizedDelaySec=60s
+
+[Install]
+WantedBy=timers.target

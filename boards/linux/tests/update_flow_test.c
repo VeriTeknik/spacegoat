@@ -277,8 +277,9 @@ static void boot(void) {
 /* Runs the device, start after start, until a run ends with nothing more to do. A cut (power lost at step `cut`) or a
  * restart starts it again. After the first start the hub hints at nothing: what is left is the start-up rule. */
 static sg_upd_outcome run_device(int cut, int outcome_up) {
-  sg_upd_outcome out = SG_UPD_DONE;
-  int starts;
+  /* Kept in memory across the longjmp of a power cut. */
+  volatile sg_upd_outcome out = SG_UPD_DONE;
+  volatile int starts;
   w.cut = cut;
   w.outcome_up = outcome_up;
   for (starts = 0; starts < 8; starts++) {

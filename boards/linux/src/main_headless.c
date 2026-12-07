@@ -2,7 +2,7 @@
 /*
  * The display device without a display, for tests: the same loop, drawing into memory.
  *   sg-display-headless --state DIR --hub https://host[:port] [--ca FILE] [--cards SOCKET] [--views LINE]
- *                       [--lang en] [--size WxH] [--shots DIR]
+ *                       [--update-hint FILE] [--lang en] [--size WxH] [--shots DIR]
  * `--views` is the value of the configuration's `views` line (spec/device.md, section 10.5).
  * Inputs are lines on standard input, one acted on per turn: focus, select, tap, hold, touch X Y, short, long,
  * swipe left (a finger drawn from right to left), swipe right, quit.
@@ -78,6 +78,10 @@ int main(int argc, char **argv) {
       snprintf(config.views, sizeof config.views, "%s", argv[i + 1]);
       config.have_views = 1;
     }
+    else if (strcmp(argv[i], "--update-hint") == 0) {
+      if (strlen(argv[i + 1]) >= sizeof config.update_hint) { fprintf(stderr, "%s: the value of --update-hint is too long\n", argv[0]); return 2; }
+      memcpy(config.update_hint, argv[i + 1], strlen(argv[i + 1]) + 1);
+    }
     else if (strcmp(argv[i], "--lang") == 0) config.lang = strcmp(argv[i + 1], "en") == 0 ? SG_LANG_EN : SG_LANG_TR;
     else if (strcmp(argv[i], "--size") == 0) { if (sscanf(argv[i + 1], "%5dx%5d", &w, &h) != 2) w = h = 0; } /* at most five digits a side: no overflow before the bounds check */
     else if (strcmp(argv[i], "--shots") == 0) shots = argv[i + 1];
@@ -86,7 +90,7 @@ int main(int argc, char **argv) {
   /* An option left without its value (a last "--ca" names no file) is refused: running on another trust, or other
    * settings, than the ones asked for would be worse than not running. */
   if (i != argc || !config.state_dir[0] || !config.hub.origin[0] || w < 320 || h < 240 || w > SG_UI_SIDE_MAX || h > SG_UI_SIDE_MAX) {
-    fprintf(stderr, "usage: %s --state DIR --hub https://host[:port] [--ca FILE] [--cards SOCKET] [--views LINE] [--lang en] [--size WxH] [--shots DIR]\n", argv[0]);
+    fprintf(stderr, "usage: %s --state DIR --hub https://host[:port] [--ca FILE] [--cards SOCKET] [--views LINE] [--update-hint FILE] [--lang en] [--size WxH] [--shots DIR]\n", argv[0]);
     return 2;
   }
   rgb = calloc((size_t)w * (size_t)h, 3);

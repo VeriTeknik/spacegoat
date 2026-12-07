@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SpaceGoat updater (spec/update.md): one run does what is due now and ends. Started by spacegoat-update.path when the
+# display writes a hint, and by spacegoat-update.timer (soon after boot, for the start-up rule and the confirming
+# status read within the trial time, then every 15 minutes). systemd runs one at a time.
+#
+# Needs, from the image (images/common, Task 3): the user and group sg-update (spacegoat-update.sysusers.conf); the
+# directory /data/spacegoat/update, owned by sg-update, mode 0700, made when the data partition is made, never here
+# (a data partition that failed to mount is a fault, not a first start); /etc/spacegoat/image; RAUC with
+# activate-installed=false; a D-Bus policy that lets only sg-update call RAUC's InstallBundle and Mark; a polkit rule
+# that lets sg-update ask logind for a reboot.
+[Unit]
+Description=SpaceGoat updater
+Documentation=https://github.com/VeriTeknik/spacegoat
+After=network-online.target rauc.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/sg-update
+User=sg-update
+Group=sg-update
+# The device key and id, read by systemd and handed to this service alone ($CREDENTIALS_DIRECTORY): the display's
+# directory stays the display's. The updater signs its requests as the device (spec/update.md section 7).
+LoadCredential=seed:/var/lib/spacegoat-display/seed
+LoadCredential=device_id:/var/lib/spacegoat-display/device_id
+# What lasts until the device starts again; kept between runs.
+RuntimeDirectory=spacegoat-update
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/data/spacegoat/update
+# A bundle of a few gigabytes downloads slowly; a run that is still going after this is ended (an attempt that waits
+# on "not now" goes on at the next run).
+TimeoutStartSec=6h
+# No core file: it would hold the device key.
+LimitCORE=0
+
+SystemCallFilter=~listen accept accept4
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SocketBindDeny=any
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UMask=0077

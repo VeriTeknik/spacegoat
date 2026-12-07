@@ -207,6 +207,9 @@ typedef struct {
   uint32_t total, reachable, not_live;
   uint8_t fresh, show_names;
   uint32_t next_poll_s; /* as sent; sg_status paces by it within bounds */
+  /* The update hint (spec/update.md section 6), `"update":{"counter":<n>}`: its counter, 0 when the field is absent,
+   * not of that form, or there twice. A malformed hint never makes the body not a status: it is skipped. */
+  int64_t update_counter;
 } sg_status_body;
 
 typedef enum {

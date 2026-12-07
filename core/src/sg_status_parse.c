@@ -186,11 +186,27 @@ static int is_pair(sg_level level, sg_label label) {
   return 0;
 }
 
+/* The update hint: an object of exactly one field, `counter`, an integer from 1 to 2^53 - 1 in digits only. Whatever
+ * the value is, it is skipped as any JSON value; `out` is the counter when it is of that form, else 0. 0 is returned
+ * only when the value is not JSON at all. */
+static int read_update_hint(cursor *c, int64_t *out) {
+  cursor probe = *c;
+  const char *key;
+  size_t key_len;
+  int64_t v = 0;
+  int ok = object_open(&probe) == 1 && object_key(&probe, &key, &key_len) && is_word(key, key_len, "counter") && !at(&probe, '-') &&
+           read_int53(&probe, &v) && v >= 1 && object_next(&probe) == 0;
+  if (!skip_value(c, 1)) return 0;
+  *out = ok ? v : 0;
+  return 1;
+}
+
 static int read_v1(const char *body, size_t len, sg_status_body *out) {
   cursor c;
-  unsigned seen = 0;
+  unsigned seen = 0, hints = 0;
   uint32_t version;
   uint64_t generated;
+  int64_t hint = 0;
   int more;
   c.p = body;
   c.end = body + len;
@@ -222,6 +238,9 @@ static int read_v1(const char *body, size_t len, sg_status_body *out) {
     } else if (is_word(key, key_len, "nextPollSeconds")) {
       ONCE(64u);
       if (!read_uint(&c, &out->next_poll_s)) return 0;
+    } else if (is_word(key, key_len, "update")) {
+      hints++;
+      if (!read_update_hint(&c, &hint)) return 0;
     } else if (!skip_value(&c, 1)) {
       return 0;
     }
@@ -229,6 +248,7 @@ static int read_v1(const char *body, size_t len, sg_status_body *out) {
   }
   if (more != 0 || seen != 127u || !at_end(&c)) return 0;
   if (!is_pair(out->level, out->label)) return 0;
+  out->update_counter = hints == 1 ? hint : 0;
   /* A critical headline counts at least the services it lists, and at least one. */
   if (out->level == SG_LEVEL_CRITICAL && (out->count == 0 || out->count < out->item_count)) return 0;
   /* Stale monitoring data is never calm: a body that says both is not believed. */

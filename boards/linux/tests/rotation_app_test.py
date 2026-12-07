@@ -90,7 +90,7 @@ def why_refused(public, method, path, headers, key_id=KEY_ID, now=None):
     return None if public and verifier.ed25519_verify(public, message.encode(), raw) else "signature"
 
 
-def status_body(level, pace=5):
+def status_body(level, pace=5, update=None):
     if level == "critical":
         headline = {"level": "critical", "label": "unreachable", "count": 1, "revision": "00000000000000c1",
                     "items": [{"kind": "vps", "name": "web-1", "since": "2026-12-01T09:12:00.000Z"}]}
@@ -104,7 +104,11 @@ def status_body(level, pace=5):
     body = {"v": 1, "company": {"name": "Test Company"}, "headline": headline,
             "monitored": {"total": 3, "reachable": reachable, "notLive": 0}, "fresh": True, "showNames": True,
             "generatedAt": "2026-12-01T09:15:30.123Z", "nextPollSeconds": pace}
-    return json.dumps(body, separators=(",", ":")).encode()
+    text = json.dumps(body, separators=(",", ":"))
+    # The update hint (spec/update.md section 6), as raw JSON so that a case can send one of the wrong form.
+    if update is not None:
+        text = text[:-1] + ',"update":' + update + "}"
+    return text.encode()
 
 
 class Hub:
@@ -115,6 +119,7 @@ class Hub:
 
     def __init__(self, home, pace=5, views=None, clock_offset=0, key_id=KEY_ID):
         self.level = "calm"
+        self.update = None  # the update hint's value as raw JSON, or None for none
         self.clock_offset = clock_offset  # the stand-in's clock is this far ahead of the machine's
         self.key_id = key_id  # the key id it takes for the device's
         self.pace = pace
@@ -195,7 +200,7 @@ class Hub:
                     self.end_headers()
                     return
                 level = hub.level
-                body = status_body(level, hub.pace)
+                body = status_body(level, hub.pace, hub.update)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -220,7 +225,7 @@ class Hub:
 class Display:
     """sg-display-headless, the card service it connects to, and what it says."""
 
-    def __init__(self, build, hub, home, views=None, lang="en", setup=False):
+    def __init__(self, build, hub, home, views=None, lang="en", setup=False, update_hint=None):
         self.home = tempfile.mkdtemp(dir=home)
         state = os.path.join(self.home, "state")
         os.mkdir(state, 0o700)
@@ -239,6 +244,8 @@ class Display:
                 "--size", "320x240", "--lang", lang]
         if views is not None:
             args += ["--views", views]
+        if update_hint is not None:
+            args += ["--update-hint", update_hint]
         self.setup = None
         self.setup_heard = []  # (time, line) the display said to the setup service
         if setup:
@@ -758,6 +765,41 @@ def case_window(case, build, home, b):
         hub.close()
 
 
+def case_update_hint(case, build, home, b):
+    """The display hands the update hint of a status answer to the updater as a file (spec/update.md section 6): written
+    whole when it changes, removed when a status carries none, and a hint of the wrong form is skipped while the body
+    stays a status."""
+    hub = Hub(home, pace=5)
+    hint = os.path.join(tempfile.mkdtemp(dir=home), "counter")
+
+    def content():
+        try:
+            with open(hint, "rb") as f:
+                return f.read()
+        except OSError:
+            return None
+
+    hub.update = '{"counter":13}'
+    d = Display(build, hub, home, update_hint=hint)
+    try:
+        if started(case, d):
+            case.check("the hint's counter is written for the updater", wait_for(lambda: content() == b"13\n", 15))
+            hub.update = '{"counter":14}'
+            case.check("a new counter replaces it", wait_for(lambda: content() == b"14\n", 15))
+            hub.update = None
+            case.check("a status without a hint removes it", wait_for(lambda: content() is None, 15))
+            hub.update = '{"counter":"15"}'
+            n, since = len(hub.served), time.monotonic()
+            served = wait_for(lambda: len(hub.served) >= n + 2, 15)
+            case.check("a hint of the wrong form is not written", served and content() is None)
+            case.check("... and the body is still a status: no other screen was drawn",
+                       not [line for at, line in list(d.drawn) if at >= since and line.startswith("screen ")])
+            case.check("nothing but the hint's file is left beside it", os.listdir(os.path.dirname(hint)) in ([], ["counter"]))
+    finally:
+        d.close()
+        hub.close()
+
+
 def hub_views_cases(build, home):
     """Every hub views case, side by side; what each found is said when all are over."""
     b = vector_bodies()
@@ -774,6 +816,7 @@ def hub_views_cases(build, home):
         ("the stand-in's clock is 301 s ahead: a timestamp 301 s old", lambda c: case_refused(c, build, home, b, CLOCK_WINDOW_S + 1, KEY_ID, "time")),
         ("the stand-in takes another key id", lambda c: case_refused(c, build, home, b, 0, "device-key-2", "key id")),
         ("the stand-in's clock is 290 s behind", lambda c: case_window(c, build, home, b)),
+        ("the update hint goes to the updater's file", lambda c: case_update_hint(c, build, home, b)),
     ]
     done = []
 

@@ -45,6 +45,40 @@ static int all_zero(const sg_status_body *b) {
   return 1;
 }
 
+static void hint_body(const char *field) {
+  snprintf(buf, sizeof buf, "{" V1 "," CO "," CALM "," MON "," TAIL "%s}", field);
+}
+
+/* spec/update.md section 6: the hint is read when it is of its form, and a malformed one is skipped as any unknown
+ * field is: the body stays a status. */
+static void test_update_hint(void) {
+  static const char *skipped[] = {",\"update\":{\"counter\":0}", ",\"update\":{\"counter\":-1}", ",\"update\":{\"counter\":1.0}",
+                                  ",\"update\":{\"counter\":1e3}", ",\"update\":{\"counter\":\"13\"}", ",\"update\":{\"counter\":13,\"x\":1}",
+                                  ",\"update\":{}", ",\"update\":13", ",\"update\":null", ",\"update\":[13]",
+                                  ",\"update\":{\"counter\":9007199254740992}", ",\"update\":{\"Counter\":13}",
+                                  ",\"update\":{\"counter\":13},\"update\":{\"counter\":13}"};
+  size_t i;
+  hint_body("");
+  CHECK_INT(parse(buf), SG_PARSE_OK);
+  CHECK_INT(out.update_counter, 0);
+  hint_body(",\"update\":{\"counter\":13}");
+  CHECK_INT(parse(buf), SG_PARSE_OK);
+  CHECK_INT(out.update_counter, 13);
+  hint_body(", \"update\" : { \"counter\" : 9007199254740991 } ");
+  CHECK_INT(parse(buf), SG_PARSE_OK);
+  CHECK_INT(out.update_counter, 9007199254740991LL);
+  for (i = 0; i < sizeof skipped / sizeof skipped[0]; i++) {
+    hint_body(skipped[i]);
+    CHECK_INT(parse(buf), SG_PARSE_OK);
+    CHECK_INT(out.update_counter, 0);
+  }
+  /* A value that is not JSON at all still makes the body malformed, as for any field. */
+  hint_body(",\"update\":{\"counter\":13");
+  CHECK_INT(parse(buf), SG_PARSE_MALFORMED);
+  hint_body(",\"update\":{\"counter\":013}");
+  CHECK_INT(parse(buf), SG_PARSE_MALFORMED);
+}
+
 static void test_example(void) {
   /* The body of the contract's example, byte for byte as the hub sends it (no spaces). */
   static const char body[] =
@@ -352,4 +386,5 @@ void test_status_parse(void) {
   test_text();
   test_numbers();
   test_unknown_field_json();
+  test_update_hint();
 }

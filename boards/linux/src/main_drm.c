@@ -167,6 +167,8 @@ int main(int argc, char **argv) {
    * listen. */
   snprintf(config.cards_socket, sizeof config.cards_socket, "%s", "/run/spacegoat/display.sock");
   snprintf(config.setup_socket, sizeof config.setup_socket, "%s", "/run/spacegoat-setup/display.sock");
+  /* The update hint for sg-update (deploy/spacegoat-update.path watches it). Its directory is the display unit's own. */
+  snprintf(config.update_hint, sizeof config.update_hint, "%s", "/run/spacegoat-hint/counter");
 
   memset(&sa, 0, sizeof sa);
   sa.sa_handler = on_signal;

@@ -129,6 +129,37 @@ static void hand_to_worker(sg_job job) {
   pthread_mutex_unlock(&work.lock);
 }
 
+/* ---- the update hint, for the updater (spec/update.md section 6) ---- */
+
+/* The counter of a status answer's hint goes to the file the updater watches: written beside it and renamed over it,
+ * so that the updater never reads half of one; removed when a status answer carries no hint. Only a 200 whose body is
+ * a status counts. Written only when it changed: the updater's timer looks again at a hint it is waiting on. */
+static void tell_updater(const sg_status_reply *reply) {
+  static int64_t told = -1; /* -1: nothing said since this program started */
+  static int said_fault = 0;
+  sg_status_body body;
+  char fresh[sizeof app.config.update_hint + 8], text[24];
+  int fd, ok;
+  if (!app.config.update_hint[0] || reply->transport != SG_TRANSPORT_OK || reply->http_status != 200 ||
+      sg_status_parse(reply->body, reply->body_len, &body) != SG_PARSE_OK || body.update_counter == told)
+    return;
+  if (body.update_counter == 0) {
+    ok = unlink(app.config.update_hint) == 0 || errno == ENOENT;
+  } else {
+    int len = snprintf(text, sizeof text, "%lld\n", (long long)body.update_counter);
+    snprintf(fresh, sizeof fresh, "%s.new", app.config.update_hint);
+    unlink(fresh);
+    fd = open(fresh, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    ok = fd >= 0 && write(fd, text, (size_t)len) == len;
+    if (fd >= 0 && close(fd) != 0) ok = 0;
+    ok = ok && rename(fresh, app.config.update_hint) == 0;
+    if (!ok) unlink(fresh);
+  }
+  if (ok) told = body.update_counter;
+  else if (!said_fault) fprintf(stderr, "sg: the update hint cannot be written to %s\n", app.config.update_hint);
+  said_fault = !ok;
+}
+
 /* ---- what the operating system gives ---- */
 
 static int entropy(void *out, size_t len) {
@@ -918,6 +949,7 @@ void sg_app_turn(const sg_raw_input *input) {
     result.status = job == SG_JOB_STATUS ? &work.status : NULL;
     result.views = job == SG_JOB_VIEWS ? &work.views : NULL;
     sg_flow_done(&app.flow, job, &result, &tick);
+    if (job == SG_JOB_STATUS) tell_updater(&work.status);
     sg_wipe(work.enroll_body, sizeof work.enroll_body);
     sg_wipe(work.status_body, sizeof work.status_body);
     sg_wipe(work.views_body, sizeof work.views_body);
