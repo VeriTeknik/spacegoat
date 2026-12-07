@@ -6,6 +6,7 @@
 #include "sg/core.h"
 #include "sg/release.h"
 #include "t.h"
+#include "../src/sg_release_internal.h"
 #include "update.h"
 
 #define N_ENVELOPES (sizeof SG_UPDATE_ENVELOPES / sizeof SG_UPDATE_ENVELOPES[0])
@@ -339,7 +340,20 @@ static void test_codes(void) {
   CHECK_STR(sg_release_result_code(SG_REL_NEEDS_INTERMEDIATE), "needs_intermediate");
 }
 
-/* A key id longer than an embedded key's buffer, and a buffer with no NUL, match nothing. */
+/* The curve constants sg_release.c holds as bytes are those of RFC 8032 section 5.1: d = -121665 / 121666, 2d,
+ * sqrt(-1) = 2^((p - 1) / 4) (whose square is -1), and B decoded from its encoding, each derived again. */
+static void test_constants(void) {
+  uint8_t base[32], one[32];
+  CHECK(sg_release_curve_selftest());
+  /* B's encoding is 0x58 and 31 bytes 0x66 (RFC 8032 section 5.1), as Monocypher's [1]B says too. */
+  memset(one, 0, sizeof one);
+  one[0] = 1;
+  crypto_eddsa_scalarbase(base, one);
+  CHECK(base[0] == 0x58 && base[1] == 0x66 && base[31] == 0x66);
+}
+
+/* The embedded keys are compared with the envelope's id in full: an id longer than an entry's buffer, an entry
+ * holding only its first 31 characters, and an entry whose buffer has no NUL all match nothing. */
 static void test_key_ids(void) {
   const sg_update_manifest *man = &SG_UPDATE_MANIFESTS[0];
   uint8_t secret[64], public_key[32], signature[64], message[1024];
@@ -363,11 +377,26 @@ static void test_key_ids(void) {
   CHECK_INT(sg_release_check((const uint8_t *)envelope, len, &dev, keys, 2, &m), SG_REL_OK);
   CHECK_INT(sg_release_check((const uint8_t *)envelope, len, &dev, keys, 1, &m), SG_REL_UNKNOWN_KEY);
   CHECK_INT(sg_release_check((const uint8_t *)envelope, len, &dev, keys, 0, &m), SG_REL_UNKNOWN_KEY);
+  /* An envelope naming a 40-character id (the signature does not cover the id, so it still verifies under its key):
+   * an entry holding its first 31 characters, and one holding its first 32 with no NUL, are not that key. */
+  {
+    static const char LONG_ID[] = "test-release-primary-with-a-longer-name1";
+    sg_release_key long_keys[2];
+    CHECK_INT(strlen(LONG_ID), 40);
+    len = make_envelope(man->canonical, LONG_ID, signature);
+    memset(long_keys, 0, sizeof long_keys);
+    memcpy(long_keys[0].key_id, LONG_ID, 31);
+    memcpy(long_keys[0].public_key, public_key, 32);
+    memcpy(long_keys[1].key_id, LONG_ID, 32);
+    memcpy(long_keys[1].public_key, public_key, 32);
+    CHECK_INT(sg_release_check((const uint8_t *)envelope, len, &dev, long_keys, 2, &m), SG_REL_UNKNOWN_KEY);
+  }
   (void)N_ENVELOPES;
 }
 
 void test_release(void) {
   test_codes();
+  test_constants();
   test_cases();
   test_artifacts();
   test_fresh_signature();

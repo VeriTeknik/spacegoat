@@ -16,6 +16,7 @@
 #include "sg/core.h"
 #include "sg/release.h"
 #include "sg_json.h"
+#include "sg_release_internal.h"
 
 static const char PREFIX[] = "spacegoat-release/v1\n";
 
@@ -183,8 +184,8 @@ static int fe_odd(const fe a) {
 
 typedef struct { fe x, y, z, t; } point;
 
-/* The constants, derived rather than written out: d = -121665 / 121666, 2d, sqrt(-1) = 2^((p - 1) / 4), and B from
- * its encoding (y = 4/5, x even). The vectors that verify are what prove them. */
+/* The constants of RFC 8032 section 5.1: d = -121665 / 121666, 2d, sqrt(-1) = 2^((p - 1) / 4), and B (y = 4/5, x
+ * even). They are written out below as bytes; sg_release_curve_selftest derives each again and compares. */
 typedef struct { fe d, d2, sqrt_m1; point base; } curve;
 
 static void point_neutral(point *p) {
@@ -280,20 +281,50 @@ static int point_decode(point *o, const uint8_t s[32], const curve *k) {
   return 1;
 }
 
-static int curve_init(curve *k) {
-  static const uint8_t BASE[32] = {0x58, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
-                                   0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
-                                   0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66};
-  fe num, den, two;
+/* Little endian, below p. */
+static const uint8_t CONST_D[32] = {0xa3, 0x78, 0x59, 0x13, 0xca, 0x4d, 0xeb, 0x75, 0xab, 0xd8, 0x41, 0x41, 0x4d, 0x0a, 0x70, 0x00,
+                                    0x98, 0xe8, 0x79, 0x77, 0x79, 0x40, 0xc7, 0x8c, 0x73, 0xfe, 0x6f, 0x2b, 0xee, 0x6c, 0x03, 0x52};
+static const uint8_t CONST_D2[32] = {0x59, 0xf1, 0xb2, 0x26, 0x94, 0x9b, 0xd6, 0xeb, 0x56, 0xb1, 0x83, 0x82, 0x9a, 0x14, 0xe0, 0x00,
+                                     0x30, 0xd1, 0xf3, 0xee, 0xf2, 0x80, 0x8e, 0x19, 0xe7, 0xfc, 0xdf, 0x56, 0xdc, 0xd9, 0x06, 0x24};
+static const uint8_t CONST_SQRT_M1[32] = {0xb0, 0xa0, 0x0e, 0x4a, 0x27, 0x1b, 0xee, 0xc4, 0x78, 0xe4, 0x2f, 0xad, 0x06, 0x18, 0x43, 0x2f,
+                                          0xa7, 0xd7, 0xfb, 0x3d, 0x99, 0x00, 0x4d, 0x2b, 0x0b, 0xdf, 0xc1, 0x4f, 0x80, 0x24, 0x83, 0x2b};
+static const uint8_t CONST_BASE_X[32] = {0x1a, 0xd5, 0x25, 0x8f, 0x60, 0x2d, 0x56, 0xc9, 0xb2, 0xa7, 0x25, 0x95, 0x60, 0xc7, 0x2c, 0x69,
+                                         0x5c, 0xdc, 0xd6, 0xfd, 0x31, 0xe2, 0xa4, 0xc0, 0xfe, 0x53, 0x6e, 0xcd, 0xd3, 0x36, 0x69, 0x21};
+/* B's encoding, which is also its y. */
+static const uint8_t CONST_BASE[32] = {0x58, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
+                                       0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66};
+
+/* Unpacking only: no exponentiation, and nothing that can fail. */
+static void curve_init(curve *k) {
+  fe_unpack(k->d, CONST_D);
+  fe_unpack(k->d2, CONST_D2);
+  fe_unpack(k->sqrt_m1, CONST_SQRT_M1);
+  fe_unpack(k->base.x, CONST_BASE_X);
+  fe_unpack(k->base.y, CONST_BASE);
+  fe_set(k->base.z, 1);
+  fe_mul(k->base.t, k->base.x, k->base.y);
+}
+
+int sg_release_curve_selftest(void) {
+  curve written, derived;
+  fe num, den, two, minus_one, sq;
+  curve_init(&written);
   fe_set(num, 121665);
   fe_neg(num, num);
   fe_set(den, 121666);
   fe_pow(den, den, EXP_INV);
-  fe_mul(k->d, num, den);
-  fe_add(k->d2, k->d, k->d);
+  fe_mul(derived.d, num, den);
+  fe_add(derived.d2, derived.d, derived.d);
   fe_set(two, 2);
-  fe_pow(k->sqrt_m1, two, EXP_SQRT_M1);
-  return point_decode(&k->base, BASE, k);
+  fe_pow(derived.sqrt_m1, two, EXP_SQRT_M1);
+  /* B decoded from its encoding with the derived constants. */
+  if (!point_decode(&derived.base, CONST_BASE, &derived)) return 0;
+  fe_set(minus_one, 1);
+  fe_neg(minus_one, minus_one);
+  fe_mul(sq, derived.sqrt_m1, derived.sqrt_m1);
+  return fe_equal(sq, minus_one) && fe_equal(written.d, derived.d) && fe_equal(written.d2, derived.d2) &&
+         fe_equal(written.sqrt_m1, derived.sqrt_m1) && fe_equal(written.base.x, derived.base.x) &&
+         fe_equal(written.base.y, derived.base.y) && fe_equal(written.base.t, derived.base.t);
 }
 
 /* The group order L = 2^252 + 27742317777372353535851937790883648493, little endian. */
@@ -611,7 +642,7 @@ static int signature_ok(const envelope *e, const uint8_t public_key[32]) {
   point A, q, sb, ka;
   uint8_t enc[32], hash[64], h[32];
   crypto_sha512_ctx ctx;
-  if (!curve_init(&k)) return 0;
+  curve_init(&k);
   if (!point_decode(&A, public_key, &k)) return 0;
   point_add(&q, &A, &A, &k);
   point_add(&q, &q, &q, &k);

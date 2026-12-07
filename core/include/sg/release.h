@@ -42,7 +42,10 @@ typedef struct {
 } sg_release_device;
 
 /* An embedded release key: its id (NUL-terminated) and its 32 public key bytes. The text form of update.md section 3
- * ("ed25519:" and canonical base64url) is the builder's to decode; a key that does not decode is not embedded. */
+ * ("ed25519:" and canonical base64url) is the builder's to decode; a key that does not decode is not embedded.
+ * `key_id` holds at most 31 characters. The key id grammar allows 63, but the four ids of update.md section 11 fit;
+ * whoever builds the key table refuses an id that does not fit rather than cut it short. An entry whose buffer holds
+ * no NUL matches nothing, and an envelope naming a longer id is unknown_key. */
 typedef struct {
   char key_id[32];
   uint8_t public_key[32];
@@ -68,11 +71,13 @@ typedef struct {
  * Judges an envelope as update.md section 4 says: the first rule that applies gives the result. `keys` are the
  * `key_count` release keys the device embeds (two). `out` is written only when the result is SG_REL_OK; on any other
  * result it is left as it was.
+ * Preconditions: `dev`, its three strings and `out` are not NULL, and `keys` is not NULL when `key_count` is not 0.
+ * A NULL `envelope` is malformed.
  */
 sg_release_result sg_release_check(const uint8_t *envelope, size_t len, const sg_release_device *dev,
                                    const sg_release_key *keys, size_t key_count, sg_release_manifest *out);
 
-/* The file checks of update.md section 4, in their order: 1 when `size` bytes were received and their SHA-256 is
+/* `m` is not NULL. The file checks of update.md section 4, in their order: 1 when `size` bytes were received and their SHA-256 is
  * `sha256`, 0 (`bad_artifact`) otherwise. */
 int sg_release_artifact_ok(const sg_release_manifest *m, uint64_t size, const uint8_t sha256[32]);
 
