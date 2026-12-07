@@ -18,3 +18,11 @@ lang = tr
 # `evtest` runs on the device to find them). Without this line the range the kernel reports is used. A panel
 # mounted the other way round has its two numbers the other way round.
 # touch_range = 200 3900 470 3900
+# Which views take turns on the status screen, and for how long each stands (spec/device.md, section 10.5): ids of
+# cards, in order, and `status` for the status itself (first when it is not named). One time of 5 to 60 seconds may
+# follow any one id; it is the time of every view. At most 12 ids. Without this line the status comes first and
+# then every card in the order of its id, 9 seconds each; a card this line does not name is not shown. A line the
+# device cannot read is said once in the journal and is not used. Views turn only while the level is calm or a
+# decision is pending. A swipe from right to left on a touch screen, Enter, or a long press of a button shows the
+# next view; a swipe from left to right, Tab or an arrow key the one before.
+# views = status quota build:12

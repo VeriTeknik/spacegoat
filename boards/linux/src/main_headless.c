@@ -1,12 +1,17 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * The display device without a display, for tests: the same loop, drawing into memory.
- *   sg-display-headless --state DIR --hub https://host[:port] [--ca FILE] [--lang en] [--size WxH] [--shots DIR]
- * Inputs are lines on standard input, one acted on per turn: focus, select, tap, hold, touch X Y, short, long, quit.
+ *   sg-display-headless --state DIR --hub https://host[:port] [--ca FILE] [--cards SOCKET] [--views LINE]
+ *                       [--lang en] [--size WxH] [--shots DIR]
+ * `--views` is the value of the configuration's `views` line (spec/device.md, section 10.5).
+ * Inputs are lines on standard input, one acted on per turn: focus, select, tap, hold, touch X Y, short, long,
+ * swipe left (a finger drawn from right to left), swipe right, quit.
  * The end of the input is not the end of the program: it runs until "quit" or a signal.
- * Standard output: "screen <name>" when the screen becomes another one, "frame <n>" for every change of what is
- * drawn (a countdown, a flashing frame) and with --shots one PPM image per frame, "tone <bits>", "erased",
- * "card <id>" when a card takes the screen and "card -" when the status has it back.
+ * Standard output, when what a turn drew is not what the turn before drew: "view <id>" when it drew that view
+ * ("status" or a card's id), "screen <name>" when it drew another screen (the screen's name, "status-critical" for
+ * the status screen of a critical level, "menu", "setup"). Also "frame <n>" for every change of what is on the
+ * glass (a countdown, a flashing frame, a moving view) and with --shots one PPM image per frame, "tone <bits>",
+ * "erased".
  */
 #include <fcntl.h>
 #include <stdio.h>
@@ -48,8 +53,7 @@ int main(int argc, char **argv) {
   int w = 800, h = 480, i, frames = 0;
   size_t used = 0;
   int skipping = 0, input_open = 1;
-  const char *screen = "";
-  char card[SG_CARD_ID_MAX + 1] = "";
+  char drawn[64] = "";
   uint8_t *rgb;
   lv_display_t *disp;
   uint64_t last = 0;
@@ -73,12 +77,16 @@ int main(int argc, char **argv) {
       if (strlen(argv[i + 1]) >= sizeof config.setup_socket) { fprintf(stderr, "%s: the value of --setup is too long\n", argv[0]); return 2; }
       memcpy(config.setup_socket, argv[i + 1], strlen(argv[i + 1]) + 1);
     }
+    else if (strcmp(argv[i], "--views") == 0) {
+      snprintf(config.views, sizeof config.views, "%s", argv[i + 1]);
+      config.have_views = 1;
+    }
     else if (strcmp(argv[i], "--lang") == 0) config.lang = strcmp(argv[i + 1], "en") == 0 ? SG_LANG_EN : SG_LANG_TR;
     else if (strcmp(argv[i], "--size") == 0) sscanf(argv[i + 1], "%dx%d", &w, &h);
     else if (strcmp(argv[i], "--shots") == 0) shots = argv[i + 1];
   }
   if (!config.state_dir[0] || !config.hub.origin[0] || w < 320 || h < 240) {
-    fprintf(stderr, "usage: %s --state DIR --hub https://host[:port] [--ca FILE] [--lang en] [--size WxH] [--shots DIR]\n", argv[0]);
+    fprintf(stderr, "usage: %s --state DIR --hub https://host[:port] [--ca FILE] [--cards SOCKET] [--views LINE] [--lang en] [--size WxH] [--shots DIR]\n", argv[0]);
     return 2;
   }
   rgb = calloc((size_t)(w * h), 3);
@@ -120,6 +128,8 @@ int main(int argc, char **argv) {
       else if (strcmp(line, "hold") == 0) input.kind = SG_RAW_HOLD;
       else if (strcmp(line, "short") == 0) input.kind = SG_RAW_BUTTON_SHORT;
       else if (strcmp(line, "long") == 0) input.kind = SG_RAW_BUTTON_LONG;
+      else if (strcmp(line, "swipe left") == 0) input.kind = SG_RAW_SWIPE_NEXT;
+      else if (strcmp(line, "swipe right") == 0) input.kind = SG_RAW_SWIPE_PREV;
       else if (sscanf(line, "touch %d %d", &input.x, &input.y) == 2) input.kind = SG_RAW_TOUCH;
       else if (strcmp(line, "quit") == 0) return 0;
       used -= (size_t)(end + 1 - line);
@@ -128,9 +138,9 @@ int main(int argc, char **argv) {
     sg_app_turn(&input);
     lv_timer_handler();
     lv_refr_now(disp);
-    if (strcmp(card, sg_app_card_id()) != 0) {
-      snprintf(card, sizeof card, "%s", sg_app_card_id());
-      printf("card %s\n", card[0] ? card : "-");
+    if (strcmp(drawn, sg_app_drawn()) != 0) {
+      snprintf(drawn, sizeof drawn, "%s", sg_app_drawn());
+      printf("%s\n", drawn);
       fflush(stdout);
     }
     sum = frame_sum(rgb, (size_t)(w * h) * 3u);
@@ -138,10 +148,6 @@ int main(int argc, char **argv) {
       char where[64] = "";
       last = sum;
       frames++;
-      if (strcmp(screen, sg_app_screen_name()) != 0) {
-        screen = sg_app_screen_name();
-        printf("screen %s\n", screen);
-      }
       printf("frame %d%s%s\n", frames, sg_ui_overflowing(where, sizeof where) ? " DOES-NOT-FIT " : "", where);
       fflush(stdout);
       if (shots) {

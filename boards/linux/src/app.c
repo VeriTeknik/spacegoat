@@ -20,8 +20,10 @@
 #endif
 
 #include "press.h"
+#include "sg_status_view.h"
 #include "store.h"
 #include "ui.h"
+#include "view_draw.h"
 
 /* ---- the worker: the only thread that waits for the network ---- */
 
@@ -47,9 +49,15 @@ static struct {
   sg_screen last_screen;
   sg_flow_view view;
   pthread_t thread;
-  /* Cards: a connection out to the card service, what it handed over, and whether one is on the screen. */
+  /* Cards: a connection out to the card service, and what it handed over. */
   sg_cards cards;
-  int cards_fd, card_shown;
+  int cards_fd;
+  /* Views (spec/device.md, section 10): the rotation as set and where its turn is, the view the last frame drew
+   * ("" when it drew another screen), and what it drew, said as "view <id>" or "screen <name>" for tests. */
+  sg_rotation rotation;
+  char view_id[SG_VIEW_ID_MAX + 1];
+  char drawn[SG_VIEW_ID_MAX + 16];
+  uint64_t started_ms; /* the views' clock starts here, so that it stays small enough for a float */
   /* The setup network (sg-setup): what the service last said, and what was asked of it. */
   int setup_fd, job_out;
   size_t setup_used;
@@ -59,7 +67,6 @@ static struct {
   enum { SETUP_IDLE, SETUP_WANTED, SETUP_ASKED } setup_request; /* wanted: asked for, waits for the flow to be idle */
   enum { NOTE_NONE, NOTE_JOINED, NOTE_UNAVAILABLE } setup_note;
   uint64_t setup_retry_ms, setup_until_ms;
-  char card_id[SG_CARD_ID_MAX + 1];
   uint64_t cards_retry_ms;
   size_t cards_used;
   char cards_line[SG_CARD_BODY_MAX + SG_CARD_ID_MAX + 32];
@@ -687,7 +694,15 @@ void sg_app_start(const sg_app_config *config) {
   app.fatal = SG_REASON_STORAGE;
   app.cards_fd = -1;
   app.setup_fd = -1;
+  app.started_ms = monotonic_ms();
   sg_cards_init(&app.cards);
+  sg_view_set_lang(config->lang);
+  /* A line the core does not read is no line: said once, without what it says, and every card turns as if none
+   * was written. */
+  sg_rotation_init(&app.rotation);
+  if (config->have_views && sg_rotation_parse(config->views, &app.rotation) != 0)
+    fprintf(stderr, "sg: the views line is not one this device reads (ids of a-z, 0-9 and -, at most 12, and one time "
+                    "of 5 to 60 seconds); the cards turn after the status in the order of their ids\n");
   if (strlen(config->cards_socket) >= sizeof ((struct sockaddr_un *)0)->sun_path) app.config.cards_socket[0] = 0;
   if (strlen(config->setup_socket) >= sizeof ((struct sockaddr_un *)0)->sun_path) app.config.setup_socket[0] = 0;
   if (sg_hub_origin_ok(config->hub.origin) != 0) {
@@ -719,7 +734,7 @@ void sg_app_start(const sg_app_config *config) {
 
 int sg_app_finished(void) { return app.finished; }
 
-const char *sg_app_card_id(void) { return app.card_id; }
+const char *sg_app_drawn(void) { return app.drawn; }
 
 const char *sg_app_screen_name(void) {
   static const char *const names[] = {"starting", "no-network", "pairing", "connecting", "confirm", "status", "offline",
@@ -746,6 +761,62 @@ static void finish(sg_job job, int ok, const sg_flow_tick *tick) {
   sg_flow_done(&app.flow, job, &result, &after);
 }
 
+/* The status view, from the status the flow handed out: the flow's view is all a board reads of it. */
+static void status_view(const sg_status_body *body, sg_view *out) {
+  static sg_status s; /* a status is a little over 1 KB: kept off the stack, and wiped after use */
+  memset(&s, 0, sizeof s);
+  s.body = *body;
+  s.have = 1;
+  s.confirmed = 1;
+  s.view = SG_SVIEW_STATUS;
+  sg_view_from_status(&s, app.config.lang, out);
+  sg_wipe(&s, sizeof s);
+}
+
+/*
+ * The status screen as views (spec/device.md, section 10). Which view stands is the core's rotation, asked on every
+ * frame with what is true now: the level, whether the flow hands out a status (only one of a confirmed company that
+ * was read within its 60 seconds), and the cards whose time is not over. Returns 1 when it drew the frame.
+ *
+ * Under a critical level the frame is the status screen the board always drew: its items in turn with their names
+ * and for how long, and the flashing frame of a new alert. Nothing turns then, and a problem is never shown in less
+ * than it was before views. Every other screen (pairing, the company question, "cannot be read", the menu, the setup
+ * network) is not this function's; the rotation is told that no status is fresh, so that it starts from the status
+ * when the status screen comes back.
+ */
+static int draw_views(const sg_flow_tick *tick, int setup_on, int menu_on, int turn) {
+  const sg_status_body *body = !setup_on && app.view.screen == SG_SCREEN_STATUS ? app.view.status : NULL;
+  const char *ids[SG_CARDS_MAX];
+  sg_rotation_live live = {ids, 0};
+  const char *id;
+  unsigned i, progress, index = 0, count = 0;
+  sg_view view;
+  /* A card whose time is over is not live, on this frame already. */
+  sg_cards_expire(&app.cards, tick->now_s);
+  for (i = 0; i < app.cards.count; i++) ids[live.count++] = app.cards.cards[i].id;
+  /* Behind the menu the turn does not go on: it is told no status is fresh, and starts again from the status when
+   * the menu closes. Under a critical level the rotation itself holds the status and turns nothing. */
+  if (menu_on) body = NULL;
+  id = sg_rotation_showing(&app.rotation, body ? body->level : SG_LEVEL_UNKNOWN, body ? 1 : 0, tick->mono_ms, turn, &live);
+  if (!body || body->level == SG_LEVEL_CRITICAL) return 0;
+  if (strcmp(id, SG_VIEW_STATUS_ID) == 0) status_view(body, &view);
+  else {
+    const sg_card *card = NULL;
+    for (i = 0; i < app.cards.count && !card; i++) if (strcmp(app.cards.cards[i].id, id) == 0) card = &app.cards.cards[i];
+    /* The rotation names only what it was given as live; a card that is not there is the status. */
+    if (card) view = card->view;
+    else status_view(body, &view);
+  }
+  /* What the board's other screens say above everything, said here too, in the same order. */
+  sg_view_set_notices(app.config.dev_mode ? sg_text_of(app.config.lang, SG_T_DEV_MODE) : NULL,
+                      app.net_open ? sg_text_of(app.config.lang, SG_T_NET_BADGE) : NULL);
+  progress = sg_rotation_progress(&app.rotation, tick->mono_ms, &index, &count);
+  sg_view_draw(&view, body->level, body->company, (float)((double)(tick->mono_ms - app.started_ms) / 1000.0), progress, index, count);
+  snprintf(app.view_id, sizeof app.view_id, "%s", view.id);
+  snprintf(app.drawn, sizeof app.drawn, "view %s", view.id);
+  return 1;
+}
+
 void sg_app_turn(const sg_raw_input *input) {
   sg_ui_frame frame;
   sg_flow_tick tick;
@@ -753,7 +824,7 @@ void sg_app_turn(const sg_raw_input *input) {
   int setup_on = 0;
   unsigned tones;
   uint32_t jitter = 0;
-  int acted = 0;
+  int view_turn = 0; /* 1: the next view, -1: the previous one */
 
   memset(&frame, 0, sizeof frame);
   frame.lang = app.config.lang;
@@ -770,6 +841,7 @@ void sg_app_turn(const sg_raw_input *input) {
     sg_ui_draw(&frame);
     if (!app.fatal_said && app.config.tone) app.config.tone(SG_FLOW_TONE_ERROR);
     app.fatal_said = 1;
+    snprintf(app.drawn, sizeof app.drawn, "screen halt");
     return;
   }
 
@@ -800,13 +872,8 @@ void sg_app_turn(const sg_raw_input *input) {
     sg_wipe(&work.status, sizeof work.status);
   }
 
-  /* While a card is on the screen, whatever the person does brings the status back and is nothing else: it is not
-   * an answer to a screen they were not looking at. */
   {
     int did = input && input->kind != SG_RAW_NONE;
-    /* Whatever the person did keeps the status on the screen for its full time: no card comes up under a hand
-     * that is on the keys. */
-    acted = did;
     setup_pump(tick.mono_ms);
     setup_on = setup_has_screen(tick.mono_ms);
     if (setup_on) {
@@ -821,7 +888,6 @@ void sg_app_turn(const sg_raw_input *input) {
         app.setup_request = SETUP_IDLE;
       }
       if (app.menu != MENU_CLOSED) menu_close();
-      acted = 1;
       tick.input = SG_IN_NONE;
     } else if (app.menu != MENU_CLOSED) {
       /* The menu has the keys. Left alone for a minute, or waiting too long for a secret, it closes itself. */
@@ -830,15 +896,21 @@ void sg_app_turn(const sg_raw_input *input) {
         if (app.menu == MENU_WAIT_SECRET) app.menu = MENU_MAIN, app.menu_until_ms = tick.mono_ms + MENU_IDLE_MS;
         else menu_close();
       }
-      acted = 1;
       tick.input = SG_IN_NONE;
     } else if (did && input->kind == SG_RAW_HOLD) {
       app.menu = MENU_MAIN;
       app.menu_focus = SG_UI_MENU_ITEMS; /* the last item, "close": the focus starts on what changes nothing */
       app.menu_until_ms = tick.mono_ms + MENU_IDLE_MS;
       tick.input = SG_IN_NONE;
+    } else if (did && app.view_id[0]) {
+      /* The views were on the glass: primary and secondary turn them, and are nothing to the flow. A tap is the
+       * status's (it silences reminders) only while the status view stands; on a local view it does nothing. */
+      sg_input turn = sg_press_view_input(input->kind);
+      if (turn == SG_IN_PRIMARY) view_turn = 1;
+      else if (turn == SG_IN_SECONDARY) view_turn = -1;
+      tick.input = turn == SG_IN_NONE && strcmp(app.view_id, SG_VIEW_STATUS_ID) == 0 ? to_flow_input(input) : SG_IN_NONE;
     } else {
-      tick.input = did && app.card_shown ? SG_IN_NONE : to_flow_input(input);
+      tick.input = to_flow_input(input);
     }
   }
   cards_pump(tick.mono_ms);
@@ -878,22 +950,19 @@ void sg_app_turn(const sg_raw_input *input) {
   if (app.view.screen != app.last_screen || strcmp(app.focus_company, app.view.company ? app.view.company : "") != 0) app.focus_secondary = 0;
   app.last_screen = app.view.screen;
   snprintf(app.focus_company, sizeof app.focus_company, "%s", app.view.company ? app.view.company : "");
-  /* A card may stand only over a status screen that is calm; asked again on every frame. The view never hands out
-   * a status that is not fresh or not of a confirmed company. */
-  frame.card = sg_cards_showing(&app.cards, tick.now_s, tick.mono_ms,
-                                !setup_on && app.view.screen == SG_SCREEN_STATUS && app.view.status && app.view.status->level == SG_LEVEL_CALM, acted);
-  app.card_shown = frame.card != NULL;
-  if (strcmp(app.card_id, frame.card ? frame.card->id : "") != 0) {
-    snprintf(app.card_id, sizeof app.card_id, "%s", frame.card ? frame.card->id : "");
-    /* Its id only, which the owner chose; never what it says. */
-    if (app.card_id[0]) fprintf(stderr, "sg: card %s is on the screen\n", app.card_id);
-    else fprintf(stderr, "sg: the status is on the screen\n");
-  }
   frame.menu = setup_on ? setup_build() : menu_build();
+  if (draw_views(&tick, setup_on, frame.menu != NULL, view_turn)) return;
   frame.net_open = app.net_open;
   frame.view = &app.view;
   frame.fingerprint = app.fingerprint;
   frame.wall_unix = tick.wall_unix;
   frame.focus_secondary = app.focus_secondary;
   sg_ui_draw(&frame);
+  /* Whatever comes back as views next is built anew, from the status view. */
+  sg_view_forget();
+  app.view_id[0] = 0;
+  snprintf(app.drawn, sizeof app.drawn, "screen %s",
+           frame.menu ? (setup_on ? "setup" : "menu")
+           : app.view.screen == SG_SCREEN_STATUS && app.view.status && app.view.status->level == SG_LEVEL_CRITICAL ? "status-critical"
+           : sg_app_screen_name());
 }

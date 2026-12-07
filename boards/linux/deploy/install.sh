@@ -51,6 +51,7 @@ if [ -x "$here/build-drm/sg-cards" ] && [ -x "$here/build-drm/sg-card" ]; then
   id spacegoat-cards >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin spacegoat-cards
   install -m 0755 -o root -g root "$here/build-drm/sg-cards" /usr/local/bin/sg-cards
   install -m 0755 -o root -g root "$here/build-drm/sg-card" /usr/local/bin/sg-card
+  install -m 0755 -o root -g root "$here/tools/sg-send-number" /usr/local/bin/sg-send-number
   install -m 0644 -o root -g root "$here/deploy/spacegoat-cards.service" /etc/systemd/system/spacegoat-cards.service
   cards=1
 else

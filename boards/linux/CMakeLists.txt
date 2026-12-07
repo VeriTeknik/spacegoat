@@ -42,7 +42,7 @@ set(SG_FONT_C ${CMAKE_CURRENT_BINARY_DIR}/sg_font_ttf.c)
 add_custom_command(OUTPUT ${SG_FONT_C}
   COMMAND ${CMAKE_COMMAND} -DIN=${SG_FONT} -DOUT=${SG_FONT_C} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
   DEPENDS ${SG_FONT} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
-add_library(sg_ui STATIC src/ui.c src/backend_headless.c ${SG_FONT_C} ${ROOT}/boards/common/sg_strings.c
+add_library(sg_ui STATIC src/ui.c src/view_draw.c src/backend_headless.c ${SG_FONT_C} ${ROOT}/boards/common/sg_strings.c
   ${ROOT}/boards/common/sg_status_view.c)
 target_include_directories(sg_ui PUBLIC src ${ROOT}/boards/common)
 target_link_libraries(sg_ui PUBLIC sg_core lvgl)
@@ -54,7 +54,7 @@ target_compile_options(shots PRIVATE -Wall -Wextra -Werror -Wshadow)
 
 find_package(CURL REQUIRED)
 find_package(Threads REQUIRED)
-add_library(sg_board STATIC src/store.c src/hub.c src/app.c src/press.c)
+add_library(sg_board STATIC src/store.c src/hub.c src/app.c src/press.c src/config.c)
 target_include_directories(sg_board PUBLIC src)
 target_compile_options(sg_board PRIVATE -Wall -Wextra -Werror -Wshadow)
 target_link_libraries(sg_board PUBLIC sg_core sg_ui sg_setup_form CURL::libcurl Threads::Threads)
@@ -77,6 +77,10 @@ target_compile_options(status_view_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 add_executable(press_test tests/press_test.c)
 target_link_libraries(press_test sg_board)
 target_compile_options(press_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+add_executable(config_test tests/config_test.c)
+target_link_libraries(config_test sg_board)
+target_compile_options(config_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 
 add_executable(sg-display-headless src/main_headless.c)
 target_link_libraries(sg-display-headless sg_board)
@@ -108,6 +112,10 @@ endif()
 add_executable(sg-card src/card_cli.c)
 target_link_libraries(sg-card sg_core)
 target_compile_options(sg-card PRIVATE -Wall -Wextra -Werror -Wshadow)
+# For the tests only, not installed: says whether the device would take a card body (tests/card_cli_test.sh).
+add_executable(card_check tests/card_check.c)
+target_link_libraries(card_check sg_core)
+target_compile_options(card_check PRIVATE -Wall -Wextra -Werror -Wshadow)
 # The card service: Linux only (it asks the kernel who connected).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(sg-setup src/setup_daemon.c)

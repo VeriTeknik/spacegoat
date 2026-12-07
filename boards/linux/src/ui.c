@@ -9,15 +9,14 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Placeholders until the panel's palette is published; the same values as the first board. */
-#define COLOR_BG 0x000000
-#define COLOR_TEXT 0xFFFFFF
-#define COLOR_DIM 0xC6C3C6
-#define COLOR_CALM 0x2EA06E
-#define COLOR_WARN 0xE6A01E
-#define COLOR_CRITICAL 0xDC3C32
-#define COLOR_CLOSED 0x787D87
-#define COLOR_BUTTON 0x39414D
+#define COLOR_BG SG_UI_COLOR_BG
+#define COLOR_TEXT SG_UI_COLOR_TEXT
+#define COLOR_DIM SG_UI_COLOR_DIM
+#define COLOR_CALM SG_UI_COLOR_CALM
+#define COLOR_WARN SG_UI_COLOR_WARN
+#define COLOR_CRITICAL SG_UI_COLOR_CRITICAL
+#define COLOR_CLOSED SG_UI_COLOR_CLOSED
+#define COLOR_BUTTON SG_UI_COLOR_BUTTON
 
 #define LINES 8
 #define TEXT_MAX 320
@@ -57,14 +56,15 @@ static struct {
   lv_display_t *disp;
   lv_obj_t *root;
   int32_t w, h;
-  lv_font_t *font[2][4]; /* [density][small, text, title, big] */
+  lv_font_t *font[2][5]; /* [density][small, text, title, big, tiny] */
+  sg_ui_owner owner;     /* who built what is on the screen */
   model shown;
   int have_shown;
   lv_obj_t *primary, *secondary;
   lv_obj_t *items[SG_UI_MENU_ITEMS];
 } ui;
 
-enum { F_SMALL, F_TEXT, F_TITLE, F_BIG };
+enum { F_SMALL = SG_UI_FONT_SMALL, F_TEXT = SG_UI_FONT_TEXT, F_TITLE = SG_UI_FONT_TITLE, F_BIG = SG_UI_FONT_BIG, F_TINY = SG_UI_FONT_TINY };
 
 static int32_t px(int32_t n) {
   int32_t by_w = n * ui.w / 320, by_h = n * ui.h / 240;
@@ -73,14 +73,14 @@ static int32_t px(int32_t n) {
 }
 
 int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len) {
-  static const int32_t sizes[2][4] = {{12, 15, 20, 34}, {11, 13, 17, 28}};
+  static const int32_t sizes[2][5] = {{12, 15, 20, 34, 10}, {11, 13, 17, 28, 9}};
   int d, i;
   memset(&ui, 0, sizeof ui);
   ui.disp = disp;
   ui.w = lv_display_get_horizontal_resolution(disp);
   ui.h = lv_display_get_vertical_resolution(disp);
   for (d = 0; d < 2; d++) {
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < 5; i++) {
       ui.font[d][i] = lv_tiny_ttf_create_data(ttf, ttf_len, px(sizes[d][i]));
       if (!ui.font[d][i]) return -1;
     }
@@ -441,6 +441,19 @@ static const char *name_of(lv_obj_t *obj, const char *fallback) {
   return lv_obj_get_user_data(obj) ? (const char *)lv_obj_get_user_data(obj) : fallback;
 }
 
+/* A text that is made to give way when it cannot fit, and says so with "...": the company on the status screen, and
+ * whatever is named with "-cut" at its end. */
+static int may_be_cut(const char *name) {
+  size_t len = strlen(name);
+  return strcmp(name, "top") == 0 || (len > 4 && strcmp(name + len - 4, "-cut") == 0);
+}
+
+/* `own` is `name`, or `name` made to give way. */
+static int is_named(const char *own, const char *name) {
+  size_t len = strlen(name);
+  return own && (strcmp(own, name) == 0 || (strncmp(own, name, len) == 0 && strcmp(own + len, "-cut") == 0));
+}
+
 /* Whether everything on the screen is where it can be seen: inside the screen, inside what holds it, and, for a
  * label, showing all of its text. Only the two lines made to give way (the company on the status screen, and a
  * name too long even for the small letters) may be cut. */
@@ -457,7 +470,14 @@ static int fits_in(lv_obj_t *obj, const lv_area_t *within, const char **where) {
     lv_point_t size;
     lv_text_get_size(&size, lv_label_get_text(obj), lv_obj_get_style_text_font(obj, 0), 0, lv_obj_get_style_text_line_space(obj, 0),
                      lv_obj_get_content_width(obj), LV_TEXT_FLAG_NONE);
-    if (size.y > lv_obj_get_content_height(obj) + 1 && strcmp(name, "top") != 0 && strcmp(name, "name-cut") != 0) {
+    if (size.y > lv_obj_get_content_height(obj) + 1 && !may_be_cut(name)) {
+      *where = name;
+      return 0;
+    }
+  }
+  if (lv_obj_check_type(obj, &lv_spangroup_class)) {
+    const char *name = name_of(obj, "a span group");
+    if (lv_spangroup_get_expand_height(obj, lv_obj_get_content_width(obj)) > lv_obj_get_content_height(obj) + 1 && !may_be_cut(name)) {
       *where = name;
       return 0;
     }
@@ -659,6 +679,7 @@ void sg_ui_draw(const sg_ui_frame *frame) {
   const char *where;
   int density;
   describe(frame, &m);
+  if (sg_ui_take(SG_UI_OWNER_SCREENS)) ui.have_shown = 0;
   if (ui.have_shown && memcmp(&m, &ui.shown, sizeof m) == 0) return;
   for (density = 0; density < 3; density++) {
     build(&m, density);
@@ -684,7 +705,7 @@ int sg_ui_button_at(int32_t x, int32_t y) {
 static lv_obj_t *find(lv_obj_t *obj, const char *name) {
   uint32_t i, n = lv_obj_get_child_count(obj);
   const char *own = lv_obj_get_user_data(obj);
-  if (own && lv_obj_check_type(obj, &lv_label_class) && (strcmp(own, name) == 0 || (strcmp(name, "name") == 0 && strcmp(own, "name-cut") == 0))) return obj;
+  if (is_named(own, name) && (lv_obj_check_type(obj, &lv_label_class) || lv_obj_check_type(obj, &lv_spangroup_class))) return obj;
   for (i = 0; i < n; i++) {
     lv_obj_t *hit = find(lv_obj_get_child(obj, (int32_t)i), name);
     if (hit) return hit;
@@ -696,19 +717,57 @@ int sg_ui_text_of(const char *name, char *out, size_t cap) {
   lv_obj_t *label = find(ui.root, name);
   if (cap) out[0] = 0;
   if (!label) return 0;
+  if (lv_obj_check_type(label, &lv_spangroup_class)) {
+    /* Its spans in their order: the text as it reads. */
+    uint32_t i, n = lv_spangroup_get_span_count(label);
+    size_t used = 0;
+    for (i = 0; i < n && used + 1 < cap; i++) {
+      const char *part = lv_span_get_text(lv_spangroup_get_child(label, (int32_t)i));
+      snprintf(out + used, cap - used, "%s", part ? part : "");
+      used += strlen(out + used);
+    }
+    return 1;
+  }
   snprintf(out, cap, "%s", lv_label_get_text(label));
   return 1;
 }
 
 void sg_ui_forget(void) {
   ui.have_shown = 0;
+  ui.owner = SG_UI_OWNER_NONE;
   if (ui.root) lv_obj_invalidate(ui.root);
 }
+
+int sg_ui_take(sg_ui_owner who) {
+  int i;
+  if (ui.owner == who) return 0;
+  /* What the other one built goes, and with it every object this layer held on to. */
+  if (ui.root) lv_obj_clean(ui.root);
+  ui.primary = ui.secondary = NULL;
+  for (i = 0; i < SG_UI_MENU_ITEMS; i++) ui.items[i] = NULL;
+  ui.owner = who;
+  return 1;
+}
+
+lv_obj_t *sg_ui_root(void) { return ui.root; }
+
+void sg_ui_size(int32_t *w, int32_t *h) {
+  *w = ui.w;
+  *h = ui.h;
+}
+
+int32_t sg_ui_px(int32_t n) { return px(n); }
+
+const lv_font_t *sg_ui_font(int density, sg_ui_font_role role) {
+  return ui.font[density ? 1 : 0][(unsigned)role < 5u ? (unsigned)role : F_TEXT];
+}
+
+void sg_ui_drawable(char *out, size_t cap, const char *text) { drawable(out, cap, text); }
 
 static int has(lv_obj_t *obj, const char *name) {
   uint32_t i, n = lv_obj_get_child_count(obj);
   const char *own = lv_obj_get_user_data(obj);
-  if (own && obj != ui.root && strcmp(own, name) == 0) return 1;
+  if (obj != ui.root && is_named(own, name)) return 1;
   for (i = 0; i < n; i++) if (has(lv_obj_get_child(obj, (int32_t)i), name)) return 1;
   return 0;
 }

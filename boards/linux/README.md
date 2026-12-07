@@ -15,7 +15,7 @@ What is here:
 | The device itself: the machine's own screen, as a service | `src/main_drm.c`, `src/backend_drm.c` |
 | Keyboards, a single button, touch screens | `src/input_evdev.c`; what a press means, by its length: `src/press.c` |
 | The sounds | `src/tone_alsa.c` |
-| Cards: the service that takes them, the command that sends them | `src/cards_daemon.c`, `src/card_cli.c` |
+| Cards: the service that takes them, the command that sends them, a sender for any number | `src/cards_daemon.c`, `src/card_cli.c`, `tools/sg-send-number` |
 | The service unit, an example configuration, the installer | `deploy/` |
 | A window on a desktop, for development | `src/main_sdl.c` |
 | No display at all, for tests: inputs on standard input, frames as images | `src/main_headless.c` |
@@ -51,7 +51,7 @@ Day to day:
 
 | To | Do |
 |---|---|
-| See what it is doing | `journalctl -u spacegoat-display -f` (status codes and the ids of cards; never a pairing code, a device id, an answer or a card's text) |
+| See what it is doing | `journalctl -u spacegoat-display -f` (status codes, and whether the card service is connected; never a pairing code, a device id, an answer or a card's text) |
 | Change the hub, the language, the sound output | Edit `/etc/spacegoat/display.conf` (see `deploy/display.conf.example`), then `systemctl restart spacegoat-display`. The program refuses the file if anyone but root can write it |
 | Pair again | On the device, when it says the connection was refused: "Pair again" |
 | Erase the device | On the device: hold for five seconds, then choose "Yes, erase". Or stop the service and empty `/var/lib/spacegoat-display`. Either way, revoke the device at the service too |
@@ -84,7 +84,7 @@ Inputs, on any screen (section 8.1 of the device spec):
 
 ## Cards
 
-Small things of your own beside the status ([`spec/device.md`](../../spec/device.md), section 9): a card has a title, a value, an optional note and bar, and a time to live.
+Small things of your own beside the status ([`spec/device.md`](../../spec/device.md), section 9): a card has a title, a value, an optional note and bar, and a time to live. That is the first of two formats; the second, which says more, is in "Your own number on the screen" below.
 
 ```
 sudo systemctl enable --now spacegoat-cards
@@ -93,15 +93,17 @@ sg-card set claude --title Claude --value "62%" --note "resets 14:00" --bar 62 -
 sg-card clear claude
 ```
 
-- `sg-card` exits 0 when the card service took the card, 1 when it was refused (it says why), 2 when the card service cannot be reached, 64 when the command was not used as it should be. Taken is not shown: a card comes up in its turn, and only while the status is calm.
+- `sg-card` exits 0 when the card service took the card, 1 when it was refused (it says why), 2 when the card service cannot be reached, 64 when the command was not used as it should be. Taken is not shown: a card comes up in its turn, and only while the level is calm or a decision is pending.
 - A card lives for `--ttl` seconds, from 60 to 86400; 900 when not given. Send it again under the same id before then to keep it on; there is no need to clear it first.
 - From a service or a timer, give the unit `SupplementaryGroups=spacegoat-cards`; from a shell without logging in again, `sg spacegoat-cards -c 'sg-card ...'`.
 - The card service (`sg-cards`) is a program of its own under its own user. It listens on no network port unless a person opened one at the device (see "Cards from another machine"), and then only on that one, for addresses of the local network; the device's key and configuration, at the paths the installer uses, are hidden from it by its unit. It can still reach other local sockets of the machine. It listens on two local sockets in `/run/spacegoat`: `cards.sock` for senders (members of the group `spacegoat-cards`), and `display.sock`, on which only the display's user is let in. The display connects to it; the display still listens to nothing.
-- A card shows only while the status is calm, in turn with it (the status for 20 seconds, a card for 8). Any key or touch brings the status back. A card is never shown on a device that is not paired and confirmed.
+- A card is a view ([`spec/device.md`](../../spec/device.md), section 10). Views take turns on the status screen while the level is calm (the status, then every card in the order of its id, 9 seconds each), and while a decision is pending (the status between every two cards). Under a critical level the device shows the status screen it always showed, its items in turn with how long each has been down, and no card; under `unknown` the status view alone. A card is never shown on a device that is not paired and confirmed.
+- `views = <id>[:seconds] ...` in `/etc/spacegoat/display.conf` sets the order and the time (5 to 60 seconds, one time for every view); a card it does not name is not shown, and `status` comes first when it is not named. A line the device cannot read is said once in the journal and not used.
+- A swipe from right to left on a touch screen, Enter on a keyboard, or a long press of a single button shows the next view; a swipe from left to right, or Tab or an arrow key on a keyboard, the one before. A single button only goes forward. A tap silences the reminders of a critical level while the status stands, and does nothing on a card.
 - Whoever is in the group can put any text on the screen. A card looks different from the status (its own frame, a "Local card" label, no face), but its words are the sender's.
-- When a card does not come up: the status is not calm, or the device is not paired and confirmed (then no card is shown, by rule); `spacegoat-cards` is not running; the sender is not in the group (`sg-card` says it cannot reach the socket); the display has not connected to the card service yet (it tries every five seconds). `journalctl -u spacegoat-cards -u spacegoat-display` says which: the display writes when it connects, and the id of each card as it comes up. It writes a card's id and never its text.
+- When a card does not come up: the level is not calm and no decision is pending, the `views` line does not name it, or the device is not paired and confirmed (then no card is shown, by rule); `spacegoat-cards` is not running; the sender is not in the group (`sg-card` says it cannot reach the socket); the display has not connected to the card service yet (it tries every five seconds). `journalctl -u spacegoat-cards -u spacegoat-display` says which: the display writes when it connects to the card service and when a `views` line cannot be read. It does not write each turn of the views, and never a card's text.
 - If the display runs under another user than `spacegoat-display`, give that name to `sg-cards` as its second argument.
-- Tried on a Raspberry Pi 3: two cards took turns as described; a key, a critical status and stopping the card service each brought the status back at once; a user outside the group was refused by the socket.
+- Tried on a Raspberry Pi 3, before cards were views: two cards took turns with the status; a critical status and stopping the card service each brought the status back at once; a user outside the group was refused by the socket. The views' turns, the swipe and the `views` line are tried by `tests/rotation_app_test.py` and `tests/press_test.c`, not on hardware yet.
 
 ## Cards from another machine
 
@@ -126,6 +128,76 @@ sg-card --to 192.168.1.50 --sender k3m9x2pa --secret-file ~/.config/sg-card.secr
 - The card service keeps the senders' secrets and the setting in `/var/lib/spacegoat-cards` (its own user, mode 0700). The display never stores a secret; it shows it once.
 - The menu's other item, "Reset device", asks the same question the hold used to ask directly.
 - Tried on a Raspberry Pi 3 from another machine, and on every change by `tests/cards_net_test.py`: a signed card is taken; a replayed one, a wrong secret, an unknown sender and anything that is not a request of section 9.5 get 401; the port is closed with no display connected; four silent connections do not keep a sender out.
+
+## Your own number on the screen
+
+A view is what stands on the status screen for its turn: a short name, one sentence, and one shape that the words sit beside ([`spec/device.md`](../../spec/device.md), section 10).
+Every card is a view of its own, drawn in the owner's blue and never in the colours or with the face of a level.
+
+The shapes, and what each is for:
+
+| Shape | Its numbers | For |
+|---|---|---|
+| ring | a fill, 0 to 100 | one amount that runs out or fills up: a quota, a disk, a time |
+| stream | a fill and a peak, 0 to 100 each | a flow, now and at its highest, as a share of a limit: traffic |
+| horizon | none | words only: an agenda, an announcement |
+| row | 1 to 9 steps, each done or not | steps in order: a build, a chain of backups |
+| bodies | 1 to 6 things, each a name, a fill and a size (1 to 3) | a few things of one kind and how full each is: disks, servers |
+| constellation | 2 to 7 nodes, each a name and a count (0 to 999) | a centre and the families joined to it |
+
+A fill is always the used part: a sender whose number is what is left turns it round (100 minus it) before sending.
+Which views take turns, in which order and for how long, is the `views =` line of "Cards" above; without one every card takes its turn.
+
+**The two formats.** A card of the first format (`--title`, `--value`, `--note`, `--bar`) keeps working as it always did: it is drawn as a view whose eyebrow is the title, whose line is the value, and whose shape is a ring when it has a bar and a horizon when it has none.
+A card of the second format names the parts of the view itself:
+
+```
+sg-card set quota --eyebrow Quota --line "*62%* of the week used" --more "Resets on Monday." \
+        --figure 62%:used --ring 62 --ttl 3600
+```
+
+| Flag | What it is | Example |
+|---|---|---|
+| `--eyebrow TEXT` | the view's short name, 1 to 32 letters (required) | `--eyebrow Backups` |
+| `--line TEXT` | the sentence, 1 to 48 letters (required). One part may stand between two `*` to be emphasised; the marks are not drawn and not counted, and a line cannot show a `*` as a character | `--line "Step 3 *failed*"` |
+| `--more TEXT` | one or two sentences more, up to 96 letters; not shown on a small screen | `--more "Resets on Monday."` |
+| `--figure VALUE:LABEL` | a number with its name, the value 1 to 8 letters and the label 1 to 12; again for each, at most 3. The last colon separates: `02:30:start` is the value `02:30` with the label `start`, and a label cannot hold a colon | `--figure 81%:web-1` |
+| `--ring FILL` | the shape ring | `--ring 62` |
+| `--stream FILL:PEAK` | the shape stream | `--stream 40:85` |
+| `--horizon` | the shape horizon (takes no value) | `--horizon` |
+| `--row STEPS` | the shape row, a string of `1` (done) and `0` (not) | `--row 1101` |
+| `--body NAME:FILL[:SIZE]` | one body of the shape bodies, the size 1 when left out; again for each. Read from the right, so a name may hold colons; a name that ends in a colon and digits needs its size given | `--body web-1:81:2 --body web-2:40` |
+| `--node NAME:COUNT` | one node of the shape constellation, the name 1 to 12 letters; again for each | `--node mail:3 --node web:0` |
+| `--print` | write the body to standard output and send nothing | `sg-card set quota ... --print` |
+
+- A card has exactly one shape, and the flags of the two formats are not mixed: `sg-card` refuses such a command before it sends anything (exit 64).
+- Every text is checked before anything is sent, as the device would check it: valid UTF-8, no line break, tab or other control character, and its length in letters (a letter outside ASCII is still one letter). Quotes and backslashes are fine. The whole card is at most 1024 bytes, and a letter outside ASCII takes two to four of them, so a card that fills every part with such letters does not fit: `sg-card` says so and sends nothing (exit 1), naming the flag or the limit.
+- `--ttl` and the network options (`--to`, `--sender`, `--secret-file`) are the same for both formats.
+
+### A sender for any number
+
+`tools/sg-send-number` (installed as `/usr/local/bin/sg-send-number` with the card service) runs a command, takes the first number it prints, and sends it as a card with `sg-card`:
+
+```
+sg-send-number <id> --eyebrow TEXT --line TEMPLATE [--of TOTAL] [--more TEXT] [--ttl SECONDS] -- COMMAND [ARGS...]
+```
+
+- With `--of TOTAL` the number becomes a share of TOTAL (rounded, and held to 0..100) and the card is a ring filled that much; without it the card is a horizon, and only its words carry the number.
+- In the line and in `--more`, `{n}` is the number as the command printed it and `{p}` the share. A template with neither is sent as written.
+- A number is digits with an optional point and more digits (`62`, `62.5`), and a minus sign right before the digits when that sign is not part of a word (`-7` is -7, `web-1` is 1). Separators of thousands are not understood: `1,234` is read as 1, so have the command print `1234`. A number in exponent form (`1.5e3`, `1E-9`, `2e+6`) is not read at all: nothing is sent and the script says why, rather than putting its first part on the screen. An `e` that does not start an exponent (`5 events`, `62errors`) is ordinary text.
+- When `sg-card` cannot be found or run (`$SG_CARD`, or `sg-card` on the PATH), the command is not run at all. When that happens, or the command fails, prints no number, or prints one with more than 15 digits before its point, nothing is sent and the script exits 1 with one line saying why. Otherwise it exits as `sg-card` does.
+- What the command prints is only searched for a number: it is never run, expanded or read as an option.
+- `--to HOST[:PORT] --sender ID --secret-file FILE`, before the id, are handed to `sg-card` for a display on another machine (see "Cards from another machine").
+
+For example, a quota. The command that prints how much of it you have used is yours to supply: this repository holds nothing that reads anyone's credentials or asks any service for them. Put it in `my-quota-used` (here it prints a line such as `used 62 of 100`), and every ten minutes, from a timer or `cron`:
+
+```
+sg-send-number quota --eyebrow Quota --line '*{p}%* of the week used' --of 100 --ttl 1200 -- my-quota-used
+```
+
+The card it sends is a ring filled 62, with the line "62% of the week used" and `62%` emphasised. A time to live a little longer than the interval keeps the card on between two runs, and lets it go when the command stops working.
+
+- Not tried on a device yet: the second format through `sg-card` and `sg-send-number`. `tests/card_cli_test.sh` checks every body `sg-card` builds against the device's own reading of a card (the test program `card_check`), and `tests/send_number_test.sh` tries the script with a stand-in for `sg-card`, under `sh` and `dash`.
 
 ## A touch screen
 

@@ -475,7 +475,7 @@ Views take turns on the status screen according to the company's level:
 |---|---|
 | `calm` | The views of the rotation, in turn |
 | `decision_pending` | The views of the rotation, in turn, with the status view as every second view shown: status, a local view, status, the next local view. The status view's own place in the rotation is not used then. This is a rule, not a setting |
-| `critical` | The status view only; its items take their turns as section 7.5 says |
+| `critical` | No turning: the status as section 7.5 describes, its items in turn, the flashing frame of a new alert (8.4) and the reminders of 7.6. A board may draw it with its status screen rather than as a view |
 | `unknown` | The status view only |
 
 A status older than its 60 seconds, or a hub that cannot be read, is the "cannot be read" screen of section 8.2, with no views.

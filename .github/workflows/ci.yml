@@ -140,8 +140,26 @@ jobs:
           ./build/shots
           ./build/store_test
           ./build/press_test
+          ./build/config_test
           ./build/setup_form_test
           ./build/status_view_test
+      - name: The card command builds the bodies the device takes, and refuses what it refuses
+        working-directory: boards/linux
+        run: sh tests/card_cli_test.sh build
+      - name: The number sender reads the first number and sends nothing without one (sh is dash here)
+        working-directory: boards/linux
+        run: sh tests/send_number_test.sh
+      - name: The number sender and the two card tests pass shellcheck
+        working-directory: boards/linux
+        run: |
+          set -eu
+          command -v shellcheck >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck; }
+          shellcheck --version | sed -n 2p
+          shellcheck tools/sg-send-number tests/send_number_test.sh tests/card_cli_test.sh
+      - name: Views take turns on the display, against a stand-in hub and card service
+        # Needs a clock the system calls synchronised: the display asks for no status otherwise, and the test says so.
+        working-directory: boards/linux
+        run: python3 tests/rotation_app_test.py build
       - name: The device program builds (a real screen, input devices, sound)
         working-directory: boards/linux
         run: |

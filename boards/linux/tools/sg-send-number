@@ -1,0 +1,175 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# sg-send-number: puts a number that any command prints on the display, as a card.
+#   sg-send-number [--to HOST[:PORT] --sender ID --secret-file FILE] <id> --eyebrow TEXT --line TEMPLATE
+#                  [--of TOTAL] [--more TEXT] [--ttl SECONDS] -- COMMAND [ARGS...]
+# It runs COMMAND and reads the first number in what it prints. With --of, the number is turned into a share of
+# TOTAL (100 * number / TOTAL, rounded half up, then held to 0..100) and the card is a ring filled that much;
+# without it, the card is a horizon and only its words carry the number. In TEMPLATE and in --more, {n} is the
+# number as COMMAND printed it and {p} the share; anything else is passed on as written, the emphasis marks of the
+# line ('*') included. The card is sent with sg-card ($SG_CARD, or sg-card on the PATH): on this machine, or with the
+# three options of sg-card's network mode, which are handed to it as given (the secret stays in its file or in
+# $SG_CARD_SECRET).
+#
+# A number is digits with an optional point and more digits (62, 62.5), with a minus sign when one stands right
+# before the digits and is not itself joined to a letter or a digit ("-7" is -7, "web-1" is 1). A point that does
+# not have digits on both sides is not part of the number. Separators of thousands are not understood: "1,234" is
+# read as 1 and "1.234" as one point two three four, so a command that prints them should print the plain number
+# instead. A number in exponent form (directly followed by e or E and then a digit or a sign: 1.5e3, 1E-9, 2e+6)
+# is not read: nothing is sent, rather than its first part (1.5 for 1.5e3). An e that is not one ("5 events",
+# "62errors", "5e") is text as before. A number with more than 15 digits before its point is refused, so that
+# nothing that cannot be computed exactly (or is not finite) reaches a card.
+#
+# Exit: whatever sg-card exits with once it was called (0 taken); 1 and one line on stderr when nothing was sent
+# because sg-card cannot be found or run (then COMMAND is not run either), COMMAND failed, or it printed no number,
+# one in exponent form, or one too long; 64 when this command was not used as it should be. What COMMAND prints is data: it is never run, expanded or read as an option.
+set -u
+
+me=sg-send-number
+say() { printf '%s: %s\n' "$me" "$1" >&2; }
+used_wrongly() {
+  say "$1"
+  printf 'usage: %s [--to HOST[:PORT] --sender ID --secret-file FILE] <id> --eyebrow TEXT --line TEMPLATE\n' "$me" >&2
+  printf '         [--of TOTAL] [--more TEXT] [--ttl SECONDS] -- COMMAND [ARGS...]\n' >&2
+  exit 64
+}
+
+# sg-card's network options, handed on as they are.
+net_to="" net_sender="" net_secret=""
+while [ $# -ge 2 ]; do
+  case "$1" in
+    --to) net_to="$2" ;;
+    --sender) net_sender="$2" ;;
+    --secret-file) net_secret="$2" ;;
+    *) break ;;
+  esac
+  shift 2
+done
+
+[ $# -ge 1 ] || used_wrongly "no card id"
+id="$1"
+shift
+eyebrow="" line="" of="" more="" ttl=""
+have_eyebrow=0 have_line=0 have_of=0 have_more=0 have_ttl=0
+while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+  [ $# -ge 2 ] || used_wrongly "$1 needs a value"
+  case "$1" in
+    --eyebrow) eyebrow="$2" have_eyebrow=1 ;;
+    --line) line="$2" have_line=1 ;;
+    --of) of="$2" have_of=1 ;;
+    --more) more="$2" have_more=1 ;;
+    --ttl) ttl="$2" have_ttl=1 ;;
+    *) used_wrongly "unknown option: $1" ;;
+  esac
+  shift 2
+done
+[ $# -ge 1 ] || used_wrongly "no -- before the command"
+shift
+[ $# -ge 1 ] || used_wrongly "no command after --"
+[ "$have_eyebrow" = 1 ] || used_wrongly "--eyebrow is needed"
+[ "$have_line" = 1 ] || used_wrongly "--line is needed"
+
+# A plain number: digits, and a point with digits after it.
+is_plain_number() {
+  case "$1" in
+    "" | *[!0-9.]* | .* | *. | *.*.*) return 1 ;;
+  esac
+  return 0
+}
+if [ "$have_of" = 1 ]; then
+  is_plain_number "$of" || used_wrongly "--of is a number greater than 0, in digits"
+  case "$of" in *[1-9]*) ;; *) used_wrongly "--of is a number greater than 0, in digits" ;; esac
+else
+  case "$line$more" in *"{p}"*) used_wrongly "{p} is the share of --of TOTAL, and there is no --of" ;; esac
+fi
+
+# The card program, looked for before COMMAND runs: when no card could be sent, nothing is run.
+card="${SG_CARD:-sg-card}"
+case "$card" in
+  */*) found="$card" ;;
+  *) found=$(command -v "$card" 2>/dev/null) || found="" ;;
+esac
+if [ -z "$found" ] || [ ! -f "$found" ] || [ ! -x "$found" ]; then
+  say "cannot run the card program $card (\$SG_CARD, or sg-card on the PATH): not found or not executable; nothing was run"
+  exit 1
+fi
+
+# The command's output, whole. Its errors go where ours go; its status decides.
+if ! output=$("$@"); then
+  say "the command failed; nothing was sent"
+  exit 1
+fi
+
+# The first number, read by awk with the bytes as they are. The output reaches awk on its standard input only.
+number=$(printf '%s\n' "$output" | LC_ALL=C awk '
+  {
+    s = $0
+    if (match(s, /[0-9]+(\.[0-9]+)?/)) {
+      n = substr(s, RSTART, RLENGTH)
+      # An exponent form is not read at all: its first part would be a wrong number.
+      if (substr(s, RSTART + RLENGTH, 1) ~ /[eE]/ && substr(s, RSTART + RLENGTH + 1, 1) ~ /[0-9+-]/) {
+        print "exponent"
+        exit
+      }
+      if (RSTART > 1 && substr(s, RSTART - 1, 1) == "-") {
+        before = RSTART > 2 ? substr(s, RSTART - 2, 1) : ""
+        if (before !~ /[A-Za-z0-9]/) n = "-" n
+      }
+      print n
+      exit
+    }
+  }')
+if [ -z "$number" ]; then
+  say "the command printed no number; nothing was sent"
+  exit 1
+fi
+if [ "$number" = exponent ]; then
+  say "the command printed a number in exponent form (as 1.5e3), which is not read; nothing was sent"
+  exit 1
+fi
+whole=${number#-}
+whole=${whole%%.*}
+if [ ${#whole} -gt 15 ]; then
+  say "the number has more than 15 digits before its point; nothing was sent"
+  exit 1
+fi
+
+share=""
+if [ "$have_of" = 1 ]; then
+  share=$(LC_ALL=C awk -v n="$number" -v t="$of" 'BEGIN {
+    x = n * 100 / t
+    if (x < 0) x = 0
+    if (x > 100) x = 100
+    printf "%d", int(x + 0.5)
+  }')
+fi
+
+# Each {n} and {p} of a text replaced, as text: nothing in the template or the number is a pattern.
+fill_in() {
+  rest="$1" done=""
+  while :; do
+    case "$rest" in
+      *"{n}"* | *"{p}"*) ;;
+      *) break ;;
+    esac
+    head_n="${rest%%"{n}"*}" head_p="${rest%%"{p}"*}"
+    if [ ${#head_n} -le ${#head_p} ]; then
+      done="$done$head_n$number" rest="${rest#*"{n}"}"
+    else
+      done="$done$head_p$share" rest="${rest#*"{p}"}"
+    fi
+  done
+  printf '%s' "$done$rest"
+}
+line=$(fill_in "$line")
+more=$(fill_in "$more")
+
+# The arguments of sg-card, built in "$@": every value stands right after its flag, as one argument.
+set -- set "$id" --eyebrow "$eyebrow" --line "$line"
+[ "$have_more" = 1 ] && set -- "$@" --more "$more"
+if [ "$have_of" = 1 ]; then set -- "$@" --ring "$share"; else set -- "$@" --horizon; fi
+[ "$have_ttl" = 1 ] && set -- "$@" --ttl "$ttl"
+[ -n "$net_secret" ] && set -- --secret-file "$net_secret" "$@"
+[ -n "$net_sender" ] && set -- --sender "$net_sender" "$@"
+[ -n "$net_to" ] && set -- --to "$net_to" "$@"
+exec "$found" "$@"

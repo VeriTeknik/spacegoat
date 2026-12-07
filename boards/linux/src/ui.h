@@ -58,6 +58,32 @@ int sg_ui_menu_item_at(int32_t x, int32_t y);
 /* For a touch screen: 1 when the point is on the primary button, 2 on the secondary, 0 elsewhere. */
 int sg_ui_button_at(int32_t x, int32_t y);
 
+/* ---- for the view drawer (view_draw.c), which builds on the same screen ---- */
+
+/* The palette. Placeholders until the panel's palette is published; the same values as the first board. */
+#define SG_UI_COLOR_BG 0x000000
+#define SG_UI_COLOR_TEXT 0xFFFFFF
+#define SG_UI_COLOR_DIM 0xC6C3C6
+#define SG_UI_COLOR_CALM 0x2EA06E
+#define SG_UI_COLOR_WARN 0xE6A01E
+#define SG_UI_COLOR_CRITICAL 0xDC3C32
+#define SG_UI_COLOR_CLOSED 0x787D87
+#define SG_UI_COLOR_BUTTON 0x39414D
+
+/* The screen is built by one drawer at a time: the screens above or the views. */
+typedef enum { SG_UI_OWNER_NONE, SG_UI_OWNER_SCREENS, SG_UI_OWNER_VIEWS } sg_ui_owner;
+/* Takes the screen for `who`. 1 when it was not `who`'s: it is empty now, and everything is to be built again. */
+int sg_ui_take(sg_ui_owner who);
+lv_obj_t *sg_ui_root(void);
+void sg_ui_size(int32_t *w, int32_t *h);
+/* `n` pixels of a 320x240 display, at this display's size. */
+int32_t sg_ui_px(int32_t n);
+typedef enum { SG_UI_FONT_SMALL, SG_UI_FONT_TEXT, SG_UI_FONT_TITLE, SG_UI_FONT_BIG, SG_UI_FONT_TINY } sg_ui_font_role;
+/* `density` 0: the usual sizes; anything else: the smaller ones. */
+const lv_font_t *sg_ui_font(int density, sg_ui_font_role role);
+/* A text made drawable as a name is: one code point for each code point, a letter the font lacks a question mark. */
+void sg_ui_drawable(char *out, size_t cap, const char *text);
+
 /* The font, built into the program (third_party/fonts): no file to find on the device. */
 extern const unsigned char sg_font_ttf[];
 extern const size_t sg_font_ttf_len;

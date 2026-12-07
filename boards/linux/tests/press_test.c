@@ -187,6 +187,96 @@ int main(void) {
     CHECK(sg_touch_range_parse(NULL, r) != 0);
   }
 
+  /* A swipe (spec/device.md, section 8.1): 60 pixels or more across, and more across than up or down, before the
+   * finger is lifted. Right to left is the next view (primary), left to right the previous one (secondary). */
+  memset(&p, 0, sizeof p);
+  CHECK(KIND(sg_press_touch(&p, 1, 400, 200, 0)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 1, 360, 204, 80)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 1, 330, 210, 160)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 200)) == SG_RAW_SWIPE_NEXT);
+  CHECK(sg_press_view_input(SG_RAW_SWIPE_NEXT) == SG_IN_PRIMARY);
+  CHECK(KIND(sg_press_touch(&p, 1, 100, 200, 1000)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 1, 220, 190, 1200)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 1300)) == SG_RAW_SWIPE_PREV);
+  CHECK(sg_press_view_input(SG_RAW_SWIPE_PREV) == SG_IN_SECONDARY);
+  /* Exactly 60 is a swipe; 59 is a touch, where the finger was lifted. */
+  CHECK(KIND(sg_press_touch(&p, 1, 400, 100, 2000)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 1, 340, 100, 2100)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 2200)) == SG_RAW_SWIPE_NEXT);
+  CHECK(KIND(sg_press_touch(&p, 1, 400, 100, 3000)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 1, 341, 100, 3100)) == SG_RAW_NONE);
+  {
+    sg_raw_input up = sg_press_touch(&p, 0, 0, 0, 3200);
+    CHECK(up.kind == SG_RAW_TOUCH && up.x == 341 && up.y == 100);
+  }
+  CHECK(KIND(sg_press_touch(&p, 1, 100, 100, 3300)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 1, 159, 100, 3400)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 3500)) == SG_RAW_TOUCH);
+  /* A movement that is more up or down than across is a touch, however long; as much of each is a touch too. */
+  CHECK(KIND(sg_press_touch(&p, 1, 400, 100, 4000)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 1, 320, 190, 4100)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 4200)) == SG_RAW_TOUCH);
+  CHECK(KIND(sg_press_touch(&p, 1, 400, 100, 4300)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 1, 320, 20, 4400)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 4500)) == SG_RAW_TOUCH);
+  /* Only where it started and where it was lifted count: a finger that went across and came back touched. */
+  CHECK(KIND(sg_press_touch(&p, 1, 400, 100, 5000)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 1, 250, 100, 5100)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 1, 395, 100, 5200)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 5300)) == SG_RAW_TOUCH);
+  /* Five seconds with a finger that drifted a little is a hold, at five seconds, and lifting it is nothing. */
+  memset(&p, 0, sizeof p);
+  CHECK(KIND(sg_press_touch(&p, 1, 400, 200, 0)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 1, 412, 196, 2500)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_tick(&p, 5000)) == SG_RAW_HOLD);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 5600)) == SG_RAW_NONE);
+  /* Five seconds is a hold even when the finger went far across and the clock was not asked: never a swipe. */
+  CHECK(KIND(sg_press_touch(&p, 1, 400, 200, 10000)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 1, 200, 200, 14000)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 15000)) == SG_RAW_HOLD);
+  /* Held past five seconds and then swept across: the hold was reported; lifting is nothing. */
+  CHECK(KIND(sg_press_touch(&p, 1, 400, 200, 20000)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_tick(&p, 25000)) == SG_RAW_HOLD);
+  CHECK(KIND(sg_press_touch(&p, 1, 100, 200, 25500)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 26000)) == SG_RAW_NONE);
+  /* A second finger made the touch nothing (the input device spends it): a swipe with it is nothing as well. */
+  CHECK(KIND(sg_press_touch(&p, 1, 400, 200, 30000)) == SG_RAW_NONE);
+  p.spent = 1;
+  CHECK(KIND(sg_press_touch(&p, 1, 300, 200, 30100)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 30200)) == SG_RAW_NONE);
+  /* A resistive panel reports in its own units: the swipe is measured in the pixels they are placed at. On an 800
+   * pixel screen whose panel spans 200 to 3900, 270 units across are 59 pixels (a touch), 290 are 63 (a swipe). */
+  memset(&p, 0, sizeof p);
+  CHECK(KIND(sg_press_touch(&p, 1, sg_touch_place(2270, 200, 3900, 800), sg_touch_place(2000, 470, 3900, 480), 0)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 1, sg_touch_place(2000, 200, 3900, 800), sg_touch_place(2000, 470, 3900, 480), 100)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 200)) == SG_RAW_TOUCH);
+  CHECK(KIND(sg_press_touch(&p, 1, sg_touch_place(2290, 200, 3900, 800), sg_touch_place(2000, 470, 3900, 480), 300)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 1, sg_touch_place(2000, 200, 3900, 800), sg_touch_place(2000, 470, 3900, 480), 400)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 500)) == SG_RAW_SWIPE_NEXT);
+  /* The same panel mounted the other way round: the same movement of the finger is the other direction. */
+  CHECK(KIND(sg_press_touch(&p, 1, sg_touch_place(2290, 3900, 200, 800), 100, 600)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 1, sg_touch_place(2000, 3900, 200, 800), 100, 700)) == SG_RAW_NONE);
+  CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 800)) == SG_RAW_SWIPE_PREV);
+
+  /* What turns the views while they turn: primary is the next view, secondary the previous one. A key or a button
+   * that chooses is the next view; the key that moves the focus to the secondary button on the other screens (Tab,
+   * the arrows) is the previous one; a touch, a tap, a short press and a hold are not a turn. */
+  CHECK(sg_press_view_input(SG_RAW_SELECT) == SG_IN_PRIMARY);
+  CHECK(sg_press_view_input(SG_RAW_BUTTON_LONG) == SG_IN_PRIMARY);
+  CHECK(sg_press_view_input(SG_RAW_FOCUS_NEXT) == SG_IN_SECONDARY);
+  CHECK(sg_press_view_input(SG_RAW_TOUCH) == SG_IN_NONE);
+  CHECK(sg_press_view_input(SG_RAW_TAP) == SG_IN_NONE);
+  CHECK(sg_press_view_input(SG_RAW_BUTTON_SHORT) == SG_IN_NONE);
+  CHECK(sg_press_view_input(SG_RAW_HOLD) == SG_IN_NONE);
+  CHECK(sg_press_view_input(SG_RAW_NONE) == SG_IN_NONE);
+  /* On any other screen a swipe is nothing: it never answers a question, not even where a button is. */
+  {
+    int focus = 0;
+    CHECK(sg_press_meaning(SG_RAW_SWIPE_NEXT, 1, 1, 0, &focus) == SG_IN_NONE && focus == 0);
+    CHECK(sg_press_meaning(SG_RAW_SWIPE_PREV, 1, 1, 0, &focus) == SG_IN_NONE && focus == 0);
+    CHECK(sg_press_meaning(SG_RAW_SWIPE_NEXT, 0, 0, 0, &focus) == SG_IN_NONE);
+  }
+
   printf("%d checks, %d failed\n", checked, failed);
   return failed ? 1 : 0;
 }
