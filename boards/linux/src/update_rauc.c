@@ -4,7 +4,8 @@
  * decided in update_flow.c; this file only says it to RAUC. It needs, from the image (images/common):
  *   - RAUC's system.conf with `activate-installed=false`: InstallBundle writes the other slot and changes no boot
  *     target; Mark("active", <slot>) is the boot-target call, made after `trying` is stored; when a Mark's reply is
- *     lost, GetPrimary and the slots' "boot-status" say what it did;
+ *     lost, GetPrimary says what it did (the boot-status of a slot is never taken as proof of a mark-good);
+ *   - a bus that comes back: a connection lost in a call is opened again before the next one;
  *   - a D-Bus policy that lets only the updater's user call InstallBundle and Mark;
  *   - a polkit rule that lets the updater's user ask logind for a reboot;
  *   - an install-check that reads the judged counter this binding writes to its runtime directory before each install;
@@ -14,6 +15,7 @@
 #include "update_rauc.h"
 #include "update_slots.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -34,9 +36,29 @@
 typedef struct {
   sd_bus *bus;
   int completed, result;
+  int dropped; /* the connection was lost: opened again before the next call */
 } rauc;
 
 static rauc the_rauc;
+
+/* The bus for the next call. One that dropped (the bus daemon restarted, the connection reset) is opened again here,
+ * once per drop, so that a moment without the bus does not fail every call left in the trial time. */
+static sd_bus *bus(rauc *r) {
+  if (r->dropped || !r->bus || sd_bus_is_open(r->bus) <= 0) {
+    sd_bus *fresh = NULL;
+    r->dropped = 0;
+    if (sd_bus_open_system(&fresh) >= 0) {
+      if (r->bus) sd_bus_flush_close_unref(r->bus);
+      r->bus = fresh;
+    }
+  }
+  return r->bus;
+}
+
+/* After a call: a lost connection is noted, and the next call opens the bus again. */
+static void note_drop(rauc *r, int rc, const sd_bus_error *error) {
+  if (rc == -ENOTCONN || rc == -ECONNRESET || rc == -EPIPE || sd_bus_error_has_name(error, SD_BUS_ERROR_DISCONNECTED)) r->dropped = 1;
+}
 
 /* RAUC's slot status, as the updater needs it: each slot's name, class, whether it runs, and its install record. */
 static int read_slots(rauc *r, sg_upd_slot_seen out[SG_UPD_SLOTS_MAX], size_t *n_out) {
@@ -44,7 +66,9 @@ static int read_slots(rauc *r, sg_upd_slot_seen out[SG_UPD_SLOTS_MAX], size_t *n
   sd_bus_message *reply = NULL;
   size_t n = 0;
   int ok = 0;
-  if (sd_bus_call_method(r->bus, RAUC, RAUC_PATH, RAUC_INSTALLER, "GetSlotStatus", &error, &reply, "") < 0) goto done;
+  int rc = sd_bus_call_method(bus(r), RAUC, RAUC_PATH, RAUC_INSTALLER, "GetSlotStatus", &error, &reply, "");
+  note_drop(r, rc, &error);
+  if (rc < 0) goto done;
   if (sd_bus_message_enter_container(reply, SD_BUS_TYPE_ARRAY, "(sa{sv})") < 0) goto done;
   while (sd_bus_message_enter_container(reply, SD_BUS_TYPE_STRUCT, "sa{sv}") > 0) {
     sg_upd_slot_seen *s;
@@ -122,8 +146,9 @@ static int install_bundle(rauc *r, const char *path, char slot_out[SG_UPD_SLOT_M
   r->completed = 0;
   r->result = -1;
   /* Listened for before the call: a short install could otherwise end before anyone heard it. */
-  if (sd_bus_match_signal(r->bus, &match, RAUC, RAUC_PATH, RAUC_INSTALLER, "Completed", on_completed, r) < 0) return -1;
+  if (sd_bus_match_signal(bus(r), &match, RAUC, RAUC_PATH, RAUC_INSTALLER, "Completed", on_completed, r) < 0) return -1;
   rc = sd_bus_call_method(r->bus, RAUC, RAUC_PATH, RAUC_INSTALLER, "InstallBundle", &error, NULL, "sa{sv}", path, 0);
+  note_drop(r, rc, &error);
   sd_bus_error_free(&error);
   if (rc < 0) {
     sd_bus_slot_unref(match);
@@ -188,8 +213,9 @@ static int mark(rauc *r, const char *state, const char *slot) {
   sd_bus_error error = SD_BUS_ERROR_NULL;
   sd_bus_message *reply = NULL;
   size_t i;
-  int rc = sd_bus_call_method(r->bus, RAUC, RAUC_PATH, RAUC_INSTALLER, "Mark", &error, &reply, "ss", state, slot);
+  int rc = sd_bus_call_method(bus(r), RAUC, RAUC_PATH, RAUC_INSTALLER, "Mark", &error, &reply, "ss", state, slot);
   int out = 0;
+  note_drop(r, rc, &error);
   if (rc < 0) {
     out = sd_bus_error_is_set(&error) ? -1 : 1;
     for (i = 0; i < sizeof no_answer / sizeof no_answer[0]; i++)
@@ -211,8 +237,9 @@ static int boot_target(void *ctx, char out[SG_UPD_SLOT_MAX]) {
   sd_bus_error error = SD_BUS_ERROR_NULL;
   sd_bus_message *reply = NULL;
   const char *primary = NULL;
-  int ok = sd_bus_call_method(r->bus, RAUC, RAUC_PATH, RAUC_INSTALLER, "GetPrimary", &error, &reply, "") >= 0 &&
-           sd_bus_message_read(reply, "s", &primary) >= 0 && primary && sg_upd_slot_ok(primary);
+  int rc = sd_bus_call_method(bus(r), RAUC, RAUC_PATH, RAUC_INSTALLER, "GetPrimary", &error, &reply, "");
+  int ok = rc >= 0 && sd_bus_message_read(reply, "s", &primary) >= 0 && primary && sg_upd_slot_ok(primary);
+  note_drop(r, rc, &error);
   if (ok) snprintf(out, SG_UPD_SLOT_MAX, "%s", primary);
   sd_bus_error_free(&error);
   sd_bus_message_unref(reply);
@@ -237,8 +264,9 @@ static int running_good(void *ctx) {
 static int restart(void *ctx) {
   rauc *r = ctx;
   sd_bus_error error = SD_BUS_ERROR_NULL;
-  int rc = sd_bus_call_method(r->bus, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "Reboot",
+  int rc = sd_bus_call_method(bus(r), "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "Reboot",
                               &error, NULL, "b", 0);
+  note_drop(r, rc, &error);
   sd_bus_error_free(&error);
   return rc < 0 ? -1 : 0;
 }
