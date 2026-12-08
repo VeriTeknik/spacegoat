@@ -42,6 +42,9 @@ for form in compressed hybrid; do
   openssl ec -inform DER -in "$work/k.der" -conv_form "$form" -out "$work/k-$form.pem" 2>/dev/null
   openssl req -new -x509 -key "$work/k-$form.pem" -subj /CN=prod-keyring -days 1 -out "$work/relabel-0-$form.pem" >/dev/null 2>&1
 done
+# A fresh RSA keyring certificate (RAUC takes RSA signers): never a published key.
+openssl req -new -x509 -newkey rsa:3072 -nodes -keyout "$work/rsa.key" -subj /CN=spacegoat-bundle-keyring -days 1 \
+  -out "$work/rsa.pem" >/dev/null 2>&1 || { echo "FAIL: no fresh RSA key"; exit 1; }
 # The same key with its curve written out as explicit parameters.
 openssl ec -inform DER -in "$work/k.der" -param_enc explicit -out "$work/k-explicit.pem" 2>/dev/null
 openssl req -new -x509 -key "$work/k-explicit.pem" -subj /CN=prod-keyring -days 1 -out "$work/relabel-0-explicit.pem" >/dev/null 2>&1
@@ -154,6 +157,8 @@ run_why refuse 'production with the test keyring key in an X509 CERTIFICATE bloc
   --production --keyring "$work/relabel-0-x509.pem" --programs "$work/prog-release" --overlay "$work/model"
 run_why refuse 'production with a fresh certificate and the test key as TRUSTED behind it' 'holds a published test key' \
   --production --keyring "$work/mixed-trusted.pem" --programs "$work/prog-release" --overlay "$work/model"
+run_why pass 'production with a fresh RSA keyring' '' \
+  --production --keyring "$work/rsa.pem" --programs "$work/prog-release" --overlay "$work/model"
 run_why pass 'production with a fresh keyring certificate as TRUSTED CERTIFICATE' '' \
   --production --keyring "$work/keyring-trusted.pem" --programs "$work/prog-release" --overlay "$work/model"
 run_why refuse 'production with the test keyring key after a byte order mark' 'holds a published test key' \
@@ -207,6 +212,7 @@ counter refuse 9999999999999999
 counter refuse 10000000000000000
 counter refuse 012
 cert pass   'a fresh bundle signer' "$work/keyring.pem"
+cert pass   'a fresh RSA bundle signer' "$work/rsa.pem"
 cert refuse 'the test bundle signer' "$work/test/test-signer.pem"
 cert refuse 'the test signer key under another subject' "$work/relabel-32.pem"
 cert refuse 'the test keyring key with a compressed point' "$work/relabel-0-compressed.pem"

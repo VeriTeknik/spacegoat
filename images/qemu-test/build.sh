@@ -31,12 +31,17 @@ cmake --build "$work/cmake" -j"$(nproc)" --target sg-update rauc_probe >/dev/nul
 mkdir -p "$work/programs"
 cp "$work/cmake/sg-update" "$work/cmake/rauc_probe" "$work/programs/"
 
-# What a root is made from: the programs, the common layer, this model's files, the units and the keyring. A root
-# built from other inputs is built again; one whose inputs are the same is kept.
+# What a root is made from: the programs, the common layer, this model's files, the units, the keyring, and this script
+# (its arguments to build-rootfs.sh, --trial-seconds among them). Each entry counts by its path, its type, its mode and
+# what it holds (a file's bytes, a link's target), since the copy keeps modes and links. A root built from other inputs
+# is built again; one whose inputs are the same is kept.
 inputs() {
-  { find "$work/programs" "$repo/images/common" "$here/rootfs" "$repo/boards/linux/deploy" -type f ! -path '*/tests/*' -print
-    echo "$here/handlers.conf"; echo "$here/slots.conf"; echo "$work/keys/test-keyring.pem"; } |
-    LC_ALL=C sort | while read -r f; do printf '%s ' "${f#"$repo"/}"; sha256sum < "$f"; done | sha256sum | cut -c1-64
+  { find "$work/programs" "$repo/images/common" "$here/rootfs" "$repo/boards/linux/deploy" \( -type f -o -type l \) ! -path '*/tests/*' -print
+    echo "$here/handlers.conf"; echo "$here/slots.conf"; echo "$work/keys/test-keyring.pem"; echo "$here/build.sh"; } |
+    LC_ALL=C sort | while read -r f; do
+      if [ -L "$f" ]; then printf '%s link %s\n' "${f#"$repo"/}" "$(readlink "$f")"
+      else printf '%s file %s ' "${f#"$repo"/}" "$(stat -c %a "$f")"; sha256sum < "$f"; fi
+    done | sha256sum | cut -c1-64
 }
 key=$(inputs)
 

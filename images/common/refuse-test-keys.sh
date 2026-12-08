@@ -78,20 +78,22 @@ certs() { # <file>: refuses the published keys among its certificates; a file wi
       : > "$work/cert-pub.der"
     elif ! openssl ec -pubin -in "$work/cert-pub.pem" -param_enc named_curve -conv_form uncompressed -outform DER \
         > "$work/cert-pub.der" 2>/dev/null || [ ! -s "$work/cert-pub.der" ]; then
-      # Only an Ed25519 key may be exported as it is; any other key that cannot be put in the uncompressed form is
-      # refused, never compared in a form that could hide it.
-      if openssl pkey -pubin -in "$work/cert-pub.pem" -noout -text_pub 2>/dev/null | grep -q '^ED25519 Public-Key'; then
+      # Only a key positively known not to be EC, Ed25519 or RSA (RAUC takes RSA signers too), may be exported as it
+      # is; any other key that cannot be put in the uncompressed form is refused, never compared in a form that could
+      # hide it.
+      if openssl pkey -pubin -in "$work/cert-pub.pem" -noout -text_pub 2>/dev/null | grep -q '^ED25519 Public-Key\|^Modulus:'; then
         openssl pkey -pubin -in "$work/cert-pub.pem" -outform DER > "$work/cert-pub.der" 2>/dev/null || : > "$work/cert-pub.der"
       else
         : > "$work/cert-pub.der"
       fi
     fi
-    # What is compared must be a named curve or Ed25519: a curve left as explicit parameters (one OpenSSL could not
-    # name), or anything that cannot be read back, could hide a published scalar and is refused.
+    # What is compared must be a named curve, Ed25519 or RSA: a curve left as explicit parameters (one OpenSSL could
+    # not name), or anything that cannot be read back, could hide a published scalar and is refused. (No published key
+    # is RSA; an RSA key is compared as OpenSSL exports it.)
     if [ -s "$work/cert-pub.der" ]; then
       shown=$(openssl pkey -pubin -inform DER -in "$work/cert-pub.der" -noout -text_pub 2>/dev/null) || shown=
-      if ! printf '%s\n' "$shown" | grep -q '^ED25519 Public-Key' && ! printf '%s\n' "$shown" | grep -q 'ASN1 OID: '; then
-        echo "refuse-test-keys: the key of a certificate in $1 ($subject) is not on a named curve nor Ed25519; refused" >&2
+      if ! printf '%s\n' "$shown" | grep -q '^ED25519 Public-Key\|^Modulus:\|ASN1 OID: '; then
+        echo "refuse-test-keys: the key of a certificate in $1 ($subject) is not on a named curve, Ed25519 or RSA; refused" >&2
         exit 1
       fi
     fi
