@@ -80,6 +80,8 @@ typedef struct {
   int kill_at_marked;         /* 1: stops before `marked-good` is written; 2: right after (once) */
   int fail_write_confirming;  /* writing the confirming mark fails this many times */
   int report_fail;            /* this many reports get 503 */
+  int fail_write_rolled;      /* writing the rolled-back record fails */
+  int confirming_fault;       /* the mark file cannot be read */
   int fail_roll_back;         /* the rollback is refused this many times */
   int roll_back_lost;         /* every rollback gets no answer (and does nothing) */
   int kill_at_rollback_values; /* the program stops right before the rollback's values are written (once) */
@@ -153,14 +155,19 @@ static int f_write_marker(void *c, const sg_upd_marker *m) { (void)c; step(); w.
 static int f_remove_marker(void *c) { (void)c; step(); w.have_marker = 0; return 0; }
 static int f_read_confirming(void *c, int64_t *n, int *marked) {
   (void)c;
+  if (w.confirming_fault) return -1;
   if (w.confirming < 0) return 1;
   *n = w.confirming;
   *marked = w.confirming_marked;
   return 0;
 }
 static int f_write_confirming(void *c, int64_t n, int marked) {
-  int kill = marked ? w.kill_at_marked : 0;
+  int kill = marked == SG_UPD_MARK_GOOD ? w.kill_at_marked : 0;
   (void)c;
+  if (marked == SG_UPD_MARK_ROLLED_BACK) {
+    step();
+    if (w.fail_write_rolled) return -1;
+  }
   if (w.fail_write_confirming > 0) {
     w.fail_write_confirming--;
     return -1;
@@ -1428,10 +1435,13 @@ static void confirming_mark(void) {
   boot();
   w.running = 1; /* the boot path started the trial image again all the same */
   d = device();
-  CHECK_I(run1(&d), SG_UPD_DONE);
+  /* Never confirmed: rolled back again, the record kept while that image runs. */
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.roll_backs, 2);
   CHECK_I(w.values.confirmed, 11);
   CHECK_I(w.values.last_failed, 12);
   CHECK(strcmp(w.session.last_result, "rolled_back") == 0);
+  CHECK(w.confirming == 12 && w.confirming_marked == SG_UPD_MARK_ROLLED_BACK);
   /* An install removes a mark left over. */
   fresh_world();
   w.confirming = 9;
@@ -1614,6 +1624,111 @@ static void stopped_in_rollback(void) {
   CHECK_I(w.confirming, -1);
 }
 
+/* ---- round 6 ---- */
+
+/* A trial that ran out on a platform naming the trial slot next: the state a run starts from. */
+static void trial_named_next(void) {
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.primary = 1;
+  w.online = 0;
+  w.hint = -1;
+  w.have_marker = 1;
+  snprintf(w.marker.slot, sizeof w.marker.slot, "%s", "rootfs.1");
+  w.marker.counter = 12;
+}
+
+static void rollback_record_rules(void) {
+  sg_upd_device d;
+  /* The record cannot be written: nothing rolled back, trying and the marker kept, a fault, no restart. */
+  trial_named_next();
+  w.fail_write_rolled = 1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_FAULT);
+  CHECK_I(w.roll_backs, 0);
+  CHECK_I(w.values.trying, 12);
+  CHECK(w.have_marker);
+  CHECK(!w.restarted);
+  /* A stale confirming mark for this counter is written over by the record: no run confirms after the rollback
+   * began, even with a status answer and a mark-good that would succeed. */
+  trial_named_next();
+  w.confirming = 12;
+  w.confirming_marked = SG_UPD_MARK_CONFIRMING;
+  d = device();
+  w.now = 600;
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK(w.confirming == 12 && w.confirming_marked == SG_UPD_MARK_ROLLED_BACK);
+  CHECK_I(w.mark_good_calls, 0);
+  CHECK_I(w.values.confirmed, 11);
+  /* The mark file cannot be read in confirm: a fault, never "no mark". */
+  trial_named_next();
+  w.session.start_done = 1;
+  w.confirming_fault = 1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_FAULT);
+  CHECK_I(w.mark_good_calls, 0);
+}
+
+/* A power cut at every durable step of the rollback (the record, the platform's calls, the values, the marker, the
+ * restart), the platform's state as it was left, and no hub ever answering: whatever the cut, the end is the previous
+ * image running, 12 failed, never confirmed, the record gone and lastResult rolled_back. */
+static void rollback_every_cut(void) {
+  int cut;
+  for (cut = 1; cut <= 6; cut++) {
+    sg_upd_outcome out;
+    trial_named_next();
+    w.cut = cut;
+    w.outcome_up = 0;
+    {
+      volatile int starts;
+      out = SG_UPD_DONE;
+      for (starts = 0; starts < 8; starts++) {
+        sg_upd_device d = device();
+        if (setjmp(w.power) == 0) {
+          out = run1(&d);
+          if (out != SG_UPD_RESTARTED) break;
+        }
+        boot();
+      }
+    }
+    if (out != SG_UPD_DONE || w.slot_counter[w.running] != 11 || w.values.confirmed != 11 || w.values.last_failed != 12 ||
+        w.values.trying != -1 || w.confirming != -1 || strcmp(w.session.last_result, "rolled_back") != 0) {
+      failed++;
+      printf("FAIL rollback cut %d: outcome %d running %lld confirmed %lld lastFailed %lld trying %lld mark %lld/%d\n", cut, (int)out,
+             (long long)w.slot_counter[w.running], (long long)w.values.confirmed, (long long)w.values.last_failed,
+             (long long)w.values.trying, (long long)w.confirming, w.confirming_marked);
+    }
+    checked++;
+  }
+}
+
+/* After a rollback: a hand-flashed image above lastFailed is confirmed and the record goes; one at lastFailed (12, with
+ * no record left) is never confirmed by the hand-flash rule. */
+static void hand_flash_after_rollback(void) {
+  sg_upd_device d;
+  fresh_world();
+  w.values.last_failed = 12;
+  w.confirming = 12;
+  w.confirming_marked = SG_UPD_MARK_ROLLED_BACK;
+  w.slot_counter[0] = 13;
+  w.hint = -1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.values.confirmed, 13);
+  CHECK_I(w.values.last_failed, -1);
+  CHECK_I(w.confirming, -1);
+  fresh_world();
+  w.values.last_failed = 12;
+  w.slot_counter[0] = 12;
+  w.hint = -1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.values.confirmed, 11);
+  CHECK_I(w.values.last_failed, 12);
+}
+
 int main(void) {
   key_of(&keys[0], "test-release-primary", "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg");
   key_of(&keys[1], "test-release-backup", "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc");
@@ -1643,6 +1758,9 @@ int main(void) {
   unacknowledged_reports();
   rollback_when_unknown();
   stopped_in_rollback();
+  rollback_record_rules();
+  rollback_every_cut();
+  hand_flash_after_rollback();
   printf("%d/%d checks passed\n", checked - failed, checked);
   return failed ? 1 : 0;
 }
