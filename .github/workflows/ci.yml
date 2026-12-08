@@ -52,6 +52,12 @@ jobs:
         env:
           SPACEGOAT_REQUIRE_REGEN: "1"
         run: python3 -m unittest -v spec/verify/test_update.py
+      # The worker vectors: every signed message rebuilt from its fields and verified, and gen_worker.py rebuilding
+      # worker-signing.json byte for byte.
+      - name: Worker signing vectors
+        env:
+          SPACEGOAT_REQUIRE_REGEN: "1"
+        run: python3 -m unittest -v spec/verify/test_worker_vectors.py
 
   core:
     name: Display device core

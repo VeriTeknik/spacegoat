@@ -1,0 +1,60 @@
+{
+  "_comment": "Signature vectors for the SpaceGoat worker (spec/worker.md). Made with vector-key-1, the PUBLISHED TEST KEY of signing.json (private bytes 0, 1, 2, ... 31); never register it anywhere real. workerEnroll and workerConnect are request signatures (protocol.md section 5); challenge is the answer to the relay's challenge (worker.md section 4); modelList is a signed model list (worker.md section 7), signed here with the same test key in place of a release key. Built by gen_worker.py.",
+  "publicKey": "ed25519:A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+  "keyId": "worker-key-1",
+  "workerEnroll": {
+    "principal": "worker-enroll",
+    "method": "POST",
+    "path": "/api/ops/workers/enroll",
+    "timestamp": "1792749600",
+    "bodyHex": "7b22636f6465223a22414344454647484a222c227075626c69634b6579223a22656432353531393a41364548765f504f454c3464634e3059353076416d57666b316a436270513166486479475a424a564d6267227d",
+    "messageHex": "76742d6d616368696e652f76310a776f726b65722d656e726f6c6c0a504f5354202f6170692f6f70732f776f726b6572732f656e726f6c6c0a313739323734393630300a33316532356637636136383262656666333063643961663065363534333337343131643861323139343039646435346635663433363664353736623839613065",
+    "signature": "0se5gBnbGkQAUHL4M5JqmQY3JUoKVix1iArA-1kdNZAknR8IrJAwF3uMZ3X7XokfqyIsTxbgSFAgVBfLcKcDBw"
+  },
+  "workerConnect": {
+    "principal": "worker:00000000-0000-4000-8000-000000000002",
+    "method": "GET",
+    "path": "/v1/worker/connect",
+    "timestamp": "1792749600",
+    "bodyHex": "",
+    "messageHex": "76742d6d616368696e652f76310a776f726b65723a30303030303030302d303030302d343030302d383030302d3030303030303030303030320a474554202f76312f776f726b65722f636f6e6e6563740a313739323734393630300a65336230633434323938666331633134396166626634633839393666623932343237616534316534363439623933346361343935393931623738353262383535",
+    "signature": "-QXak68m-1I5zRHOYgDFe2drvNyiu3Y_id3xt4pLu2Rg7jtaOV_e4h0CkeOWgoot5Ms_CA6hGzMPXri8IIkNDA"
+  },
+  "challenge": {
+    "relay": "relay.example",
+    "workerId": "00000000-0000-4000-8000-000000000002",
+    "nonce": "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8",
+    "challengeFrame": "{\"nonce\":\"YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8\",\"relay\":\"relay.example\",\"t\":\"challenge\"}",
+    "messageHex": "7370616365676f61742d776f726b65722d6368616c6c656e67652f76310a72656c61792e6578616d706c650a30303030303030302d303030302d343030302d383030302d3030303030303030303030320a594746695932526c5a6d646f615770726247317562334278636e4e3064585a3365486c3665337839666e38",
+    "signature": "g-GfFKvAdopXliQgSX2bPaV2tvDcDoZ4rC8xNd9LQ-K1ZWmHPFZ6wQqy580L7OxiEeG7nrtm39RM5HfnqrpcBQ",
+    "helloFrame": "{\"sig\":\"g-GfFKvAdopXliQgSX2bPaV2tvDcDoZ4rC8xNd9LQ-K1ZWmHPFZ6wQqy580L7OxiEeG7nrtm39RM5HfnqrpcBQ\",\"t\":\"hello\"}"
+  },
+  "modelList": {
+    "list": {
+      "v": 1,
+      "seq": 3,
+      "expires": "2027-01-06T00:00:00.000Z",
+      "models": [
+        {
+          "name": "example-model-8b-q4",
+          "sha256": "3304a8cdb394305c71bf7822efb85b6806df4b1095d19fc96190f60de8ab1d22",
+          "bytes": 4920733696,
+          "license": "apache-2.0",
+          "minMemoryBytes": 8589934592,
+          "nCtx": 16384
+        },
+        {
+          "name": "example-model-3b-q8",
+          "sha256": "3f57b57bff9222cb771b224a78b41b58eb8455a957cd7b47c0b76d1d0b7e07c6",
+          "bytes": 3421225472,
+          "license": "mit",
+          "minMemoryBytes": 6442450944,
+          "nCtx": 8192
+        }
+      ]
+    },
+    "messageHex": "7370616365676f61742d6d6f64656c2d6c6973742f76310a7b2265787069726573223a22323032372d30312d30365430303a30303a30302e3030305a222c226d6f64656c73223a5b7b226279746573223a343932303733333639362c226c6963656e7365223a226170616368652d322e30222c226d696e4d656d6f72794279746573223a383538393933343539322c226e437478223a31363338342c226e616d65223a226578616d706c652d6d6f64656c2d38622d7134222c22736861323536223a2233333034613863646233393433303563373162663738323265666238356236383036646634623130393564313966633936313930663630646538616231643232227d2c7b226279746573223a333432313232353437322c226c6963656e7365223a226d6974222c226d696e4d656d6f72794279746573223a363434323435303934342c226e437478223a383139322c226e616d65223a226578616d706c652d6d6f64656c2d33622d7138222c22736861323536223a2233663537623537626666393232326362373731623232346137386234316235386562383435356139353763643762343763306237366431643062376530376336227d5d2c22736571223a332c2276223a317d",
+    "signature": "Yee0t-r4cdFB5zHShaM6pVSkbPsw1lMKDtCz80PcwbPgtgRFQHSpZp9O34IBYrwjY0_ZvK1cW85fvvD5gXY0Dw",
+    "envelopeText": "{\"list\":{\"expires\":\"2027-01-06T00:00:00.000Z\",\"models\":[{\"bytes\":4920733696,\"license\":\"apache-2.0\",\"minMemoryBytes\":8589934592,\"nCtx\":16384,\"name\":\"example-model-8b-q4\",\"sha256\":\"3304a8cdb394305c71bf7822efb85b6806df4b1095d19fc96190f60de8ab1d22\"},{\"bytes\":3421225472,\"license\":\"mit\",\"minMemoryBytes\":6442450944,\"nCtx\":8192,\"name\":\"example-model-3b-q8\",\"sha256\":\"3f57b57bff9222cb771b224a78b41b58eb8455a957cd7b47c0b76d1d0b7e07c6\"}],\"seq\":3,\"v\":1},\"sig\":\"Yee0t-r4cdFB5zHShaM6pVSkbPsw1lMKDtCz80PcwbPgtgRFQHSpZp9O34IBYrwjY0_ZvK1cW85fvvD5gXY0Dw\"}"
+  }
+}
