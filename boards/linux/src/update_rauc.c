@@ -229,15 +229,10 @@ static int mark(rauc *r, const char *state, const char *slot) {
 }
 
 static int set_boot_target(void *ctx, const char *slot) { return mark(ctx, "active", slot); }
-/* RAUC's slot identifier "other": the slot that is not booted. Good first (so that the boot path starts it every time),
- * then active; the running slot marked bad last, its result not needed (the boot target is read back). */
-static int roll_back(void *ctx) {
-  int r = mark(ctx, "good", "other");
-  if (r == 0) r = mark(ctx, "active", "other");
-  if (r == 0) (void)mark(ctx, "bad", "booted");
-  return r;
-}
-static int mark_good(void *ctx) { return mark(ctx, "good", "booted"); }
+/* RAUC's slot identifier "other": the slot that is not booted. The three marks and how their results add up are
+ * sg_upd_roll_back_marks's (update_slots.c). */
+static int mark_cb(void *ctx, const char *state, const char *slot) { return mark(ctx, state, slot); }
+static int roll_back(void *ctx) { return sg_upd_roll_back_marks(mark_cb, ctx); }
 
 /* RAUC's primary slot: the one the boot path starts next (for a trial when it is not the good one). */
 static int boot_target(void *ctx, char out[SG_UPD_SLOT_MAX]) {

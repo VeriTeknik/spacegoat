@@ -165,7 +165,8 @@ int sg_upd_marker_parse(const char *text, size_t len, sg_upd_marker *m) {
 size_t sg_upd_confirming_format(int64_t counter, int marked, char *out, size_t cap) {
   int n;
   if (counter < 1 || counter > COUNTER_MAX) return 0;
-  n = snprintf(out, cap, "%s %lld\n", marked ? "marked-good" : "confirming", (long long)counter);
+  if (marked < 0 || marked > 2) return 0;
+  n = snprintf(out, cap, "%s %lld\n", marked == 2 ? "rolled-back" : marked ? "marked-good" : "confirming", (long long)counter);
   return n > 0 && (size_t)n < cap ? (size_t)n : 0;
 }
 
@@ -178,6 +179,9 @@ int sg_upd_confirming_parse(const char *text, size_t len, int64_t *counter, int 
     p += 11;
   } else if (len >= 12 && memcmp(p, "marked-good ", 12) == 0) {
     m = 1;
+    p += 12;
+  } else if (len >= 12 && memcmp(p, "rolled-back ", 12) == 0) {
+    m = 2;
     p += 12;
   } else {
     return -1;

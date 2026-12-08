@@ -81,6 +81,8 @@ typedef struct {
   int fail_write_confirming;  /* writing the confirming mark fails this many times */
   int report_fail;            /* this many reports get 503 */
   int fail_roll_back;         /* the rollback is refused this many times */
+  int roll_back_lost;         /* every rollback gets no answer (and does nothing) */
+  int kill_at_rollback_values; /* the program stops right before the rollback's values are written (once) */
   int roll_backs;
   int mark_good_calls;
   int readback_fails; /* the platform cannot say its boot target or the running slot's state */
@@ -135,7 +137,17 @@ static int f_read_values(void *c, sg_upd_values *v) {
   *v = w.values;
   return 0;
 }
-static int f_write_values(void *c, const sg_upd_values *v) { (void)c; step(); w.values = *v; w.have_values = 1; return 0; }
+static int f_write_values(void *c, const sg_upd_values *v) {
+  (void)c;
+  if (w.kill_at_rollback_values && v->last_failed >= 0 && v->trying < 0 && w.values.trying >= 0) {
+    w.kill_at_rollback_values = 0;
+    longjmp(w.power, 1);
+  }
+  step();
+  w.values = *v;
+  w.have_values = 1;
+  return 0;
+}
 static int f_read_marker(void *c, sg_upd_marker *m) { (void)c; if (!w.have_marker) return 1; *m = w.marker; return 0; }
 static int f_write_marker(void *c, const sg_upd_marker *m) { (void)c; step(); w.marker = *m; w.have_marker = 1; return 0; }
 static int f_remove_marker(void *c) { (void)c; step(); w.have_marker = 0; return 0; }
@@ -226,6 +238,10 @@ static int f_mark_good(void *c) {
 static int f_roll_back(void *c) {
   (void)c;
   step();
+  if (w.roll_back_lost) {
+    w.roll_backs++;
+    return 1;
+  }
   w.roll_backs++;
   if (w.fail_roll_back > 0) {
     w.fail_roll_back--;
@@ -1158,7 +1174,7 @@ static void lost_replies(void) {
         CHECK_I(w.values.trying, -1);
         CHECK_I(w.values.last_failed, 12);
         CHECK(strcmp(w.session.last_result, "rolled_back") == 0);
-        CHECK(!w.have_marker && w.confirming == -1);
+        CHECK(!w.have_marker && w.confirming == 12 && w.confirming_marked == SG_UPD_MARK_ROLLED_BACK);
         CHECK_I(w.primary, 0);
       } else {
         CHECK_I(w.values.trying, 12);
@@ -1171,6 +1187,12 @@ static void lost_replies(void) {
       CHECK_I(w.slot_counter[w.running], 11);
       CHECK_I(w.values.confirmed, 11);
       CHECK_I(w.values.last_failed, took == 1 ? 12 : -1);
+      /* The result reaches the hub after the restart, the session being new: the rollback record carried it. */
+      if (took == 1) {
+        CHECK(strcmp(w.session.last_result, "rolled_back") == 0);
+        CHECK(strstr(w.last_report, "\"lastResult\":\"rolled_back\"") != NULL && strstr(w.last_report, "\"lastFailed\":12") != NULL);
+        CHECK_I(w.confirming, -1);
+      }
     }
   }
   /* The rollback refused at first: asked again after a wait, and the restart comes only once it went through. */
@@ -1401,13 +1423,15 @@ static void confirming_mark(void) {
   w.hint = -1;
   d = device();
   CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.roll_backs, 1);
   w.readback_fails = 0;
   boot();
-  w.running = 1;
+  w.running = 1; /* the boot path started the trial image again all the same */
   d = device();
-  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(run1(&d), SG_UPD_DONE);
   CHECK_I(w.values.confirmed, 11);
   CHECK_I(w.values.last_failed, 12);
+  CHECK(strcmp(w.session.last_result, "rolled_back") == 0);
   /* An install removes a mark left over. */
   fresh_world();
   w.confirming = 9;
@@ -1519,6 +1543,77 @@ static void unacknowledged_reports(void) {
   CHECK_I(w.reports, 1);
 }
 
+/* ---- round 5 ---- */
+
+static void rollback_when_unknown(void) {
+  sg_upd_device d;
+  /* The boot target cannot be read at the end of the trial: no plain restart, the rollback is made. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.hint = -1;
+  w.online = 0;
+  w.readback_fails = 1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.roll_backs, 1);
+  CHECK_I(w.values.last_failed, 12);
+  /* ... and when it gets no answer either (a dead bus): no restart at all, a fault; the trial watchdog is left. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.hint = -1;
+  w.online = 0;
+  w.readback_fails = 1;
+  w.roll_back_lost = 1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_FAULT);
+  CHECK(!w.restarted);
+  CHECK_I(w.roll_backs, 5);
+  CHECK_I(w.values.trying, 12);
+  CHECK_I(w.values.confirmed, 11);
+}
+
+/* Stopped right before the rollback's values are written: "restart due" was kept first, so the next run restarts, and
+ * the start-up rule on the previous image records the failed trial from the rollback record; the report says so. */
+static void stopped_in_rollback(void) {
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.hint = -1;
+  w.online = 0;
+  w.primary = 1; /* the platform names the trial slot as the next start */
+  w.kill_only = 1;
+  w.kill_at_rollback_values = 1;
+  w.outcome_up = 0;
+  {
+    sg_upd_device d = device();
+    if (setjmp(w.power) == 0) run1(&d);
+  }
+  CHECK_I(w.values.trying, 12);
+  CHECK(w.session.restart_pending);
+  CHECK(w.confirming == 12 && w.confirming_marked == SG_UPD_MARK_ROLLED_BACK);
+  {
+    sg_upd_device d = device();
+    CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  }
+  w.online = 1;
+  boot();
+  {
+    sg_upd_device d = device();
+    CHECK_I(run1(&d), SG_UPD_DONE);
+  }
+  CHECK_I(w.slot_counter[w.running], 11);
+  CHECK_I(w.values.trying, -1);
+  CHECK_I(w.values.last_failed, 12);
+  CHECK(strcmp(w.session.last_result, "rolled_back") == 0);
+  CHECK(strstr(w.last_report, "\"lastResult\":\"rolled_back\"") != NULL);
+  CHECK_I(w.confirming, -1);
+}
+
 int main(void) {
   key_of(&keys[0], "test-release-primary", "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg");
   key_of(&keys[1], "test-release-backup", "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc");
@@ -1546,6 +1641,8 @@ int main(void) {
   confirming_write_fails();
   stopped_around_marked_good();
   unacknowledged_reports();
+  rollback_when_unknown();
+  stopped_in_rollback();
   printf("%d/%d checks passed\n", checked - failed, checked);
   return failed ? 1 : 0;
 }

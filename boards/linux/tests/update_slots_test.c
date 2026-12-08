@@ -28,6 +28,17 @@ static void device(sg_upd_slot_seen s[4], unsigned c1, const char *t1, int has1)
   s[3] = slot("boot.1", 0, 0, has1, c1, t1);
 }
 
+static struct {
+  int ret[3], n;
+  char said[3][24];
+} marks;
+
+static int fake_mark(void *ctx, const char *state, const char *slot) {
+  (void)ctx;
+  snprintf(marks.said[marks.n], sizeof marks.said[0], "%s %s", state, slot);
+  return marks.ret[marks.n++];
+}
+
 int main(void) {
   sg_upd_slot_seen b[4], a[4];
   char out[SG_UPD_SLOT_MAX];
@@ -113,6 +124,19 @@ int main(void) {
   snprintf(b[1].name, sizeof b[1].name, "%s", "root fs");
   snprintf(a[1].name, sizeof a[1].name, "%s", "root fs");
   CHECK(sg_upd_written_slot(b, 4, a, 4, out) == -1);
+
+  /* The rollback's three marks: all made whatever an earlier one returned; 0 only when all three were done. */
+  {
+    static const int cases[][4] = {{0, 0, 0, 0}, {0, 1, 0, 1}, {1, 0, 0, 1}, {0, 0, 1, 1}, {0, -1, 0, -1}, {1, 1, -1, -1}, {0, 0, -1, -1}};
+    size_t i;
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+      marks.n = 0;
+      memcpy(marks.ret, cases[i], sizeof marks.ret);
+      CHECK(sg_upd_roll_back_marks(fake_mark, &marks) == cases[i][3]);
+      CHECK(marks.n == 3 && strcmp(marks.said[0], "good other") == 0 && strcmp(marks.said[1], "active other") == 0 &&
+            strcmp(marks.said[2], "bad booted") == 0);
+    }
+  }
 
   printf("%d/%d checks passed\n", checked - failed, checked);
   return failed ? 1 : 0;

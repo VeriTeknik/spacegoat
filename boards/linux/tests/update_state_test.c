@@ -163,7 +163,8 @@ int main(void) {
     int marked = -1;
     static const char *bad[] = {"confirming 12", "confirming 0\n", "confirming 012\n", "confirming -\n", "confirming  12\n",
                                 "Confirming 12\n", "confirming 9007199254740992\n", "confirming 12 \n", "marked-good 12",
-                                "marked-good 0\n", "marked_good 12\n", "marked-good\n", "marked-good 12\nconfirming 12\n"};
+                                "marked-good 0\n", "marked_good 12\n", "marked-good\n", "marked-good 12\nconfirming 12\n",
+                                "rolled-back 0\n", "rolled_back 12\n", "rolled-back 12"};
     size_t i;
     CHECK(sg_upd_confirming_read(&c, &marked) == 1);
     CHECK(sg_upd_confirming_write(12, 0) == 0);
@@ -172,6 +173,9 @@ int main(void) {
     CHECK(stat(path, &st) == 0 && (st.st_mode & 022) == 0);
     CHECK(sg_upd_confirming_write(12, 1) == 0);
     CHECK(sg_upd_confirming_read(&c, &marked) == 0 && c == 12 && marked == 1);
+    CHECK(sg_upd_confirming_write(12, 2) == 0);
+    CHECK(sg_upd_confirming_read(&c, &marked) == 0 && c == 12 && marked == 2);
+    CHECK(sg_upd_confirming_write(12, 3) == -1);
     CHECK(sg_upd_confirming_remove() == 0 && sg_upd_confirming_read(&c, &marked) == 1 && sg_upd_confirming_remove() == 0);
     CHECK(sg_upd_confirming_write(0, 0) == -1 && sg_upd_confirming_read(&c, &marked) == 1);
     for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {

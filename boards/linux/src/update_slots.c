@@ -25,3 +25,15 @@ int sg_upd_written_slot(const sg_upd_slot_seen *before, size_t n_before, const s
   memcpy(out, after[found].name, SG_UPD_SLOT_MAX);
   return 0;
 }
+
+int sg_upd_roll_back_marks(int (*mark)(void *ctx, const char *state, const char *slot), void *ctx) {
+  int r[3], i, out = 0;
+  r[0] = mark(ctx, "good", "other");
+  r[1] = mark(ctx, "active", "other");
+  r[2] = mark(ctx, "bad", "booted");
+  for (i = 0; i < 3; i++) {
+    if (r[i] < 0) out = -1;
+    else if (r[i] != 0 && out == 0) out = 1;
+  }
+  return out;
+}

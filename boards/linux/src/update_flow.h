@@ -29,6 +29,12 @@
 #define SG_UPD_TRIAL_RETRY_MIN_S 10u
 #define SG_UPD_TRIAL_RETRY_MAX_S 120u
 
+/* The kinds of the mark file (`marked` below): after a status answer, after a mark-good that returned success, and
+ * after an active rollback (update.md section 5). */
+#define SG_UPD_MARK_CONFIRMING 0
+#define SG_UPD_MARK_GOOD 1
+#define SG_UPD_MARK_ROLLED_BACK 2
+
 /* The three persistent values of update.md section 5; an empty one is -1. */
 typedef struct {
   int64_t confirmed, trying, last_failed;
@@ -77,8 +83,8 @@ typedef struct {
   int (*write_marker)(void *ctx, const sg_upd_marker *m);
   int (*remove_marker)(void *ctx);
   /* The confirming mark, `confirming <counter>` (written whole after a status answer, before the mark-good call) or
-   * `marked-good <counter>` (rewritten so once the call returned success). Read: 0 with the counter and `marked`, 1
-   * absent, -1 a fault. */
+   * `marked-good <counter>` (rewritten so once the call returned success), or `rolled-back <counter>` (after an active
+   * rollback; SG_UPD_MARK_*). Read: 0 with the counter and the kind in `marked`, 1 absent, -1 a fault. */
   int (*read_confirming)(void *ctx, int64_t *counter, int *marked);
   int (*write_confirming)(void *ctx, int64_t counter, int marked);
   int (*remove_confirming)(void *ctx);

@@ -33,4 +33,10 @@ typedef struct {
  */
 int sg_upd_written_slot(const sg_upd_slot_seen *before, size_t n_before, const sg_upd_slot_seen *after, size_t n_after,
                         char out[SG_UPD_SLOT_MAX]);
+
+/* The rollback of a trial that ran out (update.md section 5, rolling back), as three marks through `mark` (RAUC's Mark,
+ * 0 done, -1 refused, 1 no answer): the slot that is not booted good, then active, then the booted one bad. All three
+ * are made whatever an earlier one returned (a lost reply on one never skips the next); 0 only when all three returned
+ * 0, else -1 when one was refused, else 1. */
+int sg_upd_roll_back_marks(int (*mark)(void *ctx, const char *state, const char *slot), void *ctx);
 #endif

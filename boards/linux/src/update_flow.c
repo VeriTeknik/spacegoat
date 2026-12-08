@@ -123,6 +123,7 @@ static int report_if_due(const sg_upd_ops *ops, const sg_upd_device *dev, const 
 /* ---- the start-up rule (update.md section 5) ---- */
 
 static sg_upd_outcome start_up(const sg_upd_ops *ops, const sg_upd_device *dev, sg_upd_values *v, sg_upd_session *s) {
+  int64_t rolled;
   int r = ops->read_values(ops->ctx, v);
   if (r < 0) return SG_UPD_FAULT;
   if (r == 1 && s->start_done) {
@@ -139,9 +140,22 @@ static sg_upd_outcome start_up(const sg_upd_ops *ops, const sg_upd_device *dev, 
     if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
   }
   if (s->start_done) return SG_UPD_DONE;
+  /* The record an active rollback leaves (roll_back below): `rolled-back <counter>`. It is the evidence of that failed
+   * trial, and it carries lastResult across the restart, since the session does not outlast it. */
+  {
+    int64_t c;
+    int kind = 0;
+    r = ops->read_confirming(ops->ctx, &c, &kind);
+    if (r < 0) return SG_UPD_FAULT;
+    rolled = r == 0 && kind == SG_UPD_MARK_ROLLED_BACK ? c : -1;
+  }
   if (v->trying < 0) {
-    /* An image put on by hand: confirmed only rises. */
-    if (dev->image_counter > v->confirmed) {
+    /* An image put on by hand: confirmed only rises. Never to the image this device itself rolled back from. */
+    if (rolled >= 0 && rolled == v->last_failed) {
+      if (set_result(ops, s, "rolled_back") != 0) return SG_UPD_FAULT;
+      if (dev->image_counter == rolled) ops->log(ops->ctx, "the image this device rolled back from is running again: it is not confirmed");
+      if (ops->remove_confirming(ops->ctx) != 0) ops->log(ops->ctx, "the rollback record could not be removed");
+    } else if (dev->image_counter > v->confirmed) {
       v->confirmed = dev->image_counter;
       if (v->last_failed >= 0 && v->last_failed < v->confirmed) v->last_failed = -1;
       if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
@@ -157,6 +171,8 @@ static sg_upd_outcome start_up(const sg_upd_ops *ops, const sg_upd_device *dev, 
       if (ops->running_slot(ops->ctx, running) != 0) return SG_UPD_FAULT;
       switched = m.counter == v->trying && strcmp(m.slot, running) != 0;
     }
+    /* A rollback this device made for this counter is evidence of the switch as well. */
+    if (rolled >= 0 && rolled == v->trying) switched = 1;
     /* The result is kept before the values it goes with: a run stopped between the two finds `trying` still set and
      * decides the same again, never values without their result. */
     if (switched) {
@@ -166,6 +182,7 @@ static sg_upd_outcome start_up(const sg_upd_ops *ops, const sg_upd_device *dev, 
       if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
       /* One left behind belongs to no attempt: the next one removes it first. */
       marker_step(ops, ops->remove_marker(ops->ctx), "removed after a rollback");
+      if (rolled >= 0 && ops->remove_confirming(ops->ctx) != 0) ops->log(ops->ctx, "the rollback record could not be removed");
     } else {
       if (set_result(ops, s, "none") != 0) return SG_UPD_FAULT;
       v->trying = -1;
@@ -202,7 +219,7 @@ static sg_upd_outcome confirmed_good(const sg_upd_ops *ops, sg_upd_values *v, sg
 static int mark_and_finish(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_session *s, sg_upd_outcome *out) {
   int r = ops->mark_good(ops->ctx);
   if (r == 0) {
-    if (ops->write_confirming(ops->ctx, v->trying, 1) != 0) ops->log(ops->ctx, "the marked-good record could not be written");
+    if (ops->write_confirming(ops->ctx, v->trying, SG_UPD_MARK_GOOD) != 0) ops->log(ops->ctx, "the marked-good record could not be written");
     *out = confirmed_good(ops, v, s);
     return 0;
   }
@@ -219,22 +236,26 @@ static int mark_and_finish(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_sessi
   return 1;
 }
 
-/* A trial that ran out without a successful mark-good, on a platform that would start the trial slot again: the
- * previous slot is made the good one and the boot target (`roll_back`), and the restart is asked for only once the
- * platform names that slot as the next start, so that no restart ever leads back into the trial. The failed trial is
- * recorded first (lastResult rolled_back, then lastFailed, then the marker removed), as the start-up rule would have.
- * A rollback the platform refuses or does not answer is asked again after 10, 20, 40, 80 and 120 seconds; one that
- * never goes through ends the run as a fault, with nothing confirmed, and the next run asks again. */
-static sg_upd_outcome roll_back(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_session *s, const char *running) {
+/* A trial that ran out without a successful mark-good, on a platform that would start the trial slot again or that
+ * cannot say: the device rolls back itself (`roll_back`: the previous slot good and the boot target, the running one
+ * bad). The restart is asked for only when every one of those calls returned success and the boot target, when it can
+ * be read, names a slot other than the running one, so that no restart leads back into the trial. Then, in this order:
+ * the record `rolled-back <counter>` (evidence of the failed trial, and lastResult across the restart), lastResult and
+ * "restart due" in the session, lastFailed with trying emptied, the marker removed, the restart. A run stopped on the
+ * way restarts and the start-up rule finishes from the record or the marker. A rollback that does not go through is
+ * asked again after 10, 20, 40, 80 and 120 seconds; one that never does ends the run as a fault, with nothing
+ * confirmed and no restart: the trial watchdog, which needs no bus, is the last line. */
+static sg_upd_outcome roll_back(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_session *s) {
   uint32_t wait = SG_UPD_TRIAL_RETRY_MIN_S;
   int tries;
-  ops->log(ops->ctx, "the trial time is over and the platform would start this image again: rolling back to the previous slot");
+  ops->log(ops->ctx, "the trial time is over and the platform would start this image again, or cannot say: rolling back");
   for (tries = 0;; tries++) {
-    char next[SG_UPD_SLOT_MAX];
+    char next[SG_UPD_SLOT_MAX], running[SG_UPD_SLOT_MAX];
     int r = ops->roll_back(ops->ctx);
-    if (ops->boot_target(ops->ctx, next) == 0 && strcmp(next, running) != 0) break;
-    ops->log(ops->ctx, r == 0 ? "the platform still names the trial slot as the next start after the rollback: asked again"
-                              : "the rollback was refused or got no answer: asked again");
+    int known = ops->boot_target(ops->ctx, next) == 0 && ops->running_slot(ops->ctx, running) == 0;
+    if (r == 0 && (!known || strcmp(next, running) != 0)) break;
+    ops->log(ops->ctx, r != 0 ? "the rollback was refused or got no answer: asked again"
+                              : "the platform still names the trial slot as the next start after the rollback: asked again");
     if (tries == 4) {
       ops->log(ops->ctx, "the rollback did not go through: no restart into the trial image; the next run asks again");
       return SG_UPD_FAULT;
@@ -242,14 +263,15 @@ static sg_upd_outcome roll_back(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_
     ops->sleep_s(ops->ctx, wait);
     wait = wait * 2u > SG_UPD_TRIAL_RETRY_MAX_S ? SG_UPD_TRIAL_RETRY_MAX_S : wait * 2u;
   }
-  if (set_result(ops, s, "rolled_back") != 0) return SG_UPD_FAULT;
+  if (ops->write_confirming(ops->ctx, v->trying, SG_UPD_MARK_ROLLED_BACK) != 0)
+    ops->log(ops->ctx, "the rollback record could not be written: the marker is the evidence left");
+  snprintf(s->last_result, sizeof s->last_result, "%s", "rolled_back");
+  s->restart_pending = 1;
+  if (save(ops, s) != 0) return SG_UPD_FAULT;
   v->last_failed = v->trying;
   v->trying = -1;
   if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
   marker_step(ops, ops->remove_marker(ops->ctx), "removed after a rollback");
-  if (ops->remove_confirming(ops->ctx) != 0) ops->log(ops->ctx, "the confirming mark could not be removed after a rollback");
-  s->restart_pending = 1;
-  (void)save(ops, s);
   if (ops->restart(ops->ctx) != 0) ops->log(ops->ctx, "the restart after the rollback could not be asked for");
   return SG_UPD_RESTARTED;
 }
@@ -265,9 +287,12 @@ static sg_upd_outcome confirm(const sg_upd_ops *ops, const sg_upd_device *dev, s
      * are left; `confirming` for it, a status answer was read within the trial time and the call is made again
      * without a new answer. Anything else asks for a status answer. */
     int has = ops->read_confirming(ops->ctx, &c, &marked) == 0 && c == v->trying;
-    if (has && marked) return confirmed_good(ops, v, s);
+    if (has && marked == SG_UPD_MARK_GOOD) return confirmed_good(ops, v, s);
+    /* A rollback of this trial was decided and not finished (stopped before the restart was kept): finished, never
+     * confirmed. */
+    if (has && marked == SG_UPD_MARK_ROLLED_BACK) return roll_back(ops, v, s);
     now = ops->now_s(ops->ctx);
-    if (has && now < dev->trial_s) {
+    if (has && marked == SG_UPD_MARK_CONFIRMING && now < dev->trial_s) {
       if (!mark_and_finish(ops, v, s, &out)) return out;
       now = ops->now_s(ops->ctx);
     } else if (now < dev->trial_s) {
@@ -278,7 +303,7 @@ static sg_upd_outcome confirm(const sg_upd_ops *ops, const sg_upd_device *dev, s
       if (answered && now < dev->trial_s) {
         s->status_seen = 1;
         /* The mark first, on the disk: from then on a stop repeats the call without a new answer. */
-        if (ops->write_confirming(ops->ctx, v->trying, 0) != 0) {
+        if (ops->write_confirming(ops->ctx, v->trying, SG_UPD_MARK_CONFIRMING) != 0) {
           /* No call without it: a stop after the call would leave no record that an answer was read in time. Asked
            * again at the next turn, within the trial time. */
           ops->log(ops->ctx, "the confirming mark could not be written: the slot is not marked good yet");
@@ -292,9 +317,10 @@ static sg_upd_outcome confirm(const sg_upd_ops *ops, const sg_upd_device *dev, s
       char next[SG_UPD_SLOT_MAX], running[SG_UPD_SLOT_MAX];
       /* The trial time is over: the device starts again, and the platform returns to the previous image. When the
        * platform names this very slot as the next start (a mark-good that took effect with its reply lost, a boot path
-       * that holds the trial slot), a restart would only begin the same trial again: the device rolls back itself. */
-      if (ops->boot_target(ops->ctx, next) == 0 && ops->running_slot(ops->ctx, running) == 0 && strcmp(next, running) == 0)
-        return roll_back(ops, v, s, running);
+       * that holds the trial slot), or cannot say, a plain restart could only begin the same trial again: the device
+       * rolls back itself. */
+      if (ops->boot_target(ops->ctx, next) != 0 || ops->running_slot(ops->ctx, running) != 0 || strcmp(next, running) == 0)
+        return roll_back(ops, v, s);
       s->restart_pending = 1;
       (void)save(ops, s); /* the restart is asked for either way: the platform returns to the previous image */
       if (ops->restart(ops->ctx) != 0) ops->log(ops->ctx, "the restart at the end of the trial time could not be asked for");
