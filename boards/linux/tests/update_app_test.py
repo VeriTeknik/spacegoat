@@ -87,6 +87,8 @@ class Hub:
         self.asked = []  # (path, Range header or None) of every request
         self.reports = []
         self.artifact_answers = []
+        self.release_body = None  # bytes to answer the release request with instead of the envelope
+        self.release_sent = None  # how many of them were written before the device stopped reading
         hub = self
         ca_key, ca, key, cert = (os.path.join(home, n) for n in ("ca.key", "ca.pem", "hub.key", "hub.pem"))
         run = lambda *a: subprocess.run(["openssl"] + list(a), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -124,6 +126,20 @@ class Hub:
                     return
                 if self.path == "/api/ops/devices/status":
                     self.answer(200, STATUS)
+                elif self.path == "/api/ops/devices/release" and hub.release_body is not None:
+                    body = hub.release_body
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    sent = 0
+                    try:
+                        while sent < len(body):
+                            self.wfile.write(body[sent:sent + 65536])
+                            sent += 65536
+                    except OSError:
+                        self.close_connection = True
+                    hub.release_sent = min(sent, len(body))
                 elif self.path == "/api/ops/devices/release":
                     self.answer(200, ENVELOPE)
                 elif self.path == ARTIFACT_PATH:
@@ -394,6 +410,20 @@ def same_boot(build, home):
     hub.close()
 
 
+def oversized_release(build, home):
+    # A release body far over the 2048 bytes of section 7: the device reads no more than it needs to know that (2049
+    # bytes, and what the transport had already buffered), and judges it malformed; it is not a lost connection.
+    dev = Device(build, home)
+    hub = Hub(dev.home, dev.public_key)
+    hub.release_body = b"{" + b" " * (64 * 1024 * 1024) + b"}"
+    dev.put(dev.hint, b"12")
+    check("an oversized release body ends the run", dev.run(hub) == 0)
+    check("... reported as malformed", bool(hub.reports) and hub.reports[-1]["lastResult"] == "malformed")
+    check("... and its transfer was stopped long before its end (%s of %d bytes written)" % (hub.release_sent, len(hub.release_body)),
+          hub.release_sent is not None and hub.release_sent < len(hub.release_body) // 2)
+    hub.close()
+
+
 def session_flags(build, home):
     # A session flag is 0 or 1, as the updater writes it: any other number is a session it cannot read, a fault, and
     # nothing is decided (start_done 2 would skip the start-up rule, restart_pending 2 would restart at every run).
@@ -436,6 +466,7 @@ def main():
         boot_target_fails(build, home)
         same_boot(build, home)
         session_flags(build, home)
+        oversized_release(build, home)
         foreign_part(build, home)
         command_line(build, home)
     finally:

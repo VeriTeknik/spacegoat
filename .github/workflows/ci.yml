@@ -184,6 +184,7 @@ jobs:
           ./build/update_flow_test
           ./build/update_state_test
           ./build/update_slots_test
+          ./build/hub_url_test
       - name: The updater, end to end against a stand-in hub and a stand-in RAUC; its release keys are decoded at build time
         working-directory: boards/linux
         run: |
@@ -223,6 +224,9 @@ jobs:
       - name: The card service never reports a change as saved when its directory cannot be synced
         working-directory: boards/linux
         run: python3 tests/cards_state_test.py build-drm/sg-cards build-drm/libfail_dirsync.so
+      - name: The updater's removals sync their directory even when the file is already gone
+        working-directory: boards/linux
+        run: SG_STATE_TEST_DIRSYNC_FAILS=1 LD_PRELOAD="$PWD/build-drm/libfail_dirsync.so" ./build/update_state_test
       - name: The setup network's root script, with stand-ins for the tools it calls (in a container of its own)
         working-directory: boards/linux
         run: docker run --rm -v "$PWD":/src:ro debian:bookworm bash -c 'mkdir /w && cp -r /src/deploy /src/tests /w/ && bash /w/tests/setup_ap_test.sh /w/deploy/setup-ap'

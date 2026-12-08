@@ -791,6 +791,7 @@ def case_update_hint(case, build, home, b):
     try:
         if started(case, d):
             case.check("the hint's counter is written for the updater", wait_for(lambda: content() == b"13\n", 15))
+            case.check("... as a plain file", os.path.isfile(hint) and not os.path.islink(hint))
             st = os.stat(hint)
             case.check("the hint is 0640 under the unit's umask 0077: the updater reads it by its group, no one else (mode %o)"
                        % (st.st_mode & 0o7777), st.st_mode & 0o7777 == 0o640)
@@ -798,20 +799,24 @@ def case_update_hint(case, build, home, b):
             hub.update = '{"counter":14}'
             case.check("a new counter replaces it", wait_for(lambda: content() == b"14\n", 15))
             # A hint field of the wrong form, or there twice, says nothing: the counter already written stays.
-            for bad in ('{"counter":"15"}', '{"counter":15},"update":{"counter":15}'):
+            # Each body also changes the headline, and the display must show that change: proof that the body was taken
+            # as a status, not thrown away whole.
+            for bad, level in (('{"counter":"15"}', "critical"), ('{"counter":15},"update":{"counter":15}', "calm")):
                 hub.update = bad
-                n, since = len(hub.served), time.monotonic()
-                served = wait_for(lambda: len(hub.served) >= n + 2, 15)
-                case.check("a malformed hint (%s) leaves the counter already written" % bad, served and content() == b"14\n")
-                case.check("... and the body is still a status: no other screen was drawn",
-                           not [line for at, line in list(d.drawn) if at >= since and line.startswith("screen ")])
+                hub.level = level
+                since = time.monotonic()
+                shown = wait_for(lambda: any(at >= since and (line == "screen status-critical") == (level == "critical")
+                                             and (line.startswith("screen status") or line.startswith("view "))
+                                             for at, line in list(d.drawn)), 20)
+                case.check("a status with a malformed hint (%s) is taken: its %s headline is shown" % (bad, level), shown)
+                case.check("... and the counter already written stays", content() == b"14\n")
             hub.update = None
-            case.check("a status without a hint removes it", wait_for(lambda: content() is None, 15))
+            case.check("a status without a hint removes it", wait_for(lambda: not os.path.lexists(hint), 15))
             hub.update = '{"counter":"15"}'
             n = len(hub.served)
             served = wait_for(lambda: len(hub.served) >= n + 2, 15)
-            case.check("a hint of the wrong form is not written", served and content() is None)
-            case.check("nothing but the hint's file is left beside it", os.listdir(where) in ([], ["counter"]))
+            case.check("a hint of the wrong form is not written", served and not os.path.lexists(hint))
+            case.check("nothing is left in the hint's directory", os.listdir(where) == [])
     finally:
         d.close()
         hub.close()

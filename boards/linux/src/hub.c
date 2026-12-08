@@ -24,6 +24,7 @@ typedef struct {
   int64_t length;            /* Content-Length, -1: none */
   char content_range[80];    /* Content-Range's value, "" none */
   int have_range;
+  int too_long; /* the body passed cap + 1 bytes and the transfer was stopped there */
 } answer;
 
 int sg_hub_origin_ok(const char *origin) {
@@ -42,6 +43,17 @@ int sg_hub_origin_ok(const char *origin) {
     if (!digits || digits > 5 || port == 0 || port > 65535) return -1;
   }
   return *p == 0 ? 0 : -1;
+}
+
+int sg_hub_url(char *out, size_t cap, const char *origin, const char *path) {
+  int n;
+  if (!out || cap == 0) return -1;
+  n = snprintf(out, cap, "%s%s", origin, path);
+  if (n < 0 || (size_t)n >= cap) {
+    out[0] = 0;
+    return -1;
+  }
+  return 0;
 }
 
 int sg_hub_global_init(void) {
@@ -72,7 +84,12 @@ static size_t on_body(char *data, size_t size, size_t count, void *ctx) {
   keep = n < room ? n : room;
   memcpy(a->buf + a->received, data, keep);
   a->received += keep;
-  /* The rest of a body that is too long is read and dropped: the request still ends as a request. */
+  /* Once one byte more than the cap is kept the body is known to be too long: the transfer stops there, and the
+   * request still ends as an answer, with its status and that length (exchange), not as a lost connection. */
+  if (keep < n || a->received > a->cap) {
+    a->too_long = 1;
+    return 0;
+  }
   return n;
 }
 
@@ -171,7 +188,7 @@ static int lookups_piled_up(void) {
 static sg_transport exchange(const sg_hub_config *cfg, const sg_identity *id, const char *method, const char *path,
                              const char *principal, const char *body, size_t body_len, long connect_ms, long total_ms,
                              int quick, answer *a, long *status, const char *extra_header) {
-  char url[SG_HUB_URL_MAX + 64], timestamp[24], signature[87], header[160];
+  char url[SG_HUB_REQUEST_URL_MAX], timestamp[24], signature[87], header[160];
   struct curl_slist *headers = NULL;
   sg_transport result = SG_TRANSPORT_NETWORK;
   CURL *curl;
@@ -183,13 +200,13 @@ static sg_transport exchange(const sg_hub_config *cfg, const sg_identity *id, co
   a->length = -1;
   a->have_range = 0;
   a->content_range[0] = 0;
+  a->too_long = 0;
   *status = 0;
-  if (sg_hub_origin_ok(cfg->origin) != 0 || lookups_piled_up()) return result;
+  if (sg_hub_origin_ok(cfg->origin) != 0 || sg_hub_url(url, sizeof url, cfg->origin, path) != 0 || lookups_piled_up()) return result;
   snprintf(timestamp, sizeof timestamp, "%010lld", (long long)time(NULL));
   if (sg_sign_request(id, principal, method, path, timestamp, (const uint8_t *)(body ? body : ""), body_len, signature) != 0) return result;
   curl = curl_easy_init();
   if (!curl) return result;
-  snprintf(url, sizeof url, "%s%s", cfg->origin, path);
   snprintf(header, sizeof header, "X-VT-Principal: %s", principal);
   headers = curl_slist_append(headers, header);
   headers = curl_slist_append(headers, "X-VT-Key-Id: " SG_KEY_ID);
@@ -248,7 +265,7 @@ static sg_transport exchange(const sg_hub_config *cfg, const sg_identity *id, co
       if (a->head_said) curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, status);
       result = SG_TRANSPORT_NETWORK;
     }
-  } else if (code == CURLE_OK) {
+  } else if (code == CURLE_OK || (code == CURLE_WRITE_ERROR && a->too_long)) {
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, status);
     result = SG_TRANSPORT_OK;
   } else {
@@ -272,7 +289,7 @@ static sg_transport exchange(const sg_hub_config *cfg, const sg_identity *id, co
 
 void sg_hub_enroll(const sg_hub_config *cfg, const sg_identity *id, const char *code, sg_enroll_reply *reply, char *body_buf) {
   char public_key[52], body[160];
-  answer a = {body_buf, SG_ENROLL_BODY_MAX, 0, 0, NULL, NULL, NULL, 0, 0, -1, "", 0};
+  answer a = {body_buf, SG_ENROLL_BODY_MAX, 0, 0, NULL, NULL, NULL, 0, 0, -1, "", 0, 0};
   size_t body_len;
   long status = 0;
   memset(reply, 0, sizeof *reply);
@@ -291,7 +308,7 @@ void sg_hub_enroll(const sg_hub_config *cfg, const sg_identity *id, const char *
 
 void sg_hub_status(const sg_hub_config *cfg, const sg_identity *id, const char *device_id, sg_status_reply *reply, char *body_buf) {
   char principal[SG_DEVICE_PRINCIPAL_LEN + 1];
-  answer a = {body_buf, SG_STATUS_BODY_MAX, 0, 0, NULL, NULL, NULL, 0, 0, -1, "", 0};
+  answer a = {body_buf, SG_STATUS_BODY_MAX, 0, 0, NULL, NULL, NULL, 0, 0, -1, "", 0, 0};
   long status = 0;
   memset(reply, 0, sizeof *reply);
   reply->transport = SG_TRANSPORT_NETWORK;
@@ -317,7 +334,7 @@ int sg_hub_views_bounded(void) {
 void sg_hub_views(const sg_hub_config *cfg, const sg_identity *id, const char *device_id, const char *path,
                   sg_hubviews_reply *reply, char *body_buf) {
   char principal[SG_DEVICE_PRINCIPAL_LEN + 1];
-  answer a = {body_buf, SG_HUBVIEWS_BODY_MAX, 0, 0, NULL, NULL, NULL, 0, 0, -1, "", 0};
+  answer a = {body_buf, SG_HUBVIEWS_BODY_MAX, 0, 0, NULL, NULL, NULL, 0, 0, -1, "", 0, 0};
   const long limit_ms = (long)SG_HUBVIEWS_TIMEOUT_S * 1000L;
   long status = 0;
   memset(reply, 0, sizeof *reply);
@@ -336,7 +353,7 @@ void sg_hub_views(const sg_hub_config *cfg, const sg_identity *id, const char *d
 void sg_hub_get(const sg_hub_config *cfg, const sg_identity *id, const char *device_id, const char *path, char *body_buf,
                 size_t cap, int *http_status, size_t *body_len) {
   char principal[SG_DEVICE_PRINCIPAL_LEN + 1];
-  answer a = {body_buf, cap, 0, 0, NULL, NULL, NULL, 0, 0, -1, "", 0};
+  answer a = {body_buf, cap, 0, 0, NULL, NULL, NULL, 0, 0, -1, "", 0, 0};
   long status = 0;
   *http_status = 0;
   *body_len = 0;
@@ -350,7 +367,7 @@ void sg_hub_get(const sg_hub_config *cfg, const sg_identity *id, const char *dev
 void sg_hub_post(const sg_hub_config *cfg, const sg_identity *id, const char *device_id, const char *path, const char *body,
                  size_t len, int *http_status) {
   char principal[SG_DEVICE_PRINCIPAL_LEN + 1], ignored[66];
-  answer a = {ignored, sizeof ignored - 2, 0, 0, NULL, NULL, NULL, 0, 0, -1, "", 0};
+  answer a = {ignored, sizeof ignored - 2, 0, 0, NULL, NULL, NULL, 0, 0, -1, "", 0, 0};
   long status = 0;
   *http_status = 0;
   if (sg_device_principal(device_id, principal) != 0) return;
@@ -361,7 +378,7 @@ void sg_hub_post(const sg_hub_config *cfg, const sg_identity *id, const char *de
 int sg_hub_stream_get(const sg_hub_config *cfg, const sg_identity *id, const char *device_id, const char *path, int64_t start,
                       const sg_hub_stream *stream, void *stream_ctx) {
   char principal[SG_DEVICE_PRINCIPAL_LEN + 1], range[48];
-  answer a = {NULL, 0, 0, 0, NULL, NULL, NULL, 0, 0, -1, "", 0};
+  answer a = {NULL, 0, 0, 0, NULL, NULL, NULL, 0, 0, -1, "", 0, 0};
   long status = 0;
   a.stream = stream;
   a.stream_ctx = stream_ctx;

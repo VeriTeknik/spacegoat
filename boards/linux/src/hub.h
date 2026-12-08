@@ -20,6 +20,12 @@ typedef struct {
 
 /* 0 when `origin` is https://host[:port] and nothing else. A device is never set up to speak plain HTTP. */
 int sg_hub_origin_ok(const char *origin);
+/* The longest path a request names (the artifact's, /api/ops/devices/artifact/ and 64 hex digits, is 90). */
+#define SG_HUB_PATH_MAX 127
+/* The URL of a request: `origin` then `path`, whole into `out` (`cap` bytes), or -1 and nothing sent: a URL cut short
+ * would name another resource than the one the request signs. */
+#define SG_HUB_REQUEST_URL_MAX (SG_HUB_URL_MAX + SG_HUB_PATH_MAX + 1)
+int sg_hub_url(char *out, size_t cap, const char *origin, const char *path);
 /* Once, before any thread is started. */
 int sg_hub_global_init(void);
 /* `body_buf` holds SG_ENROLL_BODY_MAX + 2 bytes; the reply points into it. */

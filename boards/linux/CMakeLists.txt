@@ -78,6 +78,10 @@ add_library(sg_hub STATIC src/hub.c)
 target_include_directories(sg_hub PUBLIC src)
 target_compile_options(sg_hub PRIVATE -Wall -Wextra -Werror -Wshadow)
 target_link_libraries(sg_hub PUBLIC sg_core CURL::libcurl)
+# The URL of a request: the longest origin and the longest path, whole or refused.
+add_executable(hub_url_test tests/hub_url_test.c)
+target_link_libraries(hub_url_test sg_hub)
+target_compile_options(hub_url_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 add_library(sg_board STATIC src/store.c src/app.c src/press.c src/config.c src/net_address.c)
 target_include_directories(sg_board PUBLIC src)
 target_compile_options(sg_board PRIVATE -Wall -Wextra -Werror -Wshadow)
@@ -149,7 +153,7 @@ if(SG_RELEASE_KEYS)
   set(SG_RELEASE_KEYS_H ${CMAKE_CURRENT_BINARY_DIR}/release-keys/sg_release_keys.h)
   add_custom_command(OUTPUT ${SG_RELEASE_KEYS_H}
     COMMAND ${CMAKE_COMMAND} -DIN=${SG_RELEASE_KEYS} -DOUT=${SG_RELEASE_KEYS_H} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/release-keys.cmake
-    DEPENDS ${SG_RELEASE_KEYS} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/release-keys.cmake VERBATIM)
+    DEPENDS ${SG_RELEASE_KEYS} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/release-keys.cmake ${ROOT}/spec/vectors/update.json VERBATIM)
   add_custom_target(sg_release_keys DEPENDS ${SG_RELEASE_KEYS_H})
   # The updater with a stand-in for RAUC, for tests/update_app_test.py only: never installed.
   add_executable(sg-update-standin ${SG_UPDATE_SRC} tests/update_standin.c)

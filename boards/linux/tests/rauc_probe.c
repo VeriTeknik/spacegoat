@@ -8,6 +8,7 @@
  *                                 slot RAUC wrote, read back from its status
  *   rauc_probe active <slot>      makes <slot> the boot target for one trial start
  *   rauc_probe good               marks the running slot good
+ *   rauc_probe rollback           makes the slot that is not running good and the boot target, the running one bad
  *   rauc_probe primary            prints the slot the next start goes to (RAUC's primary), read back
  *   rauc_probe is-good            prints 1 when the running slot is marked good, 0 when not (read back)
  *   rauc_probe restart            asks logind for a restart
@@ -22,11 +23,25 @@
 
 #include "update_rauc.h"
 
+/* A counter as the updater takes one: digits only, no leading zero, 1 to 2^53 - 1. -1 otherwise. */
+static long long counter_of(const char *s) {
+  long long v = 0;
+  size_t i, n = strlen(s);
+  if (n == 0 || n > 16 || s[0] == '0') return -1;
+  for (i = 0; i < n; i++) {
+    if (s[i] < '0' || s[i] > '9') return -1;
+    v = v * 10 + (s[i] - '0');
+  }
+  return v <= 9007199254740991LL ? v : -1;
+}
+
 int main(int argc, char **argv) {
   sg_upd_platform p;
   char slot[SG_UPD_SLOT_MAX] = "";
   int rc = -1, fd = -1;
   if (argc < 2) return 2;
+  /* A counter that is not one is a wrong command line, found before the bus or the bundle is touched. */
+  if (strcmp(argv[1], "install") == 0 && (argc != 4 || counter_of(argv[3]) < 0)) return 2;
   if (sg_upd_platform_open(&p, NULL) != 0) {
     fprintf(stderr, "rauc_probe: no system bus\n");
     return 1;
@@ -36,11 +51,13 @@ int main(int argc, char **argv) {
   } else if (strcmp(argv[1], "install") == 0 && argc == 4) {
     fd = open(argv[2], O_RDWR | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) perror("rauc_probe: open");
-    else rc = p.install(p.ctx, argv[2], strtoll(argv[3], NULL, 10), slot);
+    else rc = p.install(p.ctx, argv[2], counter_of(argv[3]), slot);
   } else if (strcmp(argv[1], "active") == 0 && argc == 3) {
     rc = p.set_boot_target(p.ctx, argv[2]);
   } else if (strcmp(argv[1], "good") == 0 && argc == 2) {
     rc = p.mark_good(p.ctx);
+  } else if (strcmp(argv[1], "rollback") == 0 && argc == 2) {
+    rc = p.roll_back(p.ctx);
   } else if (strcmp(argv[1], "primary") == 0 && argc == 2) {
     rc = p.boot_target(p.ctx, slot);
   } else if (strcmp(argv[1], "is-good") == 0 && argc == 2) {

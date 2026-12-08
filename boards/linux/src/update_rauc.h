@@ -26,6 +26,8 @@ typedef struct {
    * The second is for the QEMU test's probe only: the updater never takes a slot reading good as proof of anything. */
   int (*boot_target)(void *ctx, char out[SG_UPD_SLOT_MAX]);
   int (*running_good)(void *ctx);
+  /* The previous slot good and the boot target again, the running one bad (a trial that ran out): 0, -1, 1 as above. */
+  int (*roll_back)(void *ctx);
   /* The device starts again. */
   int (*restart)(void *ctx);
 } sg_upd_platform;

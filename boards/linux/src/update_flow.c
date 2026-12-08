@@ -219,6 +219,41 @@ static int mark_and_finish(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_sessi
   return 1;
 }
 
+/* A trial that ran out without a successful mark-good, on a platform that would start the trial slot again: the
+ * previous slot is made the good one and the boot target (`roll_back`), and the restart is asked for only once the
+ * platform names that slot as the next start, so that no restart ever leads back into the trial. The failed trial is
+ * recorded first (lastResult rolled_back, then lastFailed, then the marker removed), as the start-up rule would have.
+ * A rollback the platform refuses or does not answer is asked again after 10, 20, 40, 80 and 120 seconds; one that
+ * never goes through ends the run as a fault, with nothing confirmed, and the next run asks again. */
+static sg_upd_outcome roll_back(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_session *s, const char *running) {
+  uint32_t wait = SG_UPD_TRIAL_RETRY_MIN_S;
+  int tries;
+  ops->log(ops->ctx, "the trial time is over and the platform would start this image again: rolling back to the previous slot");
+  for (tries = 0;; tries++) {
+    char next[SG_UPD_SLOT_MAX];
+    int r = ops->roll_back(ops->ctx);
+    if (ops->boot_target(ops->ctx, next) == 0 && strcmp(next, running) != 0) break;
+    ops->log(ops->ctx, r == 0 ? "the platform still names the trial slot as the next start after the rollback: asked again"
+                              : "the rollback was refused or got no answer: asked again");
+    if (tries == 4) {
+      ops->log(ops->ctx, "the rollback did not go through: no restart into the trial image; the next run asks again");
+      return SG_UPD_FAULT;
+    }
+    ops->sleep_s(ops->ctx, wait);
+    wait = wait * 2u > SG_UPD_TRIAL_RETRY_MAX_S ? SG_UPD_TRIAL_RETRY_MAX_S : wait * 2u;
+  }
+  if (set_result(ops, s, "rolled_back") != 0) return SG_UPD_FAULT;
+  v->last_failed = v->trying;
+  v->trying = -1;
+  if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
+  marker_step(ops, ops->remove_marker(ops->ctx), "removed after a rollback");
+  if (ops->remove_confirming(ops->ctx) != 0) ops->log(ops->ctx, "the confirming mark could not be removed after a rollback");
+  s->restart_pending = 1;
+  (void)save(ops, s);
+  if (ops->restart(ops->ctx) != 0) ops->log(ops->ctx, "the restart after the rollback could not be asked for");
+  return SG_UPD_RESTARTED;
+}
+
 static sg_upd_outcome confirm(const sg_upd_ops *ops, const sg_upd_device *dev, sg_upd_values *v, sg_upd_session *s) {
   uint32_t wait = SG_UPD_TRIAL_RETRY_MIN_S;
   for (;;) {
@@ -255,14 +290,11 @@ static sg_upd_outcome confirm(const sg_upd_ops *ops, const sg_upd_device *dev, s
     }
     if (now >= dev->trial_s) {
       char next[SG_UPD_SLOT_MAX], running[SG_UPD_SLOT_MAX];
-      /* The trial time is over: the device starts again, and the platform returns to the previous image. Unless the
+      /* The trial time is over: the device starts again, and the platform returns to the previous image. When the
        * platform names this very slot as the next start (a mark-good that took effect with its reply lost, a boot path
-       * that holds the trial slot): a restart would start this image again, on trial again, and do the same at every
-       * start. Then nothing is restarted and nothing confirmed; the next start opens a new trial time. */
-      if (ops->boot_target(ops->ctx, next) == 0 && ops->running_slot(ops->ctx, running) == 0 && strcmp(next, running) == 0) {
-        ops->log(ops->ctx, "the trial time is over, but the platform would start this image again: no restart, not confirmed");
-        return SG_UPD_DONE;
-      }
+       * that holds the trial slot), a restart would only begin the same trial again: the device rolls back itself. */
+      if (ops->boot_target(ops->ctx, next) == 0 && ops->running_slot(ops->ctx, running) == 0 && strcmp(next, running) == 0)
+        return roll_back(ops, v, s, running);
       s->restart_pending = 1;
       (void)save(ops, s); /* the restart is asked for either way: the platform returns to the previous image */
       if (ops->restart(ops->ctx) != 0) ops->log(ops->ctx, "the restart at the end of the trial time could not be asked for");

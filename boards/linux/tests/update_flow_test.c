@@ -80,6 +80,8 @@ typedef struct {
   int kill_at_marked;         /* 1: stops before `marked-good` is written; 2: right after (once) */
   int fail_write_confirming;  /* writing the confirming mark fails this many times */
   int report_fail;            /* this many reports get 503 */
+  int fail_roll_back;         /* the rollback is refused this many times */
+  int roll_backs;
   int mark_good_calls;
   int readback_fails; /* the platform cannot say its boot target or the running slot's state */
   int64_t installing; /* the counter of the file handed to install */
@@ -220,6 +222,19 @@ static int f_mark_good(void *c) {
   w.primary = w.running;
   return w.mark_good_lost ? 1 : 0;
 }
+/* The rollback of a trial that ran out: the slot that is not running becomes the primary, no trial set. */
+static int f_roll_back(void *c) {
+  (void)c;
+  step();
+  w.roll_backs++;
+  if (w.fail_roll_back > 0) {
+    w.fail_roll_back--;
+    return -1;
+  }
+  w.primary = !w.running;
+  w.oneshot = -1;
+  return 0;
+}
 /* What the next start takes: the one-shot target, else the primary. */
 static int f_boot_target(void *c, char out[SG_UPD_SLOT_MAX]) {
   (void)c;
@@ -328,7 +343,7 @@ static int64_t f_hint(void *c) { (void)c; return w.hint; }
 
 static const sg_upd_ops ops = {NULL, f_read_values, f_write_values, f_read_marker, f_write_marker, f_remove_marker,
                                f_read_confirming, f_write_confirming, f_remove_confirming,
-                               f_save_session, f_running_slot, f_install, f_set_boot_target, f_mark_good, f_boot_target,
+                               f_save_session, f_running_slot, f_install, f_set_boot_target, f_mark_good, f_boot_target, f_roll_back,
                                f_restart,
                                f_status, f_release, f_report, f_artifact, f_part_open, f_part_reset, f_part_append,
                                f_part_sha256, f_part_remove, f_now, f_sleep, f_random, f_hint, f_room_for, f_log};
@@ -1131,23 +1146,62 @@ static void lost_replies(void) {
       w.platform_says_good = 1;
       w.mark_good_lost = took;
       d = device();
-      /* A call that took effect made the platform start this slot next: a restart would only start the same trial
-       * again, at every start, so none is asked for. One that did not: the restart returns to the previous image. */
-      CHECK_I(run1(&d), took == 1 ? SG_UPD_DONE : SG_UPD_RESTARTED);
-      CHECK_I(w.restarted, took == 1 ? 0 : 1);
-      CHECK_I(w.values.trying, 12);
+      /* A call that took effect made the platform start this slot next: the device rolls back itself (the previous
+       * slot good and the boot target), records the failed trial, then restarts. One that did not: the restart alone
+       * returns to the previous image, and the start-up rule records it there. Never confirmed. */
+      CHECK_I(run1(&d), SG_UPD_RESTARTED);
+      CHECK(w.restarted);
+      CHECK_I(w.roll_backs, took == 1 ? 1 : 0);
       CHECK_I(w.values.confirmed, 11);
       CHECK(w.mark_good_calls > 1);
-      CHECK(w.confirming == 12 && !w.confirming_marked);
+      if (took == 1) {
+        CHECK_I(w.values.trying, -1);
+        CHECK_I(w.values.last_failed, 12);
+        CHECK(strcmp(w.session.last_result, "rolled_back") == 0);
+        CHECK(!w.have_marker && w.confirming == -1);
+        CHECK_I(w.primary, 0);
+      } else {
+        CHECK_I(w.values.trying, 12);
+      }
+      /* The next start is the previous image, which stays: 11 confirmed, 12 failed. */
+      w.hint = -1;
+      boot();
+      d = device();
+      CHECK_I(run1(&d), SG_UPD_DONE);
+      CHECK_I(w.slot_counter[w.running], 11);
+      CHECK_I(w.values.confirmed, 11);
+      CHECK_I(w.values.last_failed, took == 1 ? 12 : -1);
     }
   }
-  /* ... and at the next start (a new trial time) a call that answers confirms. */
-  boot();
+  /* The rollback refused at first: asked again after a wait, and the restart comes only once it went through. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
   w.running = 1;
-  w.mark_good_lost = 0;
+  w.hint = -1;
+  w.mark_good_lost = 1;
+  w.fail_roll_back = 2;
   d = device();
-  CHECK_I(run1(&d), SG_UPD_DONE);
-  CHECK_I(w.values.confirmed, 12);
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.roll_backs, 3);
+  CHECK_I(w.values.last_failed, 12);
+  CHECK_I(w.primary, 0);
+  /* Refused every time: no restart into the trial image, nothing confirmed, a fault (the next run asks again); never
+   * a quiet end with the trial unconfirmed. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.hint = -1;
+  w.mark_good_lost = 1;
+  w.fail_roll_back = 1000;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_FAULT);
+  CHECK(!w.restarted);
+  CHECK_I(w.roll_backs, 5);
+  CHECK_I(w.values.trying, 12);
+  CHECK_I(w.values.confirmed, 11);
+  CHECK(w.logs >= 1 && strstr(w.last_log, "rollback") != NULL);
 }
 
 static void confirm_from_platform(void) {
@@ -1270,10 +1324,10 @@ static void confirming_mark(void) {
   w.online = 0;
   w.hint = -1;
   d = device();
-  CHECK_I(run1(&d), SG_UPD_DONE);
-  CHECK(!w.restarted);
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.roll_backs, 1);
   CHECK_I(w.values.confirmed, 11);
-  CHECK_I(w.values.trying, 12);
+  CHECK_I(w.values.last_failed, 12);
   /* `marked-good` for this counter: the call returned success in an earlier run; finished with no call and no answer. */
   fresh_world();
   w.values.trying = 12;
@@ -1351,9 +1405,9 @@ static void confirming_mark(void) {
   boot();
   w.running = 1;
   d = device();
-  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
   CHECK_I(w.values.confirmed, 11);
-  CHECK_I(w.values.trying, 12);
+  CHECK_I(w.values.last_failed, 12);
   /* An install removes a mark left over. */
   fresh_world();
   w.confirming = 9;

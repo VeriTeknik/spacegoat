@@ -56,6 +56,11 @@ static void text_forms(void) {
   CHECK(sg_upd_marker_format(&mk, buf, sizeof buf) > 0 && strcmp(buf, "switchedTo rootfs.1 13\n") == 0);
   CHECK(sg_upd_marker_parse(buf, strlen(buf), &m) == 0 && strcmp(m.slot, "rootfs.1") == 0 && m.counter == 13);
   for (i = 0; i < sizeof bad_markers / sizeof bad_markers[0]; i++) CHECK(sg_upd_marker_parse(bad_markers[i], strlen(bad_markers[i]), &m) == -1);
+  /* A NUL inside the slot token: the name would read as "rootfs" as a C string. */
+  {
+    static const char nul[] = "switchedTo rootfs\0.1 12\n";
+    CHECK(sg_upd_marker_parse(nul, sizeof nul - 1, &m) == -1);
+  }
   /* Nothing that would read back as something else is ever written. */
   in.confirmed = -1;
   CHECK(sg_upd_state_format(&in, buf, sizeof buf) == 0);
@@ -63,11 +68,26 @@ static void text_forms(void) {
   CHECK(sg_upd_marker_format(&mk, buf, sizeof buf) == 0);
 }
 
+/* Run with tests/fail_dirsync.c preloaded (every fsync of a directory fails) and SG_STATE_TEST_DIRSYNC_FAILS=1: a
+ * removal of a file that is already gone still syncs the directory, so it fails here; gone is not on the disk yet. */
+static int dirsync_fails(void) {
+  snprintf(dir, sizeof dir, "/tmp/sg-update-state-dirsync-XXXXXX");
+  if (!mkdtemp(dir)) return 2;
+  CHECK(sg_upd_state_open(dir) == 0);
+  CHECK(sg_upd_marker_remove() == -1);
+  CHECK(sg_upd_confirming_remove() == -1);
+  sg_upd_state_close();
+  rmdir(dir);
+  printf("%d/%d checks passed (directory syncs failing)\n", checked - failed, checked);
+  return failed ? 1 : 0;
+}
+
 int main(void) {
   sg_upd_values v = {11, -1, -1}, got;
   sg_upd_marker m = {"rootfs.1", 12}, gm;
   char path[512];
   struct stat st;
+  if (getenv("SG_STATE_TEST_DIRSYNC_FAILS")) return dirsync_fails();
   text_forms();
 
   snprintf(dir, sizeof dir, "/tmp/sg-update-state-test-XXXXXX");

@@ -99,6 +99,9 @@ typedef struct {
    * goes to (0, or -1 when it cannot be read). Whether a slot reads good is never read back: a boot path may read a
    * slot new on trial as good. */
   int (*boot_target)(void *ctx, char out[SG_UPD_SLOT_MAX]);
+  /* A trial that ran out on a platform that would start it again: makes the slot that is not running the good one and
+   * the boot target, and the running one bad. 0 done, -1 refused, 1 no answer; checked with `boot_target`. */
+  int (*roll_back)(void *ctx);
   int (*restart)(void *ctx);
   /* The hub service (update.md sections 7 to 9, and the status request of device.md). `status` returns 1 when a 200
    * was read whose body is a valid version 1 status, else 0. `release` reads at most `cap` + 1 bytes into `buf`.

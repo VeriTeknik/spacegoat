@@ -151,7 +151,8 @@ int sg_upd_marker_parse(const char *text, size_t len, sg_upd_marker *m) {
   slot = p;
   while (p < end && *p != ' ') p++;
   n = (size_t)(p - slot);
-  if (n == 0 || n >= sizeof r.slot || p >= end) return -1;
+  /* A NUL inside the token would make a shorter, valid name of it as a C string: refused. */
+  if (n == 0 || n >= sizeof r.slot || p >= end || memchr(slot, 0, n) != NULL) return -1;
   memcpy(r.slot, slot, n);
   r.slot[n] = 0;
   if (!sg_upd_slot_ok(r.slot)) return -1;
@@ -203,7 +204,7 @@ int sg_upd_confirming_write(int64_t counter, int marked) {
 
 int sg_upd_confirming_remove(void) {
   if (dir_fd < 0) return -1;
-  if (unlinkat(dir_fd, "confirming", 0) != 0) return errno == ENOENT ? 0 : -1;
+  if (unlinkat(dir_fd, "confirming", 0) != 0 && errno != ENOENT) return -1;
   return fsync(dir_fd) == 0 ? 0 : -1;
 }
 
@@ -237,9 +238,8 @@ int sg_upd_marker_write(const sg_upd_marker *m) {
 
 int sg_upd_marker_remove(void) {
   if (dir_fd < 0) return -1;
-  if (unlinkat(dir_fd, "marker", 0) != 0) {
-    if (errno != ENOENT) return -1;
-    return 0;
-  }
+  /* Gone already is not proof that its removal is on the disk (an earlier removal whose directory sync failed): the
+   * directory is synced either way. */
+  if (unlinkat(dir_fd, "marker", 0) != 0 && errno != ENOENT) return -1;
   return fsync(dir_fd) == 0 ? 0 : -1;
 }

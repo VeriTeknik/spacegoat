@@ -95,9 +95,15 @@ static int install(void *ctx, const char *source, int64_t counter, char slot_out
     if (out) fclose(out);
     return -1;
   }
-  while ((n = fread(buf, 1, sizeof buf, in)) > 0) fwrite(buf, 1, n, out);
-  fclose(in);
-  return fclose(out) == 0 ? 0 : -1;
+  {
+    int ok = 1;
+    /* Whole or a failure: a short write or a read error is never reported as an install. */
+    while (ok && (n = fread(buf, 1, sizeof buf, in)) > 0) ok = fwrite(buf, 1, n, out) == n;
+    if (ferror(in)) ok = 0;
+    fclose(in);
+    if (fclose(out) != 0) ok = 0;
+    return ok ? 0 : -1;
+  }
 }
 
 static int set_boot_target(void *ctx, const char *slot) {
@@ -125,6 +131,17 @@ static int running_good(void *ctx) {
   return read_slot("good", good) == 0 && strcmp(good, running) == 0;
 }
 
+/* The slot that is not running becomes the good one and the boot target. */
+static int roll_back(void *ctx) {
+  char running[SG_UPD_SLOT_MAX];
+  const char *other;
+  if (running_slot(ctx, running) != 0) return -1;
+  other = strcmp(running, "rootfs.0") == 0 ? "rootfs.1" : "rootfs.0";
+  note("roll-back", other);
+  if (present("fail-roll-back")) return -1;
+  return put("good", other) == 0 && put("boot-target", other) == 0 ? 0 : -1;
+}
+
 static int restart(void *ctx) {
   (void)ctx;
   note("restart", NULL);
@@ -141,6 +158,7 @@ int sg_upd_platform_open(sg_upd_platform *p, const char *where) {
   p->mark_good = mark_good;
   p->boot_target = boot_target;
   p->running_good = running_good;
+  p->roll_back = roll_back;
   p->restart = restart;
   return 0;
 }
