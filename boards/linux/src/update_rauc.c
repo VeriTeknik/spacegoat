@@ -229,6 +229,7 @@ static int mark(rauc *r, const char *state, const char *slot) {
 }
 
 static int set_boot_target(void *ctx, const char *slot) { return mark(ctx, "active", slot); }
+static int mark_good(void *ctx) { return mark(ctx, "good", "booted"); }
 /* RAUC's slot identifier "other": the slot that is not booted. The three marks and how their results add up are
  * sg_upd_roll_back_marks's (update_slots.c). */
 static int mark_cb(void *ctx, const char *state, const char *slot) { return mark(ctx, state, slot); }
