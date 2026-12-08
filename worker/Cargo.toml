@@ -20,6 +20,11 @@ path = "src/main.rs"
 base64 = "0.22"
 ed25519-dalek = "3"
 getrandom = { version = "0.4", default-features = false }
+# Blocking HTTP client for pairing. `rustls-tls-webpki-roots` = rustls with the ring provider (not aws-lc) and the
+# compiled-in Mozilla roots (webpki-roots), as the hub agent has: no OpenSSL, no native-tls, no platform verifier. No
+# default features (native-tls, system proxy, http2, charset); redirects and environment proxies are switched off in
+# `enroll.rs`. The 0.12 line: 0.13's `rustls` feature means aws-lc-rs and the platform verifier.
+reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "rustls-tls-webpki-roots"] }
 serde_json = "1"
 sha2 = "0.11"
 # SIGTERM/SIGINT set a flag (`flag::register`, safe); no channel or iterator features, no thread.

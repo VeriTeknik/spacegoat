@@ -1,0 +1,522 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Pairing (`spec/worker.md` section 3) against a fake panel: a plain HTTP server on 127.0.0.1 that answers from a
+//! script, records every request and is reached only because these tests set `Options.allow_loopback_http`.
+//!
+//! Every request the fake panel receives is checked as the service would check it: the four headers, the exact body
+//! and the signature over the rebuilt message, with the public key the body names.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Cursor, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use spacegoat_worker::cli::{self, Options};
+use spacegoat_worker::consent;
+use spacegoat_worker::enroll::{Pairing, Timing};
+
+const RELAY: &str = "wss://relay.example";
+const WORKER_ID: &str = "00000000-0000-4000-8000-000000000002";
+const ALPHABET: &str = "ACDEFGHJKLMNPQRTUVWXY34679";
+
+/// A private directory (0700) under the system temporary directory, removed on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let mut random = [0u8; 12];
+        getrandom::fill(&mut random).unwrap();
+        let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let path = std::env::temp_dir().join(format!("spacegoat-worker-enroll-{name}"));
+        std::fs::create_dir(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        Self(path)
+    }
+
+    fn state(&self) -> PathBuf {
+        self.0.join("state")
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One request as the fake panel received it.
+#[derive(Debug, Clone)]
+struct Seen {
+    request_line: String,
+    /// Header names in lowercase, values as sent.
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    at: Instant,
+}
+
+impl Seen {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+    }
+
+    fn code(&self) -> String {
+        let body: Value = serde_json::from_slice(&self.body).unwrap();
+        body["code"].as_str().unwrap().to_owned()
+    }
+}
+
+struct Reply {
+    status: u16,
+    body: String,
+}
+
+fn reply(status: u16, body: &str) -> Reply {
+    Reply {
+        status,
+        body: body.to_owned(),
+    }
+}
+
+fn pending() -> Reply {
+    reply(202, r#"{"status":"pending","expiresAt":"2026-12-09T10:15:00.000Z"}"#)
+}
+
+fn enrolled_as(id: &str) -> Reply {
+    reply(200, &format!(r#"{{"status":"enrolled","workerId":"{id}"}}"#))
+}
+
+/// The fake panel: answers the script in order, then `pending` for ever.
+struct FakePanel {
+    url: String,
+    seen: Arc<Mutex<Vec<Seen>>>,
+}
+
+impl FakePanel {
+    fn start(script: Vec<Reply>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let script = Arc::new(Mutex::new(VecDeque::from(script)));
+        let recorded = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let next = script.lock().unwrap().pop_front().unwrap_or_else(pending);
+                serve(stream, &recorded, &next);
+            }
+        });
+        Self { url, seen }
+    }
+
+    fn seen(&self) -> Vec<Seen> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+fn serve(stream: TcpStream, recorded: &Mutex<Vec<Seen>>, answer: &Reply) {
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+        return;
+    }
+    let mut headers = Vec::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line.is_empty() {
+            break;
+        }
+        let (name, value) = line.split_once(':').unwrap();
+        headers.push((name.to_ascii_lowercase(), value.trim().to_owned()));
+    }
+    let length: usize = headers
+        .iter()
+        .find(|(n, _)| n == "content-length")
+        .map_or(0, |(_, v)| v.parse().unwrap());
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body).unwrap();
+    recorded.lock().unwrap().push(Seen {
+        request_line: request_line.trim_end().to_owned(),
+        headers,
+        body,
+        at: Instant::now(),
+    });
+    let mut stream = stream;
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        answer.status,
+        answer.body.len(),
+        answer.body
+    );
+    let _ = stream.flush();
+}
+
+/// What the service checks of an enrollment request, all of it.
+fn assert_signed_enrollment(seen: &Seen) {
+    assert_eq!(seen.request_line, "POST /api/ops/workers/enroll HTTP/1.1");
+    assert_eq!(seen.header("content-type"), Some("application/json"));
+    assert_eq!(seen.header("x-vt-principal"), Some("worker-enroll"));
+    assert_eq!(seen.header("x-vt-key-id"), Some("worker-key-1"));
+    assert_eq!(seen.header("origin"), None, "no Origin header (protocol.md section 5)");
+    let timestamp = seen.header("x-vt-timestamp").unwrap();
+    assert!(
+        timestamp.len() == 10 && timestamp.bytes().all(|b| b.is_ascii_digit()),
+        "{timestamp}"
+    );
+    // The body: exactly the two fields, canonical, and short.
+    let body: Value = serde_json::from_slice(&seen.body).unwrap();
+    let code = body["code"].as_str().unwrap();
+    let public_key = body["publicKey"].as_str().unwrap();
+    assert_eq!(
+        String::from_utf8(seen.body.clone()).unwrap(),
+        format!(r#"{{"code":"{code}","publicKey":"{public_key}"}}"#)
+    );
+    assert!(seen.body.len() <= 1024);
+    assert!(code.len() == 8 && code.chars().all(|c| ALPHABET.contains(c)), "{code}");
+    // The signature verifies with the key in the body, over the message rebuilt from what was received.
+    let message = format!(
+        "vt-machine/v1\nworker-enroll\nPOST /api/ops/workers/enroll\n{timestamp}\n{}",
+        hex(&Sha256::digest(&seen.body))
+    );
+    let key_bytes: [u8; 32] = URL_SAFE_NO_PAD
+        .decode(public_key.strip_prefix("ed25519:").unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let signature: [u8; 64] = URL_SAFE_NO_PAD
+        .decode(seen.header("x-vt-signature").unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    VerifyingKey::from_bytes(&key_bytes)
+        .unwrap()
+        .verify(message.as_bytes(), &Signature::from_bytes(&signature))
+        .expect("the signature verifies");
+}
+
+fn hex(data: &[u8]) -> String {
+    data.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Short waits, so that a test takes a moment and not minutes; `request_timeout` is the contract's own.
+fn fast() -> Timing {
+    Timing {
+        poll: Duration::from_millis(20),
+        busy_first: Duration::from_millis(20),
+        busy_max: Duration::from_millis(80),
+        refused: Duration::from_millis(50),
+        request_timeout: Duration::from_secs(10),
+    }
+}
+
+struct Ran {
+    code: u8,
+    out: String,
+    err: String,
+}
+
+fn options(timing: Timing, stop: Arc<AtomicBool>) -> Options {
+    Options {
+        stop,
+        allow_loopback_http: true,
+        pairing: Pairing::With(timing),
+        ..Options::default()
+    }
+}
+
+fn enroll_with(state: &Path, base_url: &str, options: Options) -> Ran {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let args = [
+        "enroll",
+        "--state-dir",
+        state.to_str().unwrap(),
+        "--base-url",
+        base_url,
+        "--relay",
+        RELAY,
+        "--accept-consent",
+        consent::VERSION,
+    ];
+    let code = cli::run_with(
+        args.iter().map(OsString::from),
+        &mut Cursor::new(Vec::new()),
+        &mut out,
+        &mut err,
+        options,
+    );
+    Ran {
+        code,
+        out: String::from_utf8(out).unwrap(),
+        err: String::from_utf8(err).unwrap(),
+    }
+}
+
+fn enroll(state: &Path, panel: &FakePanel, timing: Timing) -> Ran {
+    enroll_with(state, &panel.url, options(timing, Arc::new(AtomicBool::new(false))))
+}
+
+fn status(state: &Path) -> Value {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let args = ["status", "--state-dir", state.to_str().unwrap()];
+    let code = cli::run_with(
+        args.iter().map(OsString::from),
+        &mut Cursor::new(Vec::new()),
+        &mut out,
+        &mut err,
+        Options::default(),
+    );
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+    serde_json::from_slice(&out).unwrap()
+}
+
+/// The pairing codes printed, in order.
+fn printed_codes(out: &str) -> Vec<String> {
+    out.lines()
+        .filter_map(|line| line.strip_prefix("pairing code: "))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn pairing_repeats_the_signed_request_and_records_the_worker_id_once_enrolled() {
+    let dir = TempDir::new();
+    let state = dir.state();
+    let panel = FakePanel::start(vec![pending(), pending(), enrolled_as(WORKER_ID)]);
+    let ran = enroll(&state, &panel, fast());
+    assert_eq!(ran.code, 0, "{}\n{}", ran.out, ran.err);
+
+    let seen = panel.seen();
+    assert_eq!(seen.len(), 3);
+    for request in &seen {
+        assert_signed_enrollment(request);
+    }
+    // The same body each time (the same code, the same key), each with its own signature over its own timestamp.
+    assert!(seen.iter().all(|s| s.body == seen[0].body));
+
+    // The code and the fingerprint are shown together, and are the ones the request carries.
+    let codes = printed_codes(&ran.out);
+    assert_eq!(codes, vec![seen[0].code()]);
+    let status = status(&state);
+    let fingerprint = status["fingerprint"].as_str().unwrap();
+    assert!(ran.out.contains(&format!("fingerprint: {fingerprint}")), "{}", ran.out);
+    let body: Value = serde_json::from_slice(&seen[0].body).unwrap();
+    assert_eq!(body["publicKey"], status["publicKey"]);
+
+    // The id is recorded, privately, and the status says so.
+    assert_eq!(status["workerId"], WORKER_ID);
+    let id_file = state.join("worker.id");
+    assert_eq!(std::fs::read_to_string(&id_file).unwrap(), format!("{WORKER_ID}\n"));
+    assert_eq!(std::fs::metadata(&id_file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(
+        ran.out.contains(&format!("paired: worker id {WORKER_ID}")),
+        "{}",
+        ran.out
+    );
+
+    // Nothing secret is printed.
+    let key_file = std::fs::read_to_string(state.join("worker.key")).unwrap();
+    let pem_body: String = key_file.lines().filter(|l| !l.starts_with("-----")).collect();
+    assert!(!ran.out.contains(&pem_body) && !ran.err.contains(&pem_body));
+    assert!(!ran.out.contains("PRIVATE KEY") && !ran.err.contains("PRIVATE KEY"));
+}
+
+#[test]
+fn a_paired_worker_does_not_ask_the_panel_again() {
+    let dir = TempDir::new();
+    let state = dir.state();
+    let panel = FakePanel::start(vec![enrolled_as(WORKER_ID)]);
+    assert_eq!(enroll(&state, &panel, fast()).code, 0);
+    let again = enroll(&state, &panel, fast());
+    assert_eq!(again.code, 0, "{}", again.err);
+    assert_eq!(panel.seen().len(), 1, "no second request");
+    assert!(again.out.contains("paired already"), "{}", again.out);
+    assert!(printed_codes(&again.out).is_empty());
+}
+
+#[test]
+fn new_code_required_makes_a_new_code_tried_at_once_and_a_second_one_waits() {
+    let dir = TempDir::new();
+    let state = dir.state();
+    // A long back-off and a short poll: a request sent before the back-off is over was sent at once.
+    let timing = Timing {
+        busy_first: Duration::from_millis(600),
+        busy_max: Duration::from_millis(600),
+        ..fast()
+    };
+    let new_code = || reply(409, r#"{"error":"new_code_required"}"#);
+    let panel = FakePanel::start(vec![new_code(), new_code(), enrolled_as(WORKER_ID)]);
+    let ran = enroll(&state, &panel, timing);
+    assert_eq!(ran.code, 0, "{}\n{}", ran.out, ran.err);
+
+    let seen = panel.seen();
+    assert_eq!(seen.len(), 3);
+    for request in &seen {
+        assert_signed_enrollment(request);
+    }
+    let codes: Vec<String> = seen.iter().map(Seen::code).collect();
+    assert_ne!(codes[0], codes[1]);
+    assert_ne!(codes[1], codes[2]);
+    // Every code sent was shown before it was sent.
+    assert_eq!(printed_codes(&ran.out), codes);
+    // The first new code at once, the second after the back-off (600 ms plus at most a quarter).
+    assert!(
+        seen[1].at - seen[0].at < Duration::from_millis(500),
+        "{:?}",
+        seen[1].at - seen[0].at
+    );
+    assert!(
+        seen[2].at - seen[1].at >= Duration::from_millis(600),
+        "{:?}",
+        seen[2].at - seen[1].at
+    );
+    assert_eq!(status(&state)["workerId"], WORKER_ID);
+}
+
+#[test]
+fn a_401_is_tried_once_more_then_the_worker_says_its_identity_is_refused_and_asks_again() {
+    let dir = TempDir::new();
+    let state = dir.state();
+    let timing = Timing {
+        refused: Duration::from_millis(400),
+        ..fast()
+    };
+    // The body of a 401 is not read, so its length does not matter.
+    let long = "x".repeat(4096);
+    let panel = FakePanel::start(vec![
+        reply(401, ""),
+        reply(401, &long),
+        reply(401, ""),
+        enrolled_as(WORKER_ID),
+    ]);
+    let ran = enroll(&state, &panel, timing);
+    assert_eq!(ran.code, 0, "{}\n{}", ran.out, ran.err);
+    let seen = panel.seen();
+    assert_eq!(seen.len(), 4);
+    for request in &seen {
+        assert_signed_enrollment(request);
+    }
+    // The same code throughout: a 401 is not a reason for a new one.
+    assert!(seen.iter().all(|s| s.code() == seen[0].code()));
+    // Once more at once, then every `refused` interval.
+    assert!(seen[1].at - seen[0].at < Duration::from_millis(300));
+    assert!(seen[2].at - seen[1].at >= Duration::from_millis(400));
+    assert!(seen[3].at - seen[2].at >= Duration::from_millis(400));
+    // It says it is refused, once for the run of refusals, and says no more than that about why.
+    assert_eq!(ran.out.matches("identity refused").count(), 1, "{}", ran.out);
+    assert_eq!(status(&state)["workerId"], WORKER_ID);
+}
+
+#[test]
+fn unexpected_answers_are_waited_out_and_never_taken_for_a_pairing() {
+    let dir = TempDir::new();
+    let state = dir.state();
+    let big = format!(
+        r#"{{"status":"enrolled","workerId":"{WORKER_ID}","pad":"{}"}}"#,
+        "x".repeat(600)
+    );
+    let panel = FakePanel::start(vec![
+        reply(503, ""),
+        reply(429, ""),
+        reply(404, ""),
+        reply(
+            500,
+            r#"{"status":"enrolled","workerId":"00000000-0000-4000-8000-000000000009"}"#,
+        ),
+        // Over 512 bytes: not read as an answer.
+        reply(200, &big),
+        // Not a lowercase UUID.
+        enrolled_as("00000000-0000-4000-8000-00000000000A"),
+        reply(200, r#"{"status":"pending"}"#),
+        reply(
+            202,
+            r#"{"status":"enrolled","workerId":"00000000-0000-4000-8000-000000000009"}"#,
+        ),
+        reply(409, r#"{"error":"something_else"}"#),
+        reply(200, "not json"),
+        enrolled_as(WORKER_ID),
+    ]);
+    let ran = enroll(&state, &panel, fast());
+    assert_eq!(ran.code, 0, "{}\n{}", ran.out, ran.err);
+    let seen = panel.seen();
+    assert_eq!(seen.len(), 11);
+    // None of these was a reason for a new code.
+    assert!(seen.iter().all(|s| s.code() == seen[0].code()));
+    assert_eq!(status(&state)["workerId"], WORKER_ID);
+}
+
+#[test]
+fn an_unreachable_panel_is_asked_again_until_it_answers() {
+    let dir = TempDir::new();
+    let state = dir.state();
+    // A port nothing listens on: bound, then let go.
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopper = Arc::clone(&stop);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        stopper.store(true, Ordering::Relaxed);
+    });
+    let ran = enroll_with(&state, &format!("http://127.0.0.1:{port}"), options(fast(), stop));
+    assert_eq!(ran.code, 1, "{}\n{}", ran.out, ran.err);
+    assert!(ran.out.contains("could not reach the panel"), "{}", ran.out);
+    assert!(!state.join("worker.id").exists());
+}
+
+#[test]
+fn a_stop_while_waiting_ends_enroll_with_exit_1_and_no_worker_id() {
+    let dir = TempDir::new();
+    let state = dir.state();
+    let panel = FakePanel::start(vec![]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopper = Arc::clone(&stop);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        stopper.store(true, Ordering::Relaxed);
+    });
+    let started = Instant::now();
+    // A poll interval far longer than the test: the stop must cut the wait short.
+    let timing = Timing {
+        poll: Duration::from_secs(60),
+        ..fast()
+    };
+    let ran = enroll_with(&state, &panel.url, options(timing, stop));
+    assert_eq!(ran.code, 1, "{}\n{}", ran.out, ran.err);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(ran.err.contains("not paired"), "{}", ran.err);
+    assert!(!state.join("worker.id").exists());
+    // The key and the consent stay: `enroll` again pairs the same key.
+    assert!(state.join("worker.key").exists());
+    assert_eq!(status(&state)["workerId"], Value::Null);
+}
+
+#[test]
+fn plain_http_is_refused_without_the_test_switch() {
+    let dir = TempDir::new();
+    let state = dir.state();
+    let panel = FakePanel::start(vec![enrolled_as(WORKER_ID)]);
+    let ran = enroll_with(
+        &state,
+        &panel.url,
+        Options {
+            pairing: Pairing::With(fast()),
+            ..Options::default()
+        },
+    );
+    assert_eq!(ran.code, 2, "{}", ran.err);
+    assert!(ran.err.contains("must be https"), "{}", ran.err);
+    assert!(panel.seen().is_empty());
+    assert!(!state.exists(), "nothing is created");
+}

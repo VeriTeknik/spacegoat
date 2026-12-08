@@ -5,8 +5,10 @@
 //! `config.json` is `{"version": 1, "baseUrl": "https://panel", "relay": "wss://relay"}`: the panel's origin, where
 //! pairing and the model list are asked for, and the relay's origin, whose `/v1/worker/connect` the worker connects to
 //! (`spec/worker.md` sections 3 and 4.1). Both are origins only: no path, query, fragment or credentials, since the
-//! request path is part of what is signed. `https` and `wss` only; plain `http` and `ws` only for this very machine
-//! (`127.0.0.1` or `[::1]`), for development and tests, as the hub agent allows.
+//! request path is part of what is signed. `https` and `wss` only. Plain `http` and `ws` only for this very machine
+//! (`127.0.0.1` or `[::1]`), and only when the caller allows them (`cli::Options::allow_loopback_http`, set by tests
+//! and never by the binary). A `config.json` is read with that allowance, since only a caller that had it could have
+//! written such addresses; what connects refuses plain `http` again unless it has it too (`enroll::Panel`).
 //!
 //! `control.json` is `{"version": 1, "mode": "pause" | "drain", "since": <UTC text>}`. It is a request the running
 //! worker reads (from the relay client on): `pause` takes no new job and keeps the connection; `drain` takes no new
@@ -78,11 +80,12 @@ fn object_of(text: &[u8], what: &'static str) -> io::Result<serde_json::Map<Stri
 }
 
 impl Config {
-    /// The two addresses, checked (see the module).
-    pub fn new(base_url: &str, relay: &str) -> Result<Self, String> {
+    /// The two addresses, checked (see the module). Plain `http` and `ws` to this very machine only when
+    /// `allow_loopback` is set.
+    pub fn new(base_url: &str, relay: &str, allow_loopback: bool) -> Result<Self, String> {
         Ok(Self {
-            base_url: origin(base_url, "https", "http").map_err(|why| format!("--base-url: {why}"))?,
-            relay: origin(relay, "wss", "ws").map_err(|why| format!("--relay: {why}"))?,
+            base_url: origin(base_url, "https", "http", allow_loopback).map_err(|why| format!("--base-url: {why}"))?,
+            relay: origin(relay, "wss", "ws", allow_loopback).map_err(|why| format!("--relay: {why}"))?,
         })
     }
 
@@ -94,7 +97,7 @@ impl Config {
         let object = object_of(&text, "not a worker configuration").map_err(error)?;
         let field = |name: &str| object.get(name).and_then(serde_json::Value::as_str);
         match (field("baseUrl"), field("relay")) {
-            (Some(base_url), Some(relay)) => Self::new(base_url, relay)
+            (Some(base_url), Some(relay)) => Self::new(base_url, relay, true)
                 .map(Some)
                 .map_err(|why| error(io::Error::new(io::ErrorKind::InvalidData, why))),
             _ => Err(error(invalid("not a worker configuration"))),
@@ -108,11 +111,11 @@ impl Config {
 }
 
 /// `scheme://host[:port]` with the scheme and host in lowercase, or why `url` is not one. `secure` is the scheme
-/// required; `local` the plain one allowed for this very machine only.
-fn origin(url: &str, secure: &str, local: &str) -> Result<String, &'static str> {
+/// required; `local` the plain one allowed for this very machine only, and only when `allow_local`.
+fn origin(url: &str, secure: &str, local: &str, allow_local: bool) -> Result<String, &'static str> {
     let (scheme, rest) = url.split_once("://").ok_or("not a URL")?;
     let scheme = scheme.to_ascii_lowercase();
-    if scheme != secure && scheme != local {
+    if scheme != secure && !(allow_local && scheme == local) {
         return Err(if secure == "https" {
             "must be https"
         } else {
@@ -235,6 +238,16 @@ pub fn read_worker_id(path: &Path) -> Result<Option<String>, FileError> {
     }
 }
 
+/// Record the `workerId` pairing gave: atomically, readable by its owner only (`fsutil::write_own_file`). An id that
+/// is not a lowercase UUID is refused, never written.
+pub fn write_worker_id(path: &Path, id: &str) -> Result<(), FileError> {
+    let error = |e| FileError(crate::statedir::ID_FILE, e);
+    if !is_lowercase_uuid(id) {
+        return Err(error(invalid("not a worker id")));
+    }
+    write_own_file(path, format!("{id}\n").as_bytes()).map_err(error)
+}
+
 /// `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` in lowercase hexadecimal.
 pub fn is_lowercase_uuid(text: &str) -> bool {
     text.len() == 36
@@ -251,14 +264,22 @@ mod tests {
     #[test]
     fn an_origin_is_kept_in_lowercase_and_nothing_else_is_taken() {
         assert_eq!(
-            origin("HTTPS://Panel.Example/", "https", "http"),
+            origin("HTTPS://Panel.Example/", "https", "http", false),
             Ok("https://panel.example".to_owned())
         );
         assert_eq!(
-            origin("wss://relay.example:8443", "wss", "ws"),
+            origin("wss://relay.example:8443", "wss", "ws", false),
             Ok("wss://relay.example:8443".to_owned())
         );
-        assert_eq!(origin("ws://[::1]:9000", "wss", "ws"), Ok("ws://[::1]:9000".to_owned()));
+        assert_eq!(
+            origin("ws://[::1]:9000", "wss", "ws", true),
+            Ok("ws://[::1]:9000".to_owned())
+        );
+        assert_eq!(origin("ws://[::1]:9000", "wss", "ws", false), Err("must be wss"));
+        assert_eq!(
+            origin("http://127.0.0.1:8080", "https", "http", false),
+            Err("must be https")
+        );
         for refused in [
             "http://127.0.0.1.evil.example",
             "https://panel.example?x",
@@ -267,7 +288,7 @@ mod tests {
             "https://",
             "panel.example",
         ] {
-            assert!(origin(refused, "https", "http").is_err(), "{refused}");
+            assert!(origin(refused, "https", "http", true).is_err(), "{refused}");
         }
     }
 

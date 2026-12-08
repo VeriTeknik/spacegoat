@@ -10,7 +10,10 @@
 //!   directory if it is missing, records the consent, makes the key if there is none (an existing key is kept, never
 //!   replaced) and records the two addresses. A consent already recorded for the current text and the same addresses
 //!   is not asked again; other addresses are asked for again, and refused while the worker is paired (`worker.id`).
-//!   Pairing with the hub service follows in a later version; this one makes no network connection.
+//!   Then it pairs with the panel (`enroll` module): it shows a pairing code and the fingerprint, asks the panel until
+//!   a person there confirms, and records the `workerId` it is given (`worker.id`). It holds the state directory's
+//!   lock while it waits. A worker that is paired already is not paired again. SIGTERM or SIGINT stop the waiting
+//!   (exit 1): the key and the consent stay, and `enroll` again pairs the same key under a new code.
 //! - `run`: holds the lock and waits for SIGTERM or SIGINT (exit 0). It refuses a worker that is not enrolled, or
 //!   whose consent is to another text.
 //! - `status`: prints the state as JSON (see `status`); it changes nothing.
@@ -19,8 +22,8 @@
 //!   consent. It keeps `config.json` (two addresses, nothing secret) and the lock file. The hub service is not told:
 //!   the panel lists the worker until it is revoked there.
 //!
-//! Exit codes, decided in one place: 0 success; 1 the command ran and did not do it (no consent given, `leave` not
-//! confirmed, a file it could not write); 2 it could not start (usage, the state directory or a file of the worker's
+//! Exit codes, decided in one place: 0 success; 1 the command ran and did not do it (no consent given, pairing
+//! stopped before the panel confirmed, `leave` not confirmed, a file it could not write); 2 it could not start (usage, the state directory or a file of the worker's
 //! own in it, another worker holding the lock, a worker that is not enrolled). The private key is never printed, nor
 //! the content of any file.
 
@@ -34,6 +37,7 @@ use std::time::Duration;
 
 use crate::config::{self, Config, Mode};
 use crate::consent;
+use crate::enroll::{self, Outcome, Pairing};
 use crate::keystore::{self, FileKeyStore, KeyStoreError};
 use crate::statedir::{
     self, Access, CONFIG_FILE, CONSENT_FILE, CONTROL_FILE, ID_FILE, KEY_FILE, MODELS_DIR, StateDirError,
@@ -43,7 +47,8 @@ pub const USAGE: &str = "usage: spacegoat-worker [-h] [--version] {enroll,run,st
 
 commands:
   enroll --base-url URL --relay URL [--accept-consent VERSION]
-                    agree to what the worker shares, make its key and record where it connects
+                    agree to what the worker shares, make its key, record where it connects
+                    and pair it with the panel
   run               work until stopped (SIGTERM or SIGINT)
   status            print where the worker stands, as JSON
   pause [--off]     ask the running worker to take no new job (--off: take jobs again)
@@ -69,12 +74,21 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 /// How a command line is run: by the binary (`run`), or by a test or an embedding program (`run_with`).
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// `run` returns once this is set; `run` (the function) sets it on SIGTERM and SIGINT.
+    /// `run`, and `enroll` while it waits for the panel, return once this is set; `run` (the function) sets it on
+    /// SIGTERM and SIGINT.
     pub stop: Arc<AtomicBool>,
     /// The user the state directory must belong to; `None` is the user this process runs as. Tests set another to
     /// see the refusal; the binary never does.
     #[doc(hidden)]
     pub expected_owner: Option<u32>,
+    /// Plain `http` and `ws` to 127.0.0.1 or [::1], for a fake panel and relay in tests. The binary never sets it,
+    /// and no command line option does: a release build talks `https` and `wss` only.
+    #[doc(hidden)]
+    pub allow_loopback_http: bool,
+    /// Whether `enroll` pairs, and with which waits. The binary pairs with the contract's (`Pairing::default`);
+    /// tests shorten the waits, or skip pairing to test the steps before it without a network.
+    #[doc(hidden)]
+    pub pairing: Pairing,
 }
 
 impl Default for Options {
@@ -82,6 +96,8 @@ impl Default for Options {
         Self {
             stop: Arc::new(AtomicBool::new(false)),
             expected_owner: None,
+            allow_loopback_http: false,
+            pairing: Pairing::default(),
         }
     }
 }
@@ -186,6 +202,10 @@ fn execute(
                 relay: &relay,
                 accept_consent: accept_consent.as_deref(),
                 owner,
+                allow_loopback_http: options.allow_loopback_http,
+                pairing: options.pairing,
+                stop: &options.stop,
+                signals,
             };
             enroll(&request, stdin, stdout, stderr)
         }
@@ -330,11 +350,15 @@ struct EnrollRequest<'a> {
     relay: &'a str,
     accept_consent: Option<&'a str>,
     owner: Option<u32>,
+    allow_loopback_http: bool,
+    pairing: Pairing,
+    stop: &'a Arc<AtomicBool>,
+    signals: bool,
 }
 
 fn enroll(request: &EnrollRequest<'_>, stdin: &mut dyn BufRead, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
     let (state_dir, owner) = (request.state_dir, request.owner);
-    let config = match Config::new(request.base_url, request.relay) {
+    let config = match Config::new(request.base_url, request.relay, request.allow_loopback_http) {
         Ok(config) => config,
         Err(reason) => return could_not_start(stderr, format!("{USAGE}spacegoat-worker: error: {reason}")),
     };
@@ -430,25 +454,75 @@ fn enroll(request: &EnrollRequest<'_>, stdin: &mut dyn BufRead, stdout: &mut dyn
     if let Err(error) = config.write(&state_dir.join(CONFIG_FILE)) {
         return failed(stderr, error);
     }
-    let paired = matches!(config::read_worker_id(&state_dir.join(ID_FILE)), Ok(Some(_)));
-    let next = if paired {
-        "paired already; `run` starts it"
-    } else {
-        "not paired yet: pairing with the panel comes in a later version of this program"
-    };
     let report = format!(
-        "\nkey id:      {}\npublic key:  {}\nfingerprint: {}\n{next}\n",
+        "\nkey id:      {}\npublic key:  {}\nfingerprint: {}\n",
         keystore::KEY_ID,
         keystore::public_key_text(&key),
         keystore::fingerprint(&key),
     );
-    match emit(stdout, &report) {
+    let said = |stdout: &mut dyn Write, stderr: &mut dyn Write, text: &str| match emit(stdout, text) {
         Ok(()) => EXIT_OK,
         Err(error) => failed(
             stderr,
             format!("the worker was enrolled; its output could not be written: {error}"),
         ),
+    };
+    match config::read_worker_id(&state_dir.join(ID_FILE)) {
+        Ok(Some(id)) => {
+            return said(
+                stdout,
+                stderr,
+                &format!("{report}paired already: worker id {id}; `spacegoat-worker run` starts it\n"),
+            );
+        }
+        Ok(None) => {}
+        Err(error) => return could_not_start(stderr, error),
     }
+    let timing = match request.pairing {
+        Pairing::With(timing) => timing,
+        Pairing::Skip => return said(stdout, stderr, &format!("{report}not paired: pairing was skipped\n")),
+    };
+    let panel = match enroll::Panel::new(&config.base_url, request.allow_loopback_http, &timing) {
+        Ok(panel) => panel,
+        Err(reason) => return failed(stderr, format!("{reason}; not paired")),
+    };
+    if request.signals {
+        for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+            if let Err(error) = signal_hook::flag::register(signal, Arc::clone(request.stop)) {
+                return failed(stderr, format!("cannot handle signals: {error}; not paired"));
+            }
+        }
+    }
+    if let Err(error) = emit(stdout, &report) {
+        return failed(
+            stderr,
+            format!("the fingerprint could not be shown ({error}); not paired"),
+        );
+    }
+    let id = match enroll::pair(&panel, &key, &timing, request.stop, stdout) {
+        Outcome::Enrolled(id) => id,
+        Outcome::Stopped => {
+            return failed(
+                stderr,
+                "stopped: not paired; the key is kept, and `spacegoat-worker enroll` again pairs it under a new code",
+            );
+        }
+        Outcome::NoRandom => {
+            return failed(stderr, "the system's random generator gave no pairing code; not paired");
+        }
+    };
+    // Recorded before it is used, under the lock held since before the key was read.
+    if let Err(error) = config::write_worker_id(&state_dir.join(ID_FILE), &id) {
+        return failed(
+            stderr,
+            format!("the panel paired this worker as {id}, but its id could not be recorded: {error}"),
+        );
+    }
+    said(
+        stdout,
+        stderr,
+        &format!("paired: worker id {id}; `spacegoat-worker run` starts it\n"),
+    )
 }
 
 /// Whether the consent recorded is to the current text AND was given with these addresses (the ones `config.json`
@@ -467,7 +541,8 @@ fn address_change_refusal(state_dir: &Path, config: &Config) -> Option<String> {
     match Config::read(&state_dir.join(CONFIG_FILE)) {
         Ok(Some(recorded)) if recorded == *config => None,
         _ => Some(
-            "this worker is paired with the panel it was enrolled with; its addresses change only after              `spacegoat-worker leave`; nothing was changed"
+            "this worker is paired with the panel it was enrolled with; its addresses change only after \
+             `spacegoat-worker leave`; nothing was changed"
                 .to_owned(),
         ),
     }

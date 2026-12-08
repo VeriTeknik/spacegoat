@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use spacegoat_worker::cli::{self, Options};
 use spacegoat_worker::consent;
+use spacegoat_worker::enroll::Pairing;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_spacegoat-worker");
 const BASE_URL: &str = "https://panel.example";
@@ -60,11 +61,24 @@ struct Ran {
 }
 
 fn cli_as(args: &[&str], stdin: &str, expected_owner: Option<u32>) -> Ran {
+    cli_with(
+        args,
+        stdin,
+        Options {
+            expected_owner,
+            ..Options::default()
+        },
+    )
+}
+
+/// The steps before pairing, without a network: pairing itself is `tests/enroll.rs`, against a fake panel.
+fn cli_with(args: &[&str], stdin: &str, options: Options) -> Ran {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let options = Options {
         // A `run` that does start returns at once instead of idling until killed.
         stop: Arc::new(AtomicBool::new(true)),
-        expected_owner,
+        pairing: Pairing::Skip,
+        ..options
     };
     let code = cli::run_with(
         args.iter().map(OsString::from),
@@ -438,24 +452,32 @@ fn addresses_that_are_not_an_https_panel_and_a_wss_relay_are_refused_with_exit_2
         assert_eq!(ran.code, 2, "{base} {relay}: {}", ran.err);
         assert!(!state.exists(), "{base} {relay}: nothing is created");
     }
-    // Plain http and ws only for this very machine, as the hub allows: what tests and development use.
-    let dir = TempDir::new();
-    let state = dir.state();
-    let ran = cli(
-        &[
+    // Plain http and ws only for this very machine, and only behind the switch tests set (the binary never does):
+    // what the fake panel and relay of the tests use.
+    for (base, relay) in [("http://127.0.0.1:8080", RELAY), (BASE_URL, "ws://[::1]:9000")] {
+        let dir = TempDir::new();
+        let state = dir.state();
+        let args = [
             "enroll",
             "--state-dir",
             p(&state),
             "--base-url",
-            "http://127.0.0.1:8080",
+            base,
             "--relay",
-            "ws://[::1]:9000",
+            relay,
             "--accept-consent",
             consent::VERSION,
-        ],
-        "",
-    );
-    assert_eq!(ran.code, 0, "{}", ran.err);
+        ];
+        let ran = cli(&args, "");
+        assert_eq!(ran.code, 2, "{base} {relay}: {}", ran.err);
+        assert!(!state.exists(), "{base} {relay}: nothing is created");
+        let allowed = Options {
+            allow_loopback_http: true,
+            ..Options::default()
+        };
+        let ran = cli_with(&args, "", allowed);
+        assert_eq!(ran.code, 0, "{base} {relay}: {}", ran.err);
+    }
 }
 
 #[test]

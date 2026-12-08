@@ -22,6 +22,9 @@ allow = [
     "Unicode-3.0",
     "Zlib",
     "CC0-1.0",
+    # The Mozilla root certificate list compiled into the binary (webpki-roots, via reqwest's
+    # `rustls-tls-webpki-roots` feature) is data under the Community Data License Agreement, Permissive 2.0.
+    "CDLA-Permissive-2.0",
 ]
 
 # The worker crate itself is AGPL-3.0-or-later and not published (`publish = false`): its own licence is not judged
