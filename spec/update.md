@@ -159,8 +159,9 @@ When the running image's counter is lower, `confirmed` stays: a lower image reac
 **Installing.** After `ok` and a file that passed (section 4), the device:
 
 1. writes the file to the slot that is not running;
-2. removes any existing `switchedTo` marker, then stores `trying` as the manifest's counter;
+2. removes any existing `switchedTo` marker and any `confirming` mark (confirming, below), then stores `trying` as the manifest's counter;
 3. sets the new slot as the boot target for one trial start; when the platform call that changes the boot target fails, the device empties `trying`, leaves `lastFailed` as it is, removes nothing else, and reports `lastResult` `none`, and the attempt ends (section 6);
+   when the call gets no answer at all (a lost reply, a timeout), the platform may still have made the change: the device asks the platform which slot the next start goes to. If it names the new slot, the switch happened and the device goes on with step 4. If it does not, the device keeps `trying`, writes no marker, and starts again (step 5): the next start then finds the new image (and confirms it as usual) or the old one with no marker (`trying` emptied, `lastResult` `none`), as the rules below decide;
 4. right after the platform call that changes the boot target returns success, writes the marker `switchedTo: <slot> <counter>`, with the slot and the counter of `trying`, in a write that is whole or absent after a power cut: for `esp-app`, an NVS value, written after `esp_ota_set_boot_partition` returns `ESP_OK` (NVS replaces a value whole or not at all); for `rauc-bundle`, a file on the data partition (a temporary file, fsync, rename, then an fsync of the directory that holds the marker, so that the rename itself survives a power cut);
 5. starts again.
 
@@ -174,12 +175,15 @@ A release on trial does not move `confirmed`, so a failed trial never locks a de
 **Confirming.** A device that started the image whose counter equals `trying` confirms it when it has read a status answer from its hub service to a signed request (for a display device, a `200` to its own status request, signed as [`device.md`](device.md) section 7.1 describes, whose body is a valid version 1 status of section 7.3 there; a body of a newer version, a `401` or any other answer of section 7.2 there does not confirm; for a hub, a `200` of [`protocol.md`](protocol.md) section 10 that confirms events or answers a heartbeat).
 It then, in this order:
 
+0. writes the mark `confirming <counter>`, with the counter of `trying`, in a write that is whole or absent after a power cut, as the marker of installing step 4;
 1. marks the running image good with its platform, so that the platform no longer returns to the previous image;
 2. stores `confirmed` as `trying`, and empties `trying`;
 3. empties `lastFailed` when it is set and less than the new `confirmed`;
-4. removes the `switchedTo` marker.
+4. removes the `switchedTo` marker and the `confirming` mark.
 
 A power cut after step 1 and before step 2 leaves an image marked good with `trying` still set; the next start finds the image's counter equal to `trying` and confirms again, which is harmless.
+It need not read another status answer for that: a device that finds a `confirming` mark whose counter equals `trying`, and whose platform reads the running image as marked good, goes on from step 2.
+The platform's good state alone is never enough, because some boot paths read a slot that is new on trial as good; and a mark-good call that the platform refused leaves nothing to go on from: the device removes the `confirming` mark, and confirms only after another status answer.
 
 **Rolling back.** A release that does not confirm within the board's trial time is left: its own watchdog starts the device again, and the platform starts the previous image, as it does when the new image cannot start at all.
 A power cut during the trial, after the boot target was switched, is a failed trial too, and this is accepted: a new release must reach the hub service and mark itself good, and a start that does not is a failure.
