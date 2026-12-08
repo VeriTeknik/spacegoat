@@ -22,7 +22,8 @@ typedef struct {
   int (*set_boot_target)(void *ctx, const char *slot);
   /* The running slot is good: the platform no longer returns to the other. 0 done, -1 answered no, 1 no answer. */
   int (*mark_good)(void *ctx);
-  /* Read back: the slot the next start goes to (0, -1 unknown); whether the running slot is good (1, 0, -1 unknown). */
+  /* Read back: the slot the next start goes to (0, -1 unknown); whether the running slot reads good (1, 0, -1 unknown).
+   * The second is for the QEMU test's probe only: the updater never takes a slot reading good as proof of anything. */
   int (*boot_target)(void *ctx, char out[SG_UPD_SLOT_MAX]);
   int (*running_good)(void *ctx);
   /* The device starts again. */

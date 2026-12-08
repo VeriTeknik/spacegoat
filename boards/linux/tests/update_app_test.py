@@ -411,6 +411,14 @@ def session_flags(build, home):
             calls = len(dev.calls())
             check("a session with %s %s is refused, and nothing is done" % (flag, value),
                   dev.run(hub) == 1 and "cannot be read" in dev.last_stderr and len(dev.calls()) == calls)
+    # Cut short anywhere, even right after a whole line: never read as a session (the scan's end was not reached).
+    head = good.split("\nwait", 1)[0]
+    for cut in (head + "\n", head + "\nwait", head + "\nwait -1 0", good.split("\nclock_base", 1)[0] + "\n"):
+        dev.put(path, cut.encode())
+        os.chmod(path, 0o600)
+        calls = len(dev.calls())
+        check("a session cut short (%d bytes) is refused, and nothing is done" % len(cut),
+              dev.run(hub) == 1 and "cannot be read" in dev.last_stderr and len(dev.calls()) == calls)
     hub.close()
 
 

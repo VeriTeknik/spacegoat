@@ -76,10 +76,11 @@ typedef struct {
   int (*read_marker)(void *ctx, sg_upd_marker *m);
   int (*write_marker)(void *ctx, const sg_upd_marker *m);
   int (*remove_marker)(void *ctx);
-  /* The confirming mark, `confirming <counter>`: written whole before the running slot is marked good, read back to
-   * finish a confirmation without another status answer only for that counter. Read: 0, 1 absent, -1 a fault. */
-  int (*read_confirming)(void *ctx, int64_t *counter);
-  int (*write_confirming)(void *ctx, int64_t counter);
+  /* The confirming mark, `confirming <counter>` (written whole after a status answer, before the mark-good call) or
+   * `marked-good <counter>` (rewritten so once the call returned success). Read: 0 with the counter and `marked`, 1
+   * absent, -1 a fault. */
+  int (*read_confirming)(void *ctx, int64_t *counter, int *marked);
+  int (*write_confirming)(void *ctx, int64_t counter, int marked);
   int (*remove_confirming)(void *ctx);
   /* 0 when the session is kept; -1 when it is not, and the run stops (SG_UPD_FAULT) before deciding anything more. */
   int (*save_session)(void *ctx, const sg_upd_session *s);
@@ -92,12 +93,12 @@ typedef struct {
   /* 0 done; -1 the platform answered that it did not do it; 1 no answer came (a lost reply, a timeout), so whether it
    * took effect is not known. */
   int (*set_boot_target)(void *ctx, const char *slot);
-  /* As set_boot_target: 0 done, -1 refused, 1 no answer (then the running slot's state is read back, `running_good`). */
+  /* As set_boot_target: 0 done, -1 refused, 1 no answer (whether it took effect is not known; it is asked again). */
   int (*mark_good)(void *ctx);
-  /* What the platform holds now, read back after a call whose answer was lost: the slot the next start goes to (0, or
-   * -1 when it cannot be read), and whether the running slot is marked good (1 good, 0 not, -1 cannot be read). */
+  /* What the platform holds now, read back after a boot-target call whose answer was lost: the slot the next start
+   * goes to (0, or -1 when it cannot be read). Whether a slot reads good is never read back: a boot path may read a
+   * slot new on trial as good. */
   int (*boot_target)(void *ctx, char out[SG_UPD_SLOT_MAX]);
-  int (*running_good)(void *ctx);
   int (*restart)(void *ctx);
   /* The hub service (update.md sections 7 to 9, and the status request of device.md). `status` returns 1 when a 200
    * was read whose body is a valid version 1 status, else 0. `release` reads at most `cap` + 1 bytes into `buf`.

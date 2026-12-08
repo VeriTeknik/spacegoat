@@ -161,34 +161,43 @@ int sg_upd_marker_parse(const char *text, size_t len, sg_upd_marker *m) {
   return 0;
 }
 
-size_t sg_upd_confirming_format(int64_t counter, char *out, size_t cap) {
+size_t sg_upd_confirming_format(int64_t counter, int marked, char *out, size_t cap) {
   int n;
   if (counter < 1 || counter > COUNTER_MAX) return 0;
-  n = snprintf(out, cap, "confirming %lld\n", (long long)counter);
+  n = snprintf(out, cap, "%s %lld\n", marked ? "marked-good" : "confirming", (long long)counter);
   return n > 0 && (size_t)n < cap ? (size_t)n : 0;
 }
 
-int sg_upd_confirming_parse(const char *text, size_t len, int64_t *counter) {
+int sg_upd_confirming_parse(const char *text, size_t len, int64_t *counter, int *marked) {
   const char *p = text, *end = text + len;
   int64_t c;
-  if (len < 11 || memcmp(p, "confirming ", 11) != 0) return -1;
-  p += 11;
+  int m;
+  if (len >= 11 && memcmp(p, "confirming ", 11) == 0) {
+    m = 0;
+    p += 11;
+  } else if (len >= 12 && memcmp(p, "marked-good ", 12) == 0) {
+    m = 1;
+    p += 12;
+  } else {
+    return -1;
+  }
   if (!read_counter(&p, end, 1, 0, &c) || p >= end || *p++ != '\n' || p != end) return -1;
   *counter = c;
+  *marked = m;
   return 0;
 }
 
-int sg_upd_confirming_read(int64_t *counter) {
+int sg_upd_confirming_read(int64_t *counter, int *marked) {
   char text[FILE_MAX];
   size_t len;
   int r = read_file("confirming", text, sizeof text, &len);
   if (r != 0) return r;
-  return sg_upd_confirming_parse(text, len, counter) == 0 ? 0 : -1;
+  return sg_upd_confirming_parse(text, len, counter, marked) == 0 ? 0 : -1;
 }
 
-int sg_upd_confirming_write(int64_t counter) {
+int sg_upd_confirming_write(int64_t counter, int marked) {
   char text[FILE_MAX];
-  size_t len = sg_upd_confirming_format(counter, text, sizeof text);
+  size_t len = sg_upd_confirming_format(counter, marked, text, sizeof text);
   return len ? sg_upd_file_write(dir_fd, "confirming", text, len) : -1;
 }
 

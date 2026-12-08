@@ -236,7 +236,7 @@ static int load_session(sg_upd_session *s) {
   unsigned long long base;
   const char *rep, *p;
   ssize_t n;
-  int a, b, c, used;
+  int a, b, c, used = -1;
   size_t i;
   struct stat st;
   sg_upd_session_init(s);
@@ -244,14 +244,18 @@ static int load_session(sg_upd_session *s) {
   if (fstatat(u.run_fd, "session", &st, AT_SYMLINK_NOFOLLOW) != 0) return errno == ENOENT ? 1 : -1;
   n = read_small_as(u.run_fd, "session", text, sizeof text, 1);
   if (n < 0) return -1;
-  if (sscanf(text, "start_done %d\nrestart_pending %d\nstatus_seen %d\nlast_result %23s\nwait%n", &a, &b, &c, last, &used) != 4) return -1;
+  /* `used` is set only when the scan reaches its end: a session cut short before it is not one this program wrote. */
+  if (sscanf(text, "start_done %d\nrestart_pending %d\nstatus_seen %d\nlast_result %23s\nwait%n", &a, &b, &c, last, &used) != 4 ||
+      used < 0)
+    return -1;
   /* Each flag is 0 or 1, as written: any other number is not a session this program wrote. */
   if ((a != 0 && a != 1) || (b != 0 && b != 1) || (c != 0 && c != 1)) return -1;
   p = text + used;
   for (i = 0; i < SG_UPD_WAIT_SLOTS; i++) {
     long long counter;
     unsigned long long until;
-    if (sscanf(p, " %lld %llu%n", &counter, &until, &used) != 2 || counter < -1) return -1;
+    used = -1;
+    if (sscanf(p, " %lld %llu%n", &counter, &until, &used) != 2 || used < 0 || counter < -1) return -1;
     s->wait_counter[i] = counter;
     s->wait_until_s[i] = until;
     p += used;
@@ -332,8 +336,8 @@ static int write_values(void *ctx, const sg_upd_values *v) { (void)ctx; return s
 static int read_marker(void *ctx, sg_upd_marker *m) { (void)ctx; return sg_upd_marker_read(m); }
 static int write_marker(void *ctx, const sg_upd_marker *m) { (void)ctx; return sg_upd_marker_write(m); }
 static int remove_marker(void *ctx) { (void)ctx; return sg_upd_marker_remove(); }
-static int read_confirming(void *ctx, int64_t *c) { (void)ctx; return sg_upd_confirming_read(c); }
-static int write_confirming(void *ctx, int64_t c) { (void)ctx; return sg_upd_confirming_write(c); }
+static int read_confirming(void *ctx, int64_t *c, int *marked) { (void)ctx; return sg_upd_confirming_read(c, marked); }
+static int write_confirming(void *ctx, int64_t c, int marked) { (void)ctx; return sg_upd_confirming_write(c, marked); }
 static int remove_confirming(void *ctx) { (void)ctx; return sg_upd_confirming_remove(); }
 
 /* ---- the platform ---- */
@@ -342,7 +346,6 @@ static int running_slot(void *ctx, char out[SG_UPD_SLOT_MAX]) { (void)ctx; retur
 static int set_boot_target(void *ctx, const char *slot) { (void)ctx; return u.platform.set_boot_target(u.platform.ctx, slot); }
 static int mark_good(void *ctx) { (void)ctx; return u.platform.mark_good(u.platform.ctx); }
 static int boot_target(void *ctx, char out[SG_UPD_SLOT_MAX]) { (void)ctx; return u.platform.boot_target(u.platform.ctx, out); }
-static int running_good(void *ctx) { (void)ctx; return u.platform.running_good(u.platform.ctx); }
 static int restart(void *ctx) { (void)ctx; return u.platform.restart(u.platform.ctx); }
 static int install(void *ctx, int64_t counter, char slot_out[SG_UPD_SLOT_MAX]) {
   char path[sizeof u.state_dir + sizeof u.part_name + 2];
@@ -496,7 +499,7 @@ static int usage(const char *self) {
 int main(int argc, char **argv) {
   static const sg_upd_ops ops = {NULL, read_values, write_values, read_marker, write_marker, remove_marker, read_confirming, write_confirming, remove_confirming,
                                  save_session, running_slot,
-                                 install, set_boot_target, mark_good, boot_target, running_good, restart, status, release, report, artifact, part_open, part_reset,
+                                 install, set_boot_target, mark_good, boot_target, restart, status, release, report, artifact, part_open, part_reset,
                                  part_append, part_sha256, part_remove, now_s, sleep_s, random32, hint, room_for, log_line};
   const char *image = "/etc/spacegoat/image", *config = "/etc/spacegoat/display.conf", *identity = getenv("CREDENTIALS_DIRECTORY");
   const char *hub = NULL, *ca = NULL, *platform = NULL;

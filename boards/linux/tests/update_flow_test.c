@@ -65,6 +65,7 @@ typedef struct {
   /* disk */
   int have_values, values_fault, have_marker;
   int64_t confirming; /* the confirming mark's counter, -1: none */
+  int confirming_marked; /* ... rewritten as `marked-good` */
   int platform_says_good; /* the boot path reads every slot good (RAUC's U-Boot and GRUB backends) */
   sg_upd_values values;
   sg_upd_marker marker;
@@ -74,6 +75,8 @@ typedef struct {
   int fail_boot_target, fail_install;
   /* A platform call whose reply is lost: 1 it took effect, 2 it did not; either way the call returns "no answer". */
   int boot_target_lost, mark_good_lost, fail_mark_good;
+  int mark_good_lost_first; /* this many first mark-good calls take effect and lose their reply; then they answer */
+  int mark_good_calls;
   int readback_fails; /* the platform cannot say its boot target or the running slot's state */
   int64_t installing; /* the counter of the file handed to install */
   int64_t install_counter; /* the counter install was told, the judged one */
@@ -101,7 +104,8 @@ typedef struct {
   int offline_after_cut; /* after the cut the hub service is never reached again */
   jmp_buf power;
   sg_upd_session session; /* what was kept: a run starts from it, and only a save changes it */
-  enum { SAVE_OK, SAVE_FAILS_START_DONE, SAVE_FAILS_SWITCHING, SAVE_FAILS_CLEARING } save_fault;
+  enum { SAVE_OK, SAVE_FAILS_START_DONE, SAVE_FAILS_SWITCHING, SAVE_FAILS_CLEARING, SAVE_FAILS_FROM_SWITCHING } save_fault;
+  int save_dead;
   int save_failures, boot_target_calls;
   int room;
   uint32_t status_takes;
@@ -129,13 +133,20 @@ static int f_write_values(void *c, const sg_upd_values *v) { (void)c; step(); w.
 static int f_read_marker(void *c, sg_upd_marker *m) { (void)c; if (!w.have_marker) return 1; *m = w.marker; return 0; }
 static int f_write_marker(void *c, const sg_upd_marker *m) { (void)c; step(); w.marker = *m; w.have_marker = 1; return 0; }
 static int f_remove_marker(void *c) { (void)c; step(); w.have_marker = 0; return 0; }
-static int f_read_confirming(void *c, int64_t *n) { (void)c; if (w.confirming < 0) return 1; *n = w.confirming; return 0; }
-static int f_write_confirming(void *c, int64_t n) { (void)c; w.confirming = n; return 0; }
+static int f_read_confirming(void *c, int64_t *n, int *marked) {
+  (void)c;
+  if (w.confirming < 0) return 1;
+  *n = w.confirming;
+  *marked = w.confirming_marked;
+  return 0;
+}
+static int f_write_confirming(void *c, int64_t n, int marked) { (void)c; w.confirming = n; w.confirming_marked = marked; return 0; }
 static int f_remove_confirming(void *c) { (void)c; w.confirming = -1; return 0; }
 /* A save fails when it would record the step named by `save_fault`; the kept session then stays as it was. */
 static int f_save_session(void *c, const sg_upd_session *s) {
   (void)c;
-  if ((w.save_fault == SAVE_FAILS_START_DONE && s->start_done && !w.session.start_done) ||
+  if (w.save_fault == SAVE_FAILS_FROM_SWITCHING && s->restart_pending && !w.session.restart_pending) w.save_dead = 1;
+  if (w.save_dead || (w.save_fault == SAVE_FAILS_START_DONE && s->start_done && !w.session.start_done) ||
       (w.save_fault == SAVE_FAILS_SWITCHING && s->restart_pending && !w.session.restart_pending) ||
       (w.save_fault == SAVE_FAILS_CLEARING && !s->restart_pending && w.session.restart_pending)) {
     w.save_failures++;
@@ -173,8 +184,13 @@ static int f_set_boot_target(void *c, const char *slot) {
 static int f_mark_good(void *c) {
   (void)c;
   step();
+  w.mark_good_calls++;
   if (w.fail_mark_good) return -1;
   if (w.mark_good_lost == 2) return 1;
+  if (w.mark_good_calls <= w.mark_good_lost_first) {
+    w.primary = w.running;
+    return 1;
+  }
   w.primary = w.running;
   return w.mark_good_lost ? 1 : 0;
 }
@@ -185,8 +201,7 @@ static int f_boot_target(void *c, char out[SG_UPD_SLOT_MAX]) {
   snprintf(out, SG_UPD_SLOT_MAX, "%s", slot_name(w.oneshot >= 0 ? w.oneshot : w.primary));
   return 0;
 }
-/* Good: the primary, which a start goes to whenever no trial is set. */
-static int f_running_good(void *c) { (void)c; return w.readback_fails ? -1 : w.platform_says_good || w.primary == w.running; }
+
 static int f_restart(void *c) { (void)c; step(); w.restarted = 1; return 0; }
 /* A status request takes `status_takes` seconds of the boot clock before its answer is read. */
 static int f_status(void *c) {
@@ -284,7 +299,7 @@ static int64_t f_hint(void *c) { (void)c; return w.hint; }
 static const sg_upd_ops ops = {NULL, f_read_values, f_write_values, f_read_marker, f_write_marker, f_remove_marker,
                                f_read_confirming, f_write_confirming, f_remove_confirming,
                                f_save_session, f_running_slot, f_install, f_set_boot_target, f_mark_good, f_boot_target,
-                               f_running_good, f_restart,
+                               f_restart,
                                f_status, f_release, f_report, f_artifact, f_part_open, f_part_reset, f_part_append,
                                f_part_sha256, f_part_remove, f_now, f_sleep, f_random, f_hint, f_room_for, f_log};
 
@@ -1060,29 +1075,39 @@ static void lost_replies(void) {
   CHECK_I(run1(&d), SG_UPD_DONE);
   CHECK(!w.restarted);
   CHECK_I(w.values.trying, -1);
-  /* Mark good took effect and its reply was lost: confirmed in the same run, the platform's record says good. */
+  /* Mark good took effect and its reply was lost: nothing is concluded from the slot reading good. The call is made
+   * again without a new status answer, and the confirmation is finished only once a call returns success. */
   fresh_world();
   w.values.trying = 12;
   w.slot_counter[1] = 12;
   w.running = 1;
   w.hint = -1;
-  w.mark_good_lost = 1;
+  w.mark_good_lost_first = 1;
   d = device();
   CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.mark_good_calls, 2);
   CHECK_I(w.values.confirmed, 12);
-  CHECK_I(w.values.trying, -1);
   CHECK(strcmp(w.session.last_result, "installed") == 0);
-  /* Mark good did not take effect: asked again until the trial time is over, then the restart; nothing stored. */
-  fresh_world();
-  w.values.trying = 12;
-  w.slot_counter[1] = 12;
-  w.running = 1;
-  w.hint = -1;
-  w.mark_good_lost = 2;
-  d = device();
-  CHECK_I(run1(&d), SG_UPD_RESTARTED);
-  CHECK_I(w.values.trying, 12);
-  CHECK_I(w.values.confirmed, 11);
+  /* Every reply lost, the slot reading good all along (a boot path that reads a trial slot good): never confirmed;
+   * the trial time runs out and the device restarts. */
+  {
+    int took;
+    for (took = 1; took <= 2; took++) {
+      fresh_world();
+      w.values.trying = 12;
+      w.slot_counter[1] = 12;
+      w.running = 1;
+      w.hint = -1;
+      w.platform_says_good = 1;
+      w.mark_good_lost = took;
+      d = device();
+      CHECK_I(run1(&d), SG_UPD_RESTARTED);
+      CHECK_I(w.values.trying, 12);
+      CHECK_I(w.values.confirmed, 11);
+      CHECK(w.mark_good_calls > 1);
+      CHECK(w.confirming == 12 && !w.confirming_marked);
+    }
+  }
 }
 
 static void confirm_from_platform(void) {
@@ -1151,8 +1176,8 @@ static void lost_values(void) {
   CHECK_I(w.release_calls, 0);
 }
 
-/* The confirming mark: the platform's good state finishes a confirmation only for the counter this updater was
- * confirming after a status answer, never on its own (a boot path may read a fresh trial slot as good). */
+/* The confirming mark lets a run skip a new status answer, never a mark-good call that returned success: confirmed is
+ * stored only after such a call, in this run or in one recorded as `marked-good`. The slot reading good is never read. */
 static void confirming_mark(void) {
   sg_upd_device d;
   /* The slot reads good, no mark: a status answer is still needed; without one the trial ends in a restart. */
@@ -1167,7 +1192,8 @@ static void confirming_mark(void) {
   CHECK_I(run1(&d), SG_UPD_RESTARTED);
   CHECK_I(w.values.trying, 12);
   CHECK_I(w.values.confirmed, 11);
-  /* ... and with an answer it confirms as usual, the mark written before the mark-good call and removed after. */
+  CHECK_I(w.mark_good_calls, 0);
+  /* ... and with an answer it confirms as usual; the mark is written before the call and removed after. */
   w.online = 1;
   boot();
   w.running = 1;
@@ -1175,46 +1201,88 @@ static void confirming_mark(void) {
   CHECK_I(run1(&d), SG_UPD_DONE);
   CHECK_I(w.values.confirmed, 12);
   CHECK_I(w.confirming, -1);
-  /* The mark for this counter and the slot good: finished after a restart without an answer. */
+  /* Killed after the mark was written and before (or during) the call: the next run calls mark-good again with no new
+   * answer, and finishes on its success. */
   fresh_world();
   w.values.trying = 12;
   w.slot_counter[1] = 12;
   w.running = 1;
-  w.primary = 1;
+  w.platform_says_good = 1;
   w.confirming = 12;
   w.online = 0;
   w.hint = -1;
   d = device();
   CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.mark_good_calls, 1);
   CHECK_I(w.values.confirmed, 12);
   CHECK_I(w.values.trying, -1);
   CHECK_I(w.confirming, -1);
   CHECK(strcmp(w.session.last_result, "installed") == 0);
-  /* A mark for another counter is ignored: a status answer is needed. */
+  /* ... and with that call's reply lost every time, the slot reading good: never confirmed. */
   fresh_world();
   w.values.trying = 12;
   w.slot_counter[1] = 12;
   w.running = 1;
-  w.primary = 1;
-  w.confirming = 10;
-  w.online = 0;
-  w.hint = -1;
-  d = device();
-  CHECK_I(run1(&d), SG_UPD_RESTARTED);
-  CHECK_I(w.values.trying, 12);
-  CHECK_I(w.values.confirmed, 11);
-  /* The mark, but the slot not good (the mark-good call never reached the platform): a status answer is needed. */
-  fresh_world();
-  w.values.trying = 12;
-  w.slot_counter[1] = 12;
-  w.running = 1;
+  w.platform_says_good = 1;
+  w.mark_good_lost = 1;
   w.confirming = 12;
   w.online = 0;
   w.hint = -1;
   d = device();
   CHECK_I(run1(&d), SG_UPD_RESTARTED);
   CHECK_I(w.values.confirmed, 11);
-  /* A mark-good call the platform refused is not made good by a slot that reads good anyway: nothing is confirmed. */
+  CHECK_I(w.values.trying, 12);
+  /* `marked-good` for this counter: the call returned success in an earlier run; finished with no call and no answer. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.primary = 1;
+  w.confirming = 12;
+  w.confirming_marked = 1;
+  w.online = 0;
+  w.hint = -1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.mark_good_calls, 0);
+  CHECK_I(w.values.confirmed, 12);
+  CHECK_I(w.confirming, -1);
+  /* A mark (either form) for another counter is ignored: a status answer is needed. */
+  {
+    int m;
+    for (m = 0; m <= 1; m++) {
+      fresh_world();
+      w.values.trying = 12;
+      w.slot_counter[1] = 12;
+      w.running = 1;
+      w.platform_says_good = 1;
+      w.confirming = 10;
+      w.confirming_marked = m;
+      w.online = 0;
+      w.hint = -1;
+      d = device();
+      CHECK_I(run1(&d), SG_UPD_RESTARTED);
+      CHECK_I(w.values.confirmed, 11);
+      CHECK_I(w.mark_good_calls, 0);
+    }
+  }
+  /* Killed after a refused call (the mark still `confirming`): the next run's call is refused again, the mark goes, and
+   * only a new status answer leads to another call. Offline, nothing is confirmed. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.platform_says_good = 1;
+  w.fail_mark_good = 1;
+  w.confirming = 12;
+  w.online = 0;
+  w.hint = -1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.mark_good_calls, 1);
+  CHECK_I(w.confirming, -1);
+  CHECK_I(w.values.confirmed, 11);
+  /* A refused call after a status answer, the slot reading good: nothing is confirmed. */
   fresh_world();
   w.values.trying = 12;
   w.slot_counter[1] = 12;
@@ -1226,12 +1294,42 @@ static void confirming_mark(void) {
   CHECK_I(run1(&d), SG_UPD_RESTARTED);
   CHECK_I(w.values.confirmed, 11);
   CHECK_I(w.values.trying, 12);
+  /* The read-backs failing and then working change nothing: they are not consulted to confirm. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.platform_says_good = 1;
+  w.readback_fails = 1;
+  w.mark_good_lost = 1;
+  w.hint = -1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  w.readback_fails = 0;
+  boot();
+  w.running = 1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.values.confirmed, 11);
   /* An install removes a mark left over. */
   fresh_world();
   w.confirming = 9;
   d = device();
   CHECK_I(run1(&d), SG_UPD_RESTARTED);
   CHECK_I(w.confirming, -1);
+}
+
+/* A session that cannot be kept from the boot-target step on: the call is not made and trying is still emptied on the
+ * disk, so the device is not left on trial with a boot target that never changed. */
+static void session_store_dies(void) {
+  sg_upd_device d;
+  fresh_world();
+  w.save_fault = SAVE_FAILS_FROM_SWITCHING;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_FAULT);
+  CHECK_I(w.boot_target_calls, 0);
+  CHECK_I(w.values.trying, -1);
+  CHECK(!w.have_marker);
 }
 
 int main(void) {
@@ -1256,6 +1354,7 @@ int main(void) {
   killed_between_writes();
   lost_values();
   confirming_mark();
+  session_store_dies();
   printf("%d/%d checks passed\n", checked - failed, checked);
   return failed ? 1 : 0;
 }

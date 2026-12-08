@@ -172,8 +172,9 @@ static sg_upd_outcome start_up(const sg_upd_ops *ops, const sg_upd_device *dev, 
 
 /* ---- confirming a release on trial (update.md section 5) ---- */
 
-/* Steps 2 to 4 of confirming, once the platform holds the running slot good. `installed` is kept before the values, so
- * that a run stopped between the two finds the slot good and `trying` still set, and finishes the same way. */
+/* Steps 2 to 4 of confirming, once a mark-good call returned success (in this run, or in an earlier one that recorded
+ * it as `marked-good`). `installed` is kept before the values, so that a run stopped between the two finds the record
+ * and `trying` still set, and finishes the same way. */
 static sg_upd_outcome confirmed_good(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_session *s) {
   if (set_result(ops, s, "installed") != 0) return SG_UPD_FAULT;
   v->confirmed = v->trying;
@@ -185,42 +186,60 @@ static sg_upd_outcome confirmed_good(const sg_upd_ops *ops, sg_upd_values *v, sg
   return SG_UPD_DONE;
 }
 
-/* 1 when this updater was confirming `trying` (its mark, written before the mark-good call, names that counter) and the
- * platform holds the running slot good. The platform's good alone is no proof: a boot path may read a fresh trial slot
- * as good (RAUC's U-Boot and GRUB backends do), and that slot has had no status answer. */
-static int confirming_done(const sg_upd_ops *ops, const sg_upd_values *v) {
-  int64_t c;
-  return ops->read_confirming(ops->ctx, &c) == 0 && c == v->trying && ops->running_good(ops->ctx) == 1;
+/* Step 1, the mark-good call, and what follows from its answer: success is recorded (`marked-good`) and the
+ * confirmation finished; a refusal removes the confirming mark, so that only a new status answer leads to another
+ * call; no answer keeps the mark, and the call is made again at the next turn within the trial time. Only a call that
+ * returned success counts: the platform reading the slot good is no proof, since a boot path may read a slot new on
+ * trial as good (RAUC's U-Boot and GRUB backends do). 1: go on asking; otherwise the outcome. */
+static int mark_and_finish(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_session *s, sg_upd_outcome *out) {
+  int r = ops->mark_good(ops->ctx);
+  if (r == 0) {
+    if (ops->write_confirming(ops->ctx, v->trying, 1) != 0) ops->log(ops->ctx, "the marked-good record could not be written");
+    *out = confirmed_good(ops, v, s);
+    return 0;
+  }
+  if (r < 0) {
+    ops->log(ops->ctx, "the platform refused to mark the running slot good: a new status answer is needed");
+    if (ops->remove_confirming(ops->ctx) != 0) {
+      ops->log(ops->ctx, "the confirming mark of a refused mark-good cannot be removed: nothing more is decided in this run");
+      *out = SG_UPD_FAULT;
+      return 0;
+    }
+  } else {
+    ops->log(ops->ctx, "the mark-good call got no answer: asked again");
+  }
+  return 1;
 }
 
 static sg_upd_outcome confirm(const sg_upd_ops *ops, const sg_upd_device *dev, sg_upd_values *v, sg_upd_session *s) {
   uint32_t wait = SG_UPD_TRIAL_RETRY_MIN_S;
   for (;;) {
     uint64_t now;
-    int answered, r;
-    /* Marked good already by a run of this updater that stopped before it could store `confirmed` (or by another run
-     * meanwhile): its confirming mark names `trying`, so a status answer was read within the trial time and the decision
-     * was made; what is left of it is finished without another answer. */
-    if (confirming_done(ops, v)) return confirmed_good(ops, v, s);
-    answered = ops->status(ops->ctx);
-    /* The trial time is judged when the answer is read, not when it was asked for: a 200 read after the deadline
-     * comes too late, and the trial has failed as the contract says. */
+    int64_t c;
+    int marked = 0, answered;
+    sg_upd_outcome out;
+    /* The record of an earlier run: `marked-good` for this counter, the call returned success and only steps 2 to 4
+     * are left; `confirming` for it, a status answer was read within the trial time and the call is made again
+     * without a new answer. Anything else asks for a status answer. */
+    int has = ops->read_confirming(ops->ctx, &c, &marked) == 0 && c == v->trying;
+    if (has && marked) return confirmed_good(ops, v, s);
     now = ops->now_s(ops->ctx);
-    if (answered && now < dev->trial_s) {
-      s->status_seen = 1;
-      /* The mark first, on the disk: from then on a stop is finished from the platform's good state. One that cannot be
-       * written is said, and the slot is marked all the same: a stop then costs another status answer, nothing more. */
-      if (ops->write_confirming(ops->ctx, v->trying) != 0) ops->log(ops->ctx, "the confirming mark could not be written");
-      /* A call whose reply was lost may still have marked the slot: with the answer just read, the platform's record
-       * decides. One the platform refused did not, whatever the slot reads (a boot path may read any slot good). */
-      r = ops->mark_good(ops->ctx);
-      if (r == 0 || (r > 0 && ops->running_good(ops->ctx) == 1)) return confirmed_good(ops, v, s);
-      /* Refused: the mark names a mark-good that did not happen, and must not finish anything later. */
-      if (r < 0 && ops->remove_confirming(ops->ctx) != 0) {
-        ops->log(ops->ctx, "the confirming mark of a refused mark-good cannot be removed: nothing more is decided in this run");
-        return SG_UPD_FAULT;
+    if (has && now < dev->trial_s) {
+      if (!mark_and_finish(ops, v, s, &out)) return out;
+      now = ops->now_s(ops->ctx);
+    } else if (now < dev->trial_s) {
+      answered = ops->status(ops->ctx);
+      /* The trial time is judged when the answer is read, not when it was asked for: a 200 read after the deadline
+       * comes too late, and the trial has failed as the contract says. */
+      now = ops->now_s(ops->ctx);
+      if (answered && now < dev->trial_s) {
+        s->status_seen = 1;
+        /* The mark first, on the disk: from then on a stop repeats the call without a new answer. One that cannot be
+         * written is said, and the call is made all the same: a stop then costs another status answer, nothing more. */
+        if (ops->write_confirming(ops->ctx, v->trying, 0) != 0) ops->log(ops->ctx, "the confirming mark could not be written");
+        if (!mark_and_finish(ops, v, s, &out)) return out;
+        now = ops->now_s(ops->ctx);
       }
-      ops->log(ops->ctx, "the running slot could not be marked good: asked again");
     }
     if (now >= dev->trial_s) {
       /* The trial time is over: the device starts again, and the platform returns to the previous image. */
@@ -413,9 +432,11 @@ static dl_result fetch(const sg_upd_ops *ops, const sg_release_manifest *m) {
  * the restart no longer pending. A run stopped on the way still asks for the restart, and the next start finds `trying`
  * with no marker and reports none: the same outcome. */
 static sg_upd_outcome give_up_trying(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_session *s) {
-  if (set_result(ops, s, "none") != 0) return SG_UPD_FAULT;
+  /* The result first when the session can be kept; `trying` is emptied either way: a session that cannot be kept must
+   * not leave a device whose boot target never changed on trial until something else restarts it. */
+  int kept = set_result(ops, s, "none") == 0;
   v->trying = -1;
-  if (ops->write_values(ops->ctx, v) != 0) return SG_UPD_FAULT;
+  if (ops->write_values(ops->ctx, v) != 0 || !kept) return SG_UPD_FAULT;
   if (s->restart_pending) {
     s->restart_pending = 0;
     if (save(ops, s) != 0) return SG_UPD_FAULT;

@@ -27,14 +27,15 @@ int sg_upd_marker_write(const sg_upd_marker *m);
 /* 0 when the marker is gone (also when it was not there) and its removal is on the disk. */
 int sg_upd_marker_remove(void);
 
-/* `confirming <counter>`: written whole, before the running slot is marked good after a status answer (update.md
- * section 5, confirming), so that a run stopped after the mark can be finished from the platform's good state alone,
- * and only for the counter named here. 0 found (the counter in `counter`), 1 absent, -1 a fault. */
-int sg_upd_confirming_read(int64_t *counter);
-int sg_upd_confirming_write(int64_t counter);
+/* The confirming mark (update.md section 5, confirming): `confirming <counter>`, written whole after a status answer and
+ * before the mark-good call, then rewritten as `marked-good <counter>` once that call returned success. A run that finds
+ * `marked-good` for the counter on trial stores `confirmed` without anything more; one that finds `confirming` calls
+ * mark-good again without a new status answer. 0 found (`counter`, `marked`), 1 absent, -1 a fault. */
+int sg_upd_confirming_read(int64_t *counter, int *marked);
+int sg_upd_confirming_write(int64_t counter, int marked);
 int sg_upd_confirming_remove(void);
-size_t sg_upd_confirming_format(int64_t counter, char *out, size_t cap);
-int sg_upd_confirming_parse(const char *text, size_t len, int64_t *counter);
+size_t sg_upd_confirming_format(int64_t counter, int marked, char *out, size_t cap);
+int sg_upd_confirming_parse(const char *text, size_t len, int64_t *counter, int *marked);
 
 /* The text forms, for the tests: the line written, and the reading of one. */
 size_t sg_upd_state_format(const sg_upd_values *v, char *out, size_t cap);
