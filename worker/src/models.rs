@@ -1088,6 +1088,16 @@ pub fn looks_installed(state_dir: &Path, model: &Model) -> io::Result<bool> {
     }
 }
 
+/// Whether a read of the file host's body failed because the host stayed silent past `Limits::stall`: reqwest's
+/// blocking reader gives that as an `Other` error wrapping its own timeout error.
+fn is_timeout(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::TimedOut
+        || error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<reqwest::Error>())
+            .is_some_and(reqwest::Error::is_timeout)
+}
+
 fn digest_of(mut file: std::fs::File) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; CHUNK];
@@ -1353,7 +1363,7 @@ impl ModelClient {
                 let n = match body.read(&mut buffer) {
                     Ok(n) => n,
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) if error.kind() == io::ErrorKind::TimedOut => return Err(DownloadError::TooSlow),
+                    Err(error) if is_timeout(&error) => return Err(DownloadError::TooSlow),
                     Err(_) => return Err(DownloadError::Transfer("the file could not be read")),
                 };
                 if n == 0 {
@@ -1571,5 +1581,82 @@ mod tests {
                 "{answer}"
             );
         }
+    }
+
+    /// A list envelope with `list` as given and a signature of the right length (form is judged before it).
+    fn envelope(list: &str) -> String {
+        format!(r#"{{"list":{list},"sig":"{}"}}"#, "A".repeat(86))
+    }
+
+    const MODEL: &str = r#"{"bytes":1,"license":"mit","minMemoryBytes":1,"nCtx":1,"name":"m","sha256":"3304a8cdb394305c71bf7822efb85b6806df4b1095d19fc96190f60de8ab1d22"}"#;
+
+    #[test]
+    fn a_list_not_of_the_contract_s_form_is_refused_for_its_form() {
+        let root = test_root();
+        let good = |v: &str, seq: &str, expires: &str, model: &str| {
+            format!(r#"{{"expires":"{expires}","models":[{model}],"seq":{seq},"v":{v}}}"#)
+        };
+        let expires = "2027-01-06T00:00:00.000Z";
+        let upper = MODEL.replace("3304a8cd", "3304A8CD");
+        let extra_in_model = MODEL.replace(r#""bytes":1"#, r#""bytes":1,"url":"x""#);
+        let missing_in_model = MODEL.replace(r#""nCtx":1,"#, "");
+        let zero_bytes = MODEL.replace(r#""bytes":1"#, r#""bytes":0"#);
+        let text_bytes = MODEL.replace(r#""bytes":1"#, r#""bytes":"1""#);
+        let cases = [
+            envelope(&good("2", "3", expires, MODEL)),
+            envelope(&good("1", "0", expires, MODEL)),
+            envelope(&good("1", "3", "2027-01-06T00:00:00Z", MODEL)),
+            envelope(&good("1", "3", expires, &upper)),
+            envelope(&good("1", "3", expires, &extra_in_model)),
+            envelope(&good("1", "3", expires, &missing_in_model)),
+            envelope(&good("1", "3", expires, &zero_bytes)),
+            envelope(&good("1", "3", expires, &text_bytes)),
+            envelope(&good("1", "3", expires, MODEL).replace(r#","v":1"#, "")),
+            envelope(&good("1", "3", expires, MODEL).replace(r#""v":1"#, r#""v":1,"x":1"#)),
+            envelope(r#"{"expires":"2027-01-06T00:00:00.000Z","models":{},"seq":3,"v":1}"#),
+            format!(
+                r#"{{"list":{},"sig":"{}","keyId":"k"}}"#,
+                good("1", "3", expires, MODEL),
+                "A".repeat(86)
+            ),
+            format!(r#"{{"list":{},"sig":"AAAA"}}"#, good("1", "3", expires, MODEL)),
+            format!(r#"{{"list":{}}}"#, good("1", "3", expires, MODEL)),
+            "[]".to_owned(),
+        ];
+        for answer in cases {
+            assert!(
+                matches!(read_answer(answer.as_bytes(), &root), Err(Refusal::Form(_))),
+                "{answer}: {:?}",
+                read_answer(answer.as_bytes(), &root)
+            );
+        }
+        // The same list, of its form, is judged by its signature.
+        assert_eq!(
+            read_answer(envelope(&good("1", "3", expires, MODEL)).as_bytes(), &root),
+            Err(Refusal::Signature)
+        );
+    }
+
+    #[test]
+    fn a_release_client_takes_only_https_addresses() {
+        let Ok(client) = ModelClient::new("https://panel.example", false, Limits::contract()) else {
+            unreachable!("the client is made")
+        };
+        let answer = |url: &str| serde_json::json!({ "url": url }).to_string();
+        assert!(
+            client
+                .address(answer("https://files.example/blob?X-Amz-Signature=1").as_bytes())
+                .is_some()
+        );
+        for refused in [
+            "http://127.0.0.1:9000/blob",
+            "http://[::1]:9000/blob",
+            "http://files.example/blob",
+            "https://user@files.example/blob",
+        ] {
+            assert!(client.address(answer(refused).as_bytes()).is_none(), "{refused}");
+        }
+        assert!(client.address(br#"{"address":"https://files.example/blob"}"#).is_none());
+        assert!(ModelClient::new("http://127.0.0.1:9000", false, Limits::contract()).is_err());
     }
 }

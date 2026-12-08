@@ -1024,3 +1024,99 @@ fn a_stop_ends_a_download_and_leaves_nothing() {
     assert!(matches!(error, DownloadError::Stopped), "{error:?}");
     assert_eq!(models_listing(&state), Vec::<String>::new());
 }
+
+#[test]
+fn a_redirect_from_the_panel_is_not_followed_and_takes_no_signed_header_elsewhere() {
+    let dir = TempDir::new();
+    let state = paired(&dir);
+    let listed = model("m", b"weights", GIB);
+    let list_answer = answer(1, LATER, vec![listed.clone()]);
+    let elsewhere = Server::start(Box::new(|_| ok(b"{}")));
+    let target = format!("{}/caught", elsewhere.origin);
+    let panel = Server::start(Box::new(move |_| Reply {
+        status: 302,
+        headers: vec![("Location".to_owned(), target.clone())],
+        ..ok(b"")
+    }));
+    let client = ModelClient::new(&panel.origin, true, fast()).unwrap();
+    let key = worker_key(&state);
+    assert_eq!(client.fetch_list(&key, WORKER_ID), Err(FetchError::Answered(302)));
+    let mut catalog = Catalog::open(&state, root()).unwrap();
+    catalog.offer(&list_answer, at(0)).unwrap();
+    let models = ModelsDir::prepare(&state).unwrap();
+    let error = client
+        .ensure(
+            &key,
+            WORKER_ID,
+            catalog.held().unwrap(),
+            &listed,
+            &models,
+            Settings::default().disk_quota,
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(error, DownloadError::Fetch(FetchError::Answered(302))),
+        "{error:?}"
+    );
+    assert_eq!(panel.seen().len(), 2);
+    assert!(
+        elsewhere.seen().is_empty(),
+        "a signed request was followed to another host"
+    );
+}
+
+#[test]
+fn a_file_host_that_goes_silent_is_given_up_and_leaves_nothing() {
+    let dir = TempDir::new();
+    let state = paired(&dir);
+    let content = vec![3u8; 64];
+    let listed = model("m", &content, GIB);
+    let list_answer = answer(1, LATER, vec![listed.clone()]);
+    // Headers and half the file, then silence with the connection open.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                line.clear();
+            }
+            let _ = write!(stream, "HTTP/1.1 200 X\r\nContent-Length: 64\r\n\r\n");
+            let _ = stream.write_all(&[3u8; 32]);
+            let _ = stream.flush();
+            held.push(stream);
+        }
+    });
+    let url = format!("{host}/blob?{ADDRESS_SECRET}");
+    let fakes = fakes(list_answer.clone(), ok(b""), Some(url));
+    let client = ModelClient::new(
+        &fakes.panel.origin,
+        true,
+        Limits {
+            stall: Duration::from_millis(300),
+            ..fast()
+        },
+    )
+    .unwrap();
+    let mut catalog = Catalog::open(&state, root()).unwrap();
+    catalog.offer(&list_answer, at(0)).unwrap();
+    let models = ModelsDir::prepare(&state).unwrap();
+    let error = client
+        .ensure(
+            &worker_key(&state),
+            WORKER_ID,
+            catalog.held().unwrap(),
+            &listed,
+            &models,
+            Settings::default().disk_quota,
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+    assert!(matches!(error, DownloadError::TooSlow), "{error:?}");
+    assert!(!format!("{error} {error:?}").contains(ADDRESS_SECRET));
+    assert_eq!(models_listing(&state), Vec::<String>::new());
+}
