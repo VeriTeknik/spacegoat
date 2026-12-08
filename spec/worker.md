@@ -283,6 +283,18 @@ The worker stores the highest `seq` it has taken in its state directory and keep
 From a list it has taken, a worker loads only a model whose `minMemoryBytes` fits its memory budget.
 It fetches the file from a short-lived address the hub service gives for that `sha256` (`GET /api/ops/workers/models/<sha256>/download`, signed the same way), checks the length against `bytes` and the SHA-256 against `sha256`, and deletes a file for which either does not match without loading it.
 
+The hub service answers that request, when it gives the address, with `200` and:
+
+```json
+{"url":"https://files.example/model?X-Amz-Signature=..."}
+```
+
+- `url` is an `https` address with a host and without a user name or password.
+- The answer is at most 4 KiB; the worker ignores any other field.
+- Any other status, an answer of another form or another address means the worker gets no file this time; a `3xx` answer is not followed.
+- The worker fetches the address with a plain `GET`, without the `X-VT-*` headers, and follows no redirect from the file host.
+- The address grants the file for a short time, so the worker writes it to no log, no message and no file.
+
 ## 8. Content
 
 - A prompt and its answer stay in the worker's memory only.

@@ -547,7 +547,12 @@ fn a_file_whose_digest_or_length_does_not_match_is_deleted_and_never_loaded() {
         let client = client(&fakes.panel);
         let mut catalog = Catalog::open(&state, root()).unwrap();
         catalog
-            .offer(&client.fetch_list(&worker_key(&state), WORKER_ID).unwrap(), at(0))
+            .offer(
+                &client
+                    .fetch_list(&worker_key(&state), WORKER_ID, &AtomicBool::new(false))
+                    .unwrap(),
+                at(0),
+            )
             .unwrap();
         let models = ModelsDir::prepare(&state).unwrap();
         let result = client.ensure(
@@ -577,9 +582,9 @@ fn a_file_whose_digest_or_length_does_not_match_is_deleted_and_never_loaded() {
     let mut catalog = Catalog::open(&state, root()).unwrap();
     catalog.offer(&list_answer, at(0)).unwrap();
     let models = ModelsDir::prepare(&state).unwrap();
-    std::fs::write(models.file_of(&listed.sha256), &wrong).unwrap();
+    std::fs::write(models.file_of(&listed.sha256).unwrap(), &wrong).unwrap();
     assert_eq!(models.verify_installed(&listed).unwrap(), None);
-    assert!(!models.file_of(&listed.sha256).exists());
+    assert!(!models.file_of(&listed.sha256).unwrap().exists());
     let path = client
         .ensure(
             &worker_key(&state),
@@ -656,7 +661,10 @@ fn a_good_file_is_installed_under_its_digest_and_the_file_host_sees_no_signed_he
     let key = worker_key(&state);
     let mut catalog = Catalog::open(&state, root()).unwrap();
     catalog
-        .offer(&client.fetch_list(&key, WORKER_ID).unwrap(), at(0))
+        .offer(
+            &client.fetch_list(&key, WORKER_ID, &AtomicBool::new(false)).unwrap(),
+            at(0),
+        )
         .unwrap();
     let models = ModelsDir::prepare(&state).unwrap();
     let path = client
@@ -823,9 +831,11 @@ fn addresses_and_answers_the_worker_does_not_take_fetch_nothing() {
     ] {
         let panel = Server::start(Box::new(move |_| Reply { status, ..ok(b"{}") }));
         assert_eq!(
-            ModelClient::new(&panel.origin, true, fast())
-                .unwrap()
-                .fetch_list(&worker_key(&state), WORKER_ID),
+            ModelClient::new(&panel.origin, true, fast()).unwrap().fetch_list(
+                &worker_key(&state),
+                WORKER_ID,
+                &AtomicBool::new(false)
+            ),
             Err(expected)
         );
     }
@@ -857,7 +867,7 @@ fn the_disk_quota_holds_and_models_no_longer_listed_are_deleted_first() {
         )
     };
     // A model of an older list, still on disk, is deleted before the quota is judged.
-    let old = models.file_of(&sha256_hex(b"old"));
+    let old = models.file_of(&sha256_hex(b"old")).unwrap();
     std::fs::write(&old, vec![0u8; 8192]).unwrap();
     let error = ensure(4095).unwrap_err();
     assert!(
@@ -1005,8 +1015,19 @@ fn a_stop_ends_a_download_and_leaves_nothing() {
     let content = vec![1u8; 2 * 1024 * 1024];
     let listed = model("m", &content, GIB);
     let list_answer = answer(1, LATER, vec![listed.clone()]);
-    let fakes = fakes(list_answer.clone(), ok(&content), None);
-    let client = client(&fakes.panel);
+    // The stop comes once the file host has been asked: the download loop, not the panel request, sees it.
+    let stop = Arc::new(AtomicBool::new(false));
+    let setter = Arc::clone(&stop);
+    let served = content.clone();
+    let host = Server::start(Box::new(move |_| {
+        setter.store(true, std::sync::atomic::Ordering::Relaxed);
+        ok(&served)
+    }));
+    let url = format!("{}/blob?{ADDRESS_SECRET}", host.origin);
+    let panel = Server::start(Box::new(move |_| {
+        ok(serde_json::json!({ "url": url }).to_string().as_bytes())
+    }));
+    let client = client(&panel);
     let mut catalog = Catalog::open(&state, root()).unwrap();
     catalog.offer(&list_answer, at(0)).unwrap();
     let models = ModelsDir::prepare(&state).unwrap();
@@ -1018,11 +1039,27 @@ fn a_stop_ends_a_download_and_leaves_nothing() {
             &listed,
             &models,
             Settings::default().disk_quota,
-            &AtomicBool::new(true),
+            &stop,
         )
         .unwrap_err();
     assert!(matches!(error, DownloadError::Stopped), "{error:?}");
+    assert_eq!(host.seen().len(), 1);
     assert_eq!(models_listing(&state), Vec::<String>::new());
+
+    // Set before anything, it stops before the panel is asked.
+    let error = client
+        .ensure(
+            &worker_key(&state),
+            WORKER_ID,
+            catalog.held().unwrap(),
+            &listed,
+            &models,
+            Settings::default().disk_quota,
+            &AtomicBool::new(true),
+        )
+        .unwrap_err();
+    assert!(matches!(error, DownloadError::Fetch(FetchError::Stopped)), "{error:?}");
+    assert_eq!(panel.seen().len(), 1);
 }
 
 #[test]
@@ -1040,7 +1077,10 @@ fn a_redirect_from_the_panel_is_not_followed_and_takes_no_signed_header_elsewher
     }));
     let client = ModelClient::new(&panel.origin, true, fast()).unwrap();
     let key = worker_key(&state);
-    assert_eq!(client.fetch_list(&key, WORKER_ID), Err(FetchError::Answered(302)));
+    assert_eq!(
+        client.fetch_list(&key, WORKER_ID, &AtomicBool::new(false)),
+        Err(FetchError::Answered(302))
+    );
     let mut catalog = Catalog::open(&state, root()).unwrap();
     catalog.offer(&list_answer, at(0)).unwrap();
     let models = ModelsDir::prepare(&state).unwrap();
@@ -1119,4 +1159,64 @@ fn a_file_host_that_goes_silent_is_given_up_and_leaves_nothing() {
     assert!(matches!(error, DownloadError::TooSlow), "{error:?}");
     assert!(!format!("{error} {error:?}").contains(ADDRESS_SECRET));
     assert_eq!(models_listing(&state), Vec::<String>::new());
+}
+
+#[test]
+fn a_panel_that_trickles_its_answer_is_given_up_after_the_whole_request_limit() {
+    let dir = TempDir::new();
+    let state = paired(&dir);
+    // Headers at once, then one byte of the body every 100 ms: each read is quick, the whole answer is not.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                    line.clear();
+                }
+                let _ = write!(stream, "HTTP/1.1 200 X\r\nContent-Length: 1000\r\n\r\n");
+                for _ in 0..1000 {
+                    if stream.write_all(b" ").and_then(|()| stream.flush()).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+        }
+    });
+    let limits = Limits {
+        panel_request: Duration::from_millis(700),
+        ..fast()
+    };
+    let client = ModelClient::new(&origin, true, limits).unwrap();
+    let started = std::time::Instant::now();
+    let result = client.fetch_list(&worker_key(&state), WORKER_ID, &AtomicBool::new(false));
+    assert_eq!(result, Err(FetchError::TooSlow));
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+
+    // A stop set meanwhile ends the wait too.
+    let stop = Arc::new(AtomicBool::new(false));
+    let setter = Arc::clone(&stop);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        setter.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let patient = ModelClient::new(
+        &origin,
+        true,
+        Limits {
+            panel_request: Duration::from_secs(60),
+            ..fast()
+        },
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        patient.fetch_list(&worker_key(&state), WORKER_ID, &stop),
+        Err(FetchError::Stopped)
+    );
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
 }

@@ -67,15 +67,36 @@ pub const LIST_PATH: &str = "/api/ops/workers/models";
 ///
 /// PLACEHOLDER: no official release key exists yet (the owner makes it offline). Until then this is the public half of
 /// the published test key `vector-key-1` (`spec/README.md`, private bytes 0, 1, 2, ... 31), whose private half anyone
-/// has. Replace it with the release key's public half and set `OFFICIAL_LIST_KEY_IS_PLACEHOLDER` to `false`; a build
-/// with the `official-release` feature refuses to compile before that.
+/// has. Replace it with the release key's public half. `OFFICIAL_LIST_KEY_IS_PLACEHOLDER` is derived from these bytes,
+/// so a build with the `official-release` feature refuses to compile while they are still the test key's.
 pub const OFFICIAL_LIST_KEY: [u8; 32] = [
     0x03, 0xa1, 0x07, 0xbf, 0xf3, 0xce, 0x10, 0xbe, 0x1d, 0x70, 0xdd, 0x18, 0xe7, 0x4b, 0xc0, 0x99, 0x67, 0xe4, 0xd6,
     0x30, 0x9b, 0xa5, 0x0d, 0x5f, 0x1d, 0xdc, 0x86, 0x64, 0x12, 0x55, 0x31, 0xb8,
 ];
 
-/// Whether `OFFICIAL_LIST_KEY` is still the published test key.
-pub const OFFICIAL_LIST_KEY_IS_PLACEHOLDER: bool = true;
+/// The public half of the published test key `vector-key-1` (private bytes 0, 1, 2, ... 31): what
+/// `OFFICIAL_LIST_KEY` must never be in an official release. Pinned to the private bytes by a test.
+pub const VECTOR_KEY_1_PUBLIC: [u8; 32] = [
+    0x03, 0xa1, 0x07, 0xbf, 0xf3, 0xce, 0x10, 0xbe, 0x1d, 0x70, 0xdd, 0x18, 0xe7, 0x4b, 0xc0, 0x99, 0x67, 0xe4, 0xd6,
+    0x30, 0x9b, 0xa5, 0x0d, 0x5f, 0x1d, 0xdc, 0x86, 0x64, 0x12, 0x55, 0x31, 0xb8,
+];
+
+/// Whether `OFFICIAL_LIST_KEY` is still the published test key: derived from the bytes, never set by hand, so the
+/// flag and the key cannot disagree.
+pub const OFFICIAL_LIST_KEY_IS_PLACEHOLDER: bool = same_bytes(&OFFICIAL_LIST_KEY, &VECTOR_KEY_1_PUBLIC);
+
+/// Byte equality usable in a constant. Indexing is safe: both are `[u8; 32]` and `i < 32`.
+#[allow(clippy::indexing_slicing)]
+const fn same_bytes(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut i = 0;
+    while i < 32 {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
 
 const _: () = assert!(
     !(cfg!(feature = "official-release") && OFFICIAL_LIST_KEY_IS_PLACEHOLDER),
@@ -959,16 +980,23 @@ impl ModelsDir {
         &self.path
     }
 
-    /// Where the file of the model with this SHA-256 lives.
-    pub fn file_of(&self, sha256: &str) -> PathBuf {
-        self.path.join(sha256)
+    /// Where the file of the model with this SHA-256 lives. Anything but 64 lowercase hex digits is refused
+    /// (`InvalidInput`): a name such as `../x` would reach outside `models/`.
+    pub fn file_of(&self, sha256: &str) -> io::Result<PathBuf> {
+        if !is_sha256(sha256) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a model's sha256 is not 64 lowercase hex digits",
+            ));
+        }
+        Ok(self.path.join(sha256))
     }
 
     /// The file of `model`, checked again: its length and its SHA-256 are the list's. A file that does not match is
     /// deleted, and `None` is returned, as when there is none. Reads the whole file.
     pub fn verify_installed(&self, model: &Model) -> io::Result<Option<PathBuf>> {
+        let path = self.file_of(&model.sha256)?;
         self.check()?;
-        let path = self.file_of(&model.sha256);
         let file = match open_regular(&path, OpenOptions::new().read(true)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -1117,7 +1145,7 @@ fn digest_of(mut file: std::fs::File) -> io::Result<String> {
 /// The waits of the model requests. `contract()` holds this worker's own values (the contract sets none).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// The longest a request to the panel may take, its answer included: 30 seconds.
+    /// The longest a request to the panel may take, from connecting to the last byte of its answer: 30 seconds.
     pub panel_request: Duration,
     /// The longest the file host may stay silent, for its headers or for any read of the file: 60 seconds.
     pub stall: Duration,
@@ -1155,6 +1183,10 @@ pub enum FetchError {
     Answered(u16),
     /// No answer, or one that could not be read.
     Unavailable(&'static str),
+    /// The whole answer did not come within `Limits::panel_request`.
+    TooSlow,
+    /// The stop flag was set.
+    Stopped,
 }
 
 impl fmt::Display for FetchError {
@@ -1164,6 +1196,8 @@ impl fmt::Display for FetchError {
             Self::NotOffered => f.write_str("the panel does not offer that model to this worker"),
             Self::Answered(status) => write!(f, "the panel answered {status}"),
             Self::Unavailable(why) => write!(f, "could not reach the panel ({why})"),
+            Self::TooSlow => f.write_str("the panel's answer did not come in time"),
+            Self::Stopped => f.write_str("stopped before the panel answered"),
         }
     }
 }
@@ -1266,8 +1300,8 @@ impl ModelClient {
 
     /// Ask the panel for the model list; the answer's bytes, for `Catalog::offer` (at most `MAX_LIST_ANSWER` and
     /// one byte more, which it refuses).
-    pub fn fetch_list(&self, key: &SigningKey, worker_id: &str) -> Result<Vec<u8>, FetchError> {
-        self.signed_get(key, worker_id, LIST_PATH, MAX_LIST_ANSWER)
+    pub fn fetch_list(&self, key: &SigningKey, worker_id: &str, stop: &AtomicBool) -> Result<Vec<u8>, FetchError> {
+        self.signed_get(key, worker_id, LIST_PATH, MAX_LIST_ANSWER, stop)
     }
 
     /// The file of `model`, a model of `list`, ready to load: the one in `models/` when its length and digest are
@@ -1299,7 +1333,7 @@ impl ModelClient {
             });
         }
         let answer = self
-            .signed_get(key, worker_id, &download_path(&model.sha256), MAX_ADDRESS_ANSWER)
+            .signed_get(key, worker_id, &download_path(&model.sha256), MAX_ADDRESS_ANSWER, stop)
             .map_err(DownloadError::Fetch)?;
         let url = self.address(&answer).ok_or(DownloadError::BadAddress)?;
         self.download(url, model, dir, stop)
@@ -1329,6 +1363,7 @@ impl ModelClient {
         dir: &ModelsDir,
         stop: &AtomicBool,
     ) -> Result<PathBuf, DownloadError> {
+        dir.file_of(&model.sha256)?;
         dir.check()?;
         let response = self
             .files
@@ -1388,12 +1423,13 @@ impl ModelClient {
         })();
         drop(file);
         let installed = written.and_then(|()| {
-            std::fs::rename(&temporary, dir.file_of(&model.sha256))?;
+            let path = dir.file_of(&model.sha256)?;
+            std::fs::rename(&temporary, &path)?;
             fsync_directory(&dir.path)?;
-            Ok(())
+            Ok(path)
         });
         match installed {
-            Ok(()) => Ok(dir.file_of(&model.sha256)),
+            Ok(path) => Ok(path),
             Err(error) => {
                 let _ = std::fs::remove_file(&temporary);
                 let _ = fsync_directory(&dir.path);
@@ -1403,8 +1439,22 @@ impl ModelClient {
     }
 
     /// `GET path` on the panel, signed as `worker:<worker_id>` with no body; the answer's body, at most `limit` and
-    /// one byte more, for a `200`.
-    fn signed_get(&self, key: &SigningKey, worker_id: &str, path: &str, limit: usize) -> Result<Vec<u8>, FetchError> {
+    /// one byte more, for a `200`. The whole request, from connecting to the last byte, takes at most
+    /// `Limits::panel_request`: the client's own timeout bounds only each wait (the headers, then each read), so a
+    /// panel sending a byte now and then would otherwise hold it for days. The request is also given that timeout as
+    /// a whole, and the body is read in a loop that checks the deadline and the stop flag.
+    fn signed_get(
+        &self,
+        key: &SigningKey,
+        worker_id: &str,
+        path: &str,
+        limit: usize,
+        stop: &AtomicBool,
+    ) -> Result<Vec<u8>, FetchError> {
+        if stop.load(Ordering::Relaxed) {
+            return Err(FetchError::Stopped);
+        }
+        let deadline = Instant::now() + self.limits.panel_request;
         if !is_lowercase_uuid(worker_id) {
             return Err(FetchError::Unavailable("this worker has no id of its form"));
         }
@@ -1421,19 +1471,42 @@ impl ModelClient {
             .header("X-VT-Key-Id", KEY_ID)
             .header("X-VT-Timestamp", &signed.timestamp)
             .header("X-VT-Signature", &signed.signature)
+            .timeout(self.limits.panel_request)
             .send()
-            .map_err(|error| FetchError::Unavailable(crate::enroll::reason(&error)))?;
+            .map_err(|error| {
+                if error.is_timeout() {
+                    FetchError::TooSlow
+                } else {
+                    FetchError::Unavailable(crate::enroll::reason(&error))
+                }
+            })?;
         match response.status().as_u16() {
             200 => {}
             401 => return Err(FetchError::Refused),
             404 => return Err(FetchError::NotOffered),
             status => return Err(FetchError::Answered(status)),
         }
+        let mut reader = response.take(limit as u64 + 1);
         let mut body = Vec::new();
-        response
-            .take(limit as u64 + 1)
-            .read_to_end(&mut body)
-            .map_err(|_| FetchError::Unavailable("the answer could not be read"))?;
+        let mut buffer = [0u8; 4096];
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return Err(FetchError::Stopped);
+            }
+            if Instant::now() > deadline {
+                return Err(FetchError::TooSlow);
+            }
+            let n = match reader.read(&mut buffer) {
+                Ok(n) => n,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if is_timeout(&error) => return Err(FetchError::TooSlow),
+                Err(_) => return Err(FetchError::Unavailable("the answer could not be read")),
+            };
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(buffer.get(..n).unwrap_or_default());
+        }
         Ok(body)
     }
 }
@@ -1525,9 +1598,10 @@ mod tests {
 
     #[test]
     fn the_embedded_key_is_still_the_published_test_key() {
-        // When the release key replaces it, this test and OFFICIAL_LIST_KEY_IS_PLACEHOLDER change with it.
+        // When the release key replaces it, this test changes with it (OFFICIAL_LIST_KEY_IS_PLACEHOLDER follows the bytes).
         let test_key = SigningKey::from_bytes(&core::array::from_fn(|i| i as u8));
-        assert_eq!(test_key.verifying_key().to_bytes(), OFFICIAL_LIST_KEY);
+        assert_eq!(test_key.verifying_key().to_bytes(), VECTOR_KEY_1_PUBLIC);
+        assert_eq!(OFFICIAL_LIST_KEY, VECTOR_KEY_1_PUBLIC);
         const { assert!(OFFICIAL_LIST_KEY_IS_PLACEHOLDER) };
     }
 
@@ -1535,6 +1609,58 @@ mod tests {
     #[test]
     fn an_official_release_embeds_no_placeholder() {
         const { assert!(!OFFICIAL_LIST_KEY_IS_PLACEHOLDER) };
+    }
+
+    #[test]
+    fn the_placeholder_flag_follows_the_key_bytes() {
+        assert!(same_bytes(&VECTOR_KEY_1_PUBLIC, &VECTOR_KEY_1_PUBLIC));
+        let mut other = VECTOR_KEY_1_PUBLIC;
+        other[31] ^= 1;
+        assert!(!same_bytes(&other, &VECTOR_KEY_1_PUBLIC));
+        // Whatever key is embedded, none of the three published test keys may pass as official.
+        for first in [0u8, 32, 64] {
+            let published = SigningKey::from_bytes(&core::array::from_fn(|i| first + i as u8));
+            if published.verifying_key().to_bytes() == OFFICIAL_LIST_KEY {
+                assert_eq!(first, 0, "only vector-key-1 may stand in, and it is flagged");
+                assert_eq!(published.verifying_key().to_bytes(), VECTOR_KEY_1_PUBLIC);
+            }
+        }
+    }
+
+    #[test]
+    fn a_model_whose_sha256_is_not_of_its_form_never_names_a_file() {
+        let dir = std::env::temp_dir().join(format!("spacegoat-worker-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let models = dir.join("models");
+        assert!(
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&models)
+                .is_ok()
+        );
+        let outside = dir.join("x");
+        assert!(std::fs::write(&outside, b"not a model").is_ok());
+        let owner = std::fs::metadata(&dir).map(|m| m.uid()).unwrap_or_default();
+        let models_dir = ModelsDir { path: models, owner };
+        let escaping = Model {
+            name: "m".to_owned(),
+            sha256: "../x".to_owned(),
+            bytes: 1,
+            license: "mit".to_owned(),
+            min_memory_bytes: 1,
+            n_ctx: 1,
+        };
+        let refused = models_dir.verify_installed(&escaping);
+        assert!(
+            matches!(&refused, Err(e) if e.kind() == io::ErrorKind::InvalidInput),
+            "{refused:?}"
+        );
+        assert!(outside.exists(), "a file outside models/ was touched");
+        assert!(models_dir.file_of("../x").is_err());
+        assert!(models_dir.file_of(&"A".repeat(64)).is_err());
+        assert!(models_dir.file_of(&"a".repeat(64)).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
