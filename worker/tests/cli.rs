@@ -581,10 +581,22 @@ fn leave_deletes_the_key_the_id_the_models_and_the_consent() {
     std::fs::create_dir_all(state.join("models/partial")).unwrap();
     std::fs::write(state.join("models/a.gguf"), b"model").unwrap();
     std::fs::write(state.join("models/partial/b.gguf.part"), b"half").unwrap();
+    // What G3 writes: the floor, the list held and the last refusal (tests/models.rs writes real ones).
+    for name in ["model-list.seq", "model-list.json", "model-list.refusal"] {
+        std::fs::write(state.join(name), b"x").unwrap();
+    }
 
     let ran = cli(&["leave", "--state-dir", p(&state), "--yes"], "");
     assert_eq!(ran.code, 0, "{}", ran.err);
-    for gone in ["worker.key", "worker.id", "models", "consent.json"] {
+    for gone in [
+        "worker.key",
+        "worker.id",
+        "models",
+        "consent.json",
+        "model-list.seq",
+        "model-list.json",
+        "model-list.refusal",
+    ] {
         assert!(
             std::fs::symlink_metadata(state.join(gone)).is_err(),
             "{gone} is still there"
@@ -703,7 +715,13 @@ fn status_prints_the_state_in_a_fixed_order() {
             "baseUrl",
             "relay",
             "control",
-            "running"
+            "running",
+            "listKey",
+            "listSeq",
+            "listExpires",
+            "model",
+            "modelReason",
+            "listRefused"
         ]
     );
     let value: Value = serde_json::from_str(&ran.out).unwrap();
@@ -712,6 +730,10 @@ fn status_prints_the_state_in_a_fixed_order() {
     assert_eq!(value["keyId"], "worker-key-1");
     assert_eq!(value["consent"], consent::VERSION);
     assert_eq!(value["running"], false);
+    // The binary trusts no published test key: no list key, and it says why no model.
+    assert_eq!(value["listKey"], Value::Null);
+    assert_eq!(value["model"], Value::Null);
+    assert!(value["modelReason"].as_str().unwrap().contains("trustedListKey"));
 }
 
 #[test]

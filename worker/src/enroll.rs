@@ -210,15 +210,8 @@ impl Panel {
         if !allow_loopback_http && !base_url.starts_with("https://") {
             return Err("the panel's address must be https".to_owned());
         }
-        let client = reqwest::blocking::Client::builder()
-            .use_rustls_tls()
-            .https_only(!allow_loopback_http)
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .referer(false)
-            .connect_timeout(CONNECT_TIMEOUT)
+        let client = client_builder(allow_loopback_http)
             .timeout(timing.request_timeout)
-            .user_agent(concat!("spacegoat-worker/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|error| format!("the HTTP client could not be made: {error}"))?;
         Ok(Self {
@@ -254,7 +247,24 @@ impl Panel {
     }
 }
 
-fn reason(error: &reqwest::Error) -> &'static str {
+/// Every HTTP client of the worker starts from this one: rustls with the compiled-in Mozilla roots, `https` only
+/// (plain `http` only when `allow_loopback_http`, which the binary never sets), no redirect followed, no proxy from
+/// the environment, no `Referer`, a 10-second connect timeout and the worker's User-Agent. The caller sets the
+/// timeout of its own requests.
+pub fn client_builder(allow_loopback_http: bool) -> reqwest::blocking::ClientBuilder {
+    reqwest::blocking::Client::builder()
+        .use_rustls_tls()
+        .https_only(!allow_loopback_http)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .referer(false)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .user_agent(concat!("spacegoat-worker/", env!("CARGO_PKG_VERSION")))
+}
+
+/// Why a request got no answer, in a few words. A `reqwest::Error` is never formatted itself: its text carries the
+/// URL, which for a model download is a short-lived address that grants the file.
+pub fn reason(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
         "no answer in time"
     } else if error.is_connect() {

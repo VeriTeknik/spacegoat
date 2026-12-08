@@ -36,11 +36,28 @@ pub const CONFIG_FILE: &str = "config.json";
 pub const CONTROL_FILE: &str = "control.json";
 /// Held, with an exclusive lock, by the one process using the state directory.
 pub const LOCK_FILE: &str = "worker.lock";
-/// The downloaded models (written from the model list on; `leave` deletes it).
+/// The downloaded models, each named by its SHA-256 (`models`); `leave` deletes it.
 pub const MODELS_DIR: &str = "models";
+/// The highest `seq` of a model list the worker has taken, one decimal line (`models`): a restart never lets an older
+/// list in. `leave` deletes it.
+pub const LIST_SEQ_FILE: &str = "model-list.seq";
+/// The signed model list the worker holds, as the hub service sent it (`models`); verified again whenever read.
+pub const LIST_FILE: &str = "model-list.json";
+/// Why the last model list offered was not taken, in plain words, for `status` (`models`).
+pub const LIST_REFUSAL_FILE: &str = "model-list.refusal";
 
 /// The regular files the worker keeps, in the order they are checked.
-pub const OWN_FILES: [&str; 6] = [KEY_FILE, ID_FILE, CONSENT_FILE, CONFIG_FILE, CONTROL_FILE, LOCK_FILE];
+pub const OWN_FILES: [&str; 9] = [
+    KEY_FILE,
+    ID_FILE,
+    CONSENT_FILE,
+    CONFIG_FILE,
+    CONTROL_FILE,
+    LOCK_FILE,
+    LIST_SEQ_FILE,
+    LIST_FILE,
+    LIST_REFUSAL_FILE,
+];
 
 /// The name whose temporary form the owner probe file has.
 pub const PROBE_NAME: &str = "owner-check";

@@ -18,8 +18,8 @@
 //!   whose consent is to another text.
 //! - `status`: prints the state as JSON (see `status`); it changes nothing.
 //! - `pause [--off]`, `drain [--off]`: leave (or remove) the marker the running worker reads (`config` module).
-//! - `leave [--yes]`: asks, then deletes the key, the worker id, the downloaded models, the control marker and the
-//!   consent. It keeps `config.json` (two addresses, nothing secret) and the lock file. The hub service is not told:
+//! - `leave [--yes]`: asks, then deletes the key, the worker id, the downloaded models, the model list and the highest
+//!   `seq` taken, the control marker and the consent. It keeps `config.json` (two addresses, nothing secret) and the lock file. The hub service is not told:
 //!   the panel lists the worker until it is revoked there.
 //!
 //! Exit codes, decided in one place: 0 success; 1 the command ran and did not do it (no consent given, pairing
@@ -39,8 +39,10 @@ use crate::config::{self, Config, Mode};
 use crate::consent;
 use crate::enroll::{self, Outcome, Pairing};
 use crate::keystore::{self, FileKeyStore, KeyStoreError};
+use crate::models;
 use crate::statedir::{
-    self, Access, CONFIG_FILE, CONSENT_FILE, CONTROL_FILE, ID_FILE, KEY_FILE, MODELS_DIR, StateDirError,
+    self, Access, CONFIG_FILE, CONSENT_FILE, CONTROL_FILE, ID_FILE, KEY_FILE, LIST_FILE, LIST_REFUSAL_FILE,
+    LIST_SEQ_FILE, MODELS_DIR, StateDirError,
 };
 
 pub const USAGE: &str = "usage: spacegoat-worker [-h] [--version] {enroll,run,status,pause,drain,leave} ...
@@ -53,7 +55,7 @@ commands:
   status            print where the worker stands, as JSON
   pause [--off]     ask the running worker to take no new job (--off: take jobs again)
   drain [--off]     ask it to finish its open jobs and stop (--off: withdraw the request)
-  leave [--yes]     delete the key, the worker id, the models and the consent
+  leave [--yes]     delete the key, the worker id, the models, the model list and the consent
 
 every command takes --state-dir DIR (default: ~/Library/Application Support/spacegoat-worker on macOS,
 $XDG_STATE_HOME/spacegoat-worker or ~/.local/state/spacegoat-worker elsewhere)
@@ -89,6 +91,11 @@ pub struct Options {
     /// tests shorten the waits, or skip pairing to test the steps before it without a network.
     #[doc(hidden)]
     pub pairing: Pairing,
+    /// Trust the published test key this build embeds in place of the official model list key
+    /// (`models::OFFICIAL_LIST_KEY_IS_PLACEHOLDER`). Tests sign lists with it; the binary never sets it, so a build
+    /// without an official key takes only lists signed with a `trustedListKey` from `config.json`.
+    #[doc(hidden)]
+    pub trust_test_list_key: bool,
 }
 
 impl Default for Options {
@@ -98,6 +105,7 @@ impl Default for Options {
             expected_owner: None,
             allow_loopback_http: false,
             pairing: Pairing::default(),
+            trust_test_list_key: false,
         }
     }
 }
@@ -210,7 +218,7 @@ fn execute(
             enroll(&request, stdin, stdout, stderr)
         }
         Command::Run { state_dir } => run_worker(&state_dir, owner, &options.stop, signals, stderr),
-        Command::Status { state_dir } => status(&state_dir, owner, stdout, stderr),
+        Command::Status { state_dir } => status(&state_dir, owner, options.trust_test_list_key, stdout, stderr),
         Command::Control { state_dir, mode, off } => control(&state_dir, mode, off, owner, stdout, stderr),
         Command::Leave { state_dir, yes } => leave(&state_dir, yes, owner, stdin, stdout, stderr),
     }
@@ -629,11 +637,26 @@ fn run_worker(
 /// | `baseUrl`, `relay` | The addresses `enroll` recorded, or `null` |
 /// | `control` | `pause` or `drain` while one is asked of the worker, otherwise `null` |
 /// | `running` | Whether a worker holds the state directory's lock now |
+/// | `listKey` | Whose key model lists are verified with: `official`, `self_built` or `test_key`; `null` when none |
+/// | `listSeq`, `listExpires` | The model list held (`seq`, `expires`), or `null` |
+/// | `model` | The SHA-256 of the model the list and the budget select now, or `null` |
+/// | `modelReason` | Why no model may run, in plain words (no list, an expired list, none fits, not downloaded); `null` when the selected model's file is in `models/` |
+/// | `listRefused` | Why the last list offered was not taken, or `null` |
+///
+/// The model fields are judged with this computer's clock at the moment `status` runs: a list that has expired since
+/// it was taken is reported expired, whatever the running worker last did. The file of the model is checked by its
+/// length only (the running worker checks its digest before loading it).
 ///
 /// It never prints the private key. It refuses what `run` refuses about the state directory (exit 2), and a file of
 /// the worker's own it cannot read; a directory that is fine but holds nothing gives a status of nothing. It writes
 /// nothing but the moment's file that tells it which user it runs as.
-fn status(state_dir: &Path, owner: Option<u32>, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
+fn status(
+    state_dir: &Path,
+    owner: Option<u32>,
+    trust_test_list_key: bool,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8 {
     if let Err(error) = statedir::check(state_dir, Access::Read, owner) {
         return could_not_start(stderr, error);
     }
@@ -662,10 +685,14 @@ fn status(state_dir: &Path, owner: Option<u32>, stdout: &mut dyn Write, stderr: 
         Ok(running) => running,
         Err(error) => return could_not_start(stderr, error),
     };
+    let models = match model_status(state_dir, trust_test_list_key) {
+        Ok(models) => models,
+        Err(error) => return could_not_start(stderr, error),
+    };
     let enrolled = key.is_some() && consent.as_ref().is_some_and(consent::Consent::is_current);
     let text = |value: Option<String>| value.map_or(serde_json::Value::Null, serde_json::Value::String);
     // serde_json's map orders its keys; the order here is fixed by hand.
-    let fields: [(&str, serde_json::Value); 10] = [
+    let fields: [(&str, serde_json::Value); 16] = [
         ("enrolled", enrolled.into()),
         ("workerId", text(worker_id)),
         ("keyId", text(key.as_ref().map(|_| keystore::KEY_ID.to_owned()))),
@@ -676,6 +703,15 @@ fn status(state_dir: &Path, owner: Option<u32>, stdout: &mut dyn Write, stderr: 
         ("relay", text(config.map(|c| c.relay))),
         ("control", text(control.map(|m| m.as_str().to_owned()))),
         ("running", running.into()),
+        ("listKey", text(models.list_key.map(|p| p.as_str().to_owned()))),
+        (
+            "listSeq",
+            models.list_seq.map_or(serde_json::Value::Null, serde_json::Value::from),
+        ),
+        ("listExpires", text(models.list_expires)),
+        ("model", text(models.model)),
+        ("modelReason", text(models.model_reason)),
+        ("listRefused", text(models.list_refused)),
     ];
     let body: Vec<String> = fields
         .iter()
@@ -688,6 +724,60 @@ fn status(state_dir: &Path, owner: Option<u32>, stdout: &mut dyn Write, stderr: 
             format!("nothing was changed; the status could not be written: {error}"),
         ),
     }
+}
+
+/// The model fields of `status`.
+struct ModelStatus {
+    list_key: Option<models::Provenance>,
+    list_seq: Option<u64>,
+    list_expires: Option<String>,
+    model: Option<String>,
+    model_reason: Option<String>,
+    list_refused: Option<String>,
+}
+
+fn model_status(state_dir: &Path, trust_test_list_key: bool) -> Result<ModelStatus, String> {
+    let settings = models::Settings::read(&state_dir.join(CONFIG_FILE)).map_err(|e| e.to_string())?;
+    let list_refused = models::last_refusal(state_dir).map_err(|e| e.to_string())?;
+    let mut shown = ModelStatus {
+        list_key: None,
+        list_seq: None,
+        list_expires: None,
+        model: None,
+        model_reason: None,
+        list_refused,
+    };
+    let root = match models::TrustRoot::resolve(&settings, trust_test_list_key) {
+        Ok(root) => root,
+        Err(why) => {
+            shown.model_reason = Some(why.to_string());
+            return Ok(shown);
+        }
+    };
+    shown.list_key = Some(root.provenance());
+    let catalog = models::Catalog::open(state_dir, root).map_err(|e| e.to_string())?;
+    if let Some(list) = catalog.held() {
+        shown.list_seq = Some(list.seq());
+        shown.list_expires = Some(list.expires().to_owned());
+    }
+    let readiness = catalog.readiness(std::time::SystemTime::now(), &settings);
+    match readiness.model() {
+        Some(model) => {
+            shown.model = Some(model.sha256.clone());
+            match models::looks_installed(state_dir, model) {
+                Ok(true) => {}
+                Ok(false) => {
+                    shown.model_reason = Some(format!(
+                        "model {} ({}) is selected and not downloaded yet",
+                        model.sha256, model.name
+                    ));
+                }
+                Err(error) => shown.model_reason = Some(error.to_string()),
+            }
+        }
+        None => shown.model_reason = Some(readiness.to_string()),
+    }
+    Ok(shown)
 }
 
 fn control(
@@ -752,7 +842,7 @@ fn leave(
     };
     if !yes
         && !ask(
-            "This deletes the worker's key, its id, its models and the consent from this computer. \
+            "This deletes the worker's key, its id, its models, its model list and the consent from this computer. \
              The key cannot be recovered. Leave? [y/N] ",
             stdin,
             stdout,
@@ -770,6 +860,12 @@ fn leave(
     if let Err(error) = remove_models(&state_dir.join(MODELS_DIR)) {
         return failed(stderr, format!("{MODELS_DIR}: {error}"));
     }
+    // The model list and the highest seq taken: a worker enrolled again here starts with no list, as a new one does.
+    for name in [LIST_FILE, LIST_SEQ_FILE, LIST_REFUSAL_FILE] {
+        if let Err(error) = crate::fsutil::remove_own_file(&state_dir.join(name)) {
+            return failed(stderr, format!("{name}: {error}"));
+        }
+    }
     if let Err(error) = crate::fsutil::remove_own_file(&state_dir.join(CONSENT_FILE)) {
         return failed(stderr, format!("{CONSENT_FILE}: {error}"));
     }
@@ -782,8 +878,8 @@ fn leave(
     }
     match emit(
         stdout,
-        "left: the key, the worker id, the models and the consent are deleted; the panel lists this worker until \
-         it is revoked there\n",
+        "left: the key, the worker id, the models, the model list and the consent are deleted; the panel lists this \
+         worker until it is revoked there\n",
     ) {
         Ok(()) => EXIT_OK,
         Err(error) => failed(

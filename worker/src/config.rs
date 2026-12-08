@@ -30,6 +30,9 @@ pub const FORMAT_VERSION: u64 = 1;
 /// The largest file of this module that is read.
 const MAX_FILE: u64 = 4096;
 
+/// The optional keys of `config.json` that `models::Settings` reads: set by hand, kept by `Config::write`.
+pub const MODEL_SETTINGS: [&str; 3] = ["trustedListKey", "memoryBudgetBytes", "diskQuotaBytes"];
+
 /// The hosts plain `http` and `ws` are allowed to.
 const LOCAL_HOSTS: [&str; 2] = ["127.0.0.1", "::1"];
 
@@ -50,6 +53,14 @@ impl fmt::Display for FileError {
 }
 
 impl std::error::Error for FileError {}
+
+/// `config.json` as an object of format `FORMAT_VERSION`, or `None` when there is none (`models::Settings`).
+pub(crate) fn read_config_object(path: &Path) -> io::Result<Option<serde_json::Map<String, serde_json::Value>>> {
+    match read_small(path)? {
+        Some(text) => object_of(&text, "not a worker configuration").map(Some),
+        None => Ok(None),
+    }
+}
 
 fn read_small(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let file = match open_regular(path, OpenOptions::new().read(true)) {
@@ -104,8 +115,23 @@ impl Config {
         }
     }
 
+    /// Record the two addresses. The model settings a person put in `config.json` by hand (`MODEL_SETTINGS`, read by
+    /// `models::Settings`) are kept as they were; a file that cannot be read keeps nothing.
     pub fn write(&self, path: &Path) -> Result<(), FileError> {
-        let body = serde_json::json!({ "version": FORMAT_VERSION, "baseUrl": self.base_url, "relay": self.relay });
+        let mut body = serde_json::Map::new();
+        body.insert("version".to_owned(), FORMAT_VERSION.into());
+        body.insert("baseUrl".to_owned(), self.base_url.clone().into());
+        body.insert("relay".to_owned(), self.relay.clone().into());
+        if let Ok(Some(text)) = read_small(path)
+            && let Ok(old) = object_of(&text, "not a worker configuration")
+        {
+            for name in MODEL_SETTINGS {
+                if let Some(value) = old.get(name) {
+                    body.insert(name.to_owned(), value.clone());
+                }
+            }
+        }
+        let body = serde_json::Value::Object(body);
         write_own_file(path, format!("{body}\n").as_bytes()).map_err(|e| FileError(crate::statedir::CONFIG_FILE, e))
     }
 }
