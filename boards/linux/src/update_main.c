@@ -20,8 +20,9 @@
  *             /etc/spacegoat/display.conf. --hub and --ca name the hub instead.
  * --platform  (the tests' build only) the stand-in's directory.
  *
- * Exit status: 0 when the run did what was due (a restart asked for included), 1 when storage could not be read or
- * written as the rules need, 2 for a wrong command line or a missing image description.
+ * Exit status: 0 when the run did what was due (a restart asked for included), 1 for a fault (storage that could not be
+ * read or written as the rules need, or a rollback the platform would not carry out), 2 for a wrong command line or a
+ * missing image description.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -203,14 +204,15 @@ static int read_display_config(const char *path) {
 /* ---- the session, under --run ---- */
 
 static int write_session(const sg_upd_session *s) {
-  char text[SG_UPD_REPORT_MAX + 512], waits[SG_UPD_WAIT_SLOTS * 44 + 1];
+  char text[2 * SG_UPD_REPORT_MAX + 512], waits[SG_UPD_WAIT_SLOTS * 44 + 1];
   size_t i, at = 0;
   int n;
   waits[0] = 0;
   for (i = 0; i < SG_UPD_WAIT_SLOTS; i++)
     at += (size_t)snprintf(waits + at, sizeof waits - at, " %lld %llu", (long long)s->wait_counter[i], (unsigned long long)s->wait_until_s[i]);
-  n = snprintf(text, sizeof text, "start_done %d\nrestart_pending %d\nstatus_seen %d\nlast_result %s\nwait%s\nclock_base %llu\nreported %s\n",
-               s->start_done, s->restart_pending, s->status_seen, s->last_result, waits, (unsigned long long)u.clock_base, s->reported);
+  n = snprintf(text, sizeof text, "start_done %d\nrestart_pending %d\nstatus_seen %d\nlast_result %s\nwait%s\nclock_base %llu\nrefused %s\nreported %s\n",
+               s->start_done, s->restart_pending, s->status_seen, s->last_result, waits, (unsigned long long)u.clock_base, s->refused,
+               s->reported);
   return n > 0 && (size_t)n < sizeof text && sg_upd_file_write(u.run_fd, "session", text, (size_t)n) == 0 ? 0 : -1;
 }
 
@@ -234,7 +236,7 @@ static int room_for(void *ctx, uint64_t bytes) {
 
 /* 0 read, 1 absent (a new start), -1 unreadable. */
 static int load_session(sg_upd_session *s) {
-  char text[SG_UPD_REPORT_MAX + 512], last[24];
+  char text[2 * SG_UPD_REPORT_MAX + 512], last[24];
   unsigned long long base;
   const char *rep, *p;
   ssize_t n;
@@ -263,6 +265,17 @@ static int load_session(sg_upd_session *s) {
     p += used;
   }
   if (sscanf(p, "\nclock_base %llu\n", &base) != 1) return -1;
+  {
+    /* `refused <body>` then `reported <body>`, each one line. */
+    const char *ref = strstr(p, "\nrefused "), *end;
+    if (!ref) return -1;
+    ref += 9;
+    end = strstr(ref, "\nreported ");
+    if (!end || (size_t)(end - ref) > SG_UPD_REPORT_MAX || memchr(ref, '\n', (size_t)(end - ref)) != NULL) return -1;
+    memcpy(s->refused, ref, (size_t)(end - ref));
+    s->refused[end - ref] = 0;
+    p = end;
+  }
   rep = strstr(p, "\nreported ");
   if (!rep) return -1;
   rep += 10;
@@ -607,7 +620,9 @@ int main(int argc, char **argv) {
   sg_upd_platform_close(&u.platform);
   sg_identity_wipe(&u.id);
   sg_upd_state_close();
-  fprintf(stderr, "sg-update: %s, lastResult %s\n", out == SG_UPD_DONE ? "done" : out == SG_UPD_RESTARTED ? "restart" : "storage fault",
+  /* A fault is storage that could not be read or written as the rules need, or a rollback the platform would not carry
+   * out: the lines before this one say which. */
+  fprintf(stderr, "sg-update: %s, lastResult %s\n", out == SG_UPD_DONE ? "done" : out == SG_UPD_RESTARTED ? "restart" : "fault",
           session.last_result);
   return out == SG_UPD_FAULT ? 1 : 0;
 }

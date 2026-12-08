@@ -81,6 +81,9 @@ typedef struct {
   int fail_write_confirming;  /* writing the confirming mark fails this many times */
   int report_fail;            /* this many reports get 503 */
   int fail_write_rolled;      /* writing the rolled-back record fails */
+  int report_400;             /* this many reports get 400 */
+  int running_slot_fails;     /* the platform cannot say which slot runs */
+  int fail_trying_write;      /* storing trying fails, nothing written */
   int confirming_fault;       /* the mark file cannot be read */
   int fail_roll_back;         /* the rollback is refused this many times */
   int roll_back_lost;         /* every rollback gets no answer (and does nothing) */
@@ -110,6 +113,7 @@ typedef struct {
   int64_t hint, hint_during_attempt;
   /* power */
   int steps, cut, restarted, outcome_up;
+  int cut_fired; /* the cut asked for did happen */
   int kill_only;         /* the cut stops the program, not the power: the next run is in the same boot */
   int offline_after_cut; /* after the cut the hub service is never reached again */
   jmp_buf power;
@@ -126,7 +130,10 @@ typedef struct {
 static world w;
 
 static void step(void) {
-  if (++w.steps == w.cut) longjmp(w.power, 1);
+  if (++w.steps == w.cut) {
+    w.cut_fired = 1;
+    longjmp(w.power, 1);
+  }
 }
 
 static const char *slot_name(int i) { return i ? "rootfs.1" : "rootfs.0"; }
@@ -141,6 +148,7 @@ static int f_read_values(void *c, sg_upd_values *v) {
 }
 static int f_write_values(void *c, const sg_upd_values *v) {
   (void)c;
+  if (w.fail_trying_write && v->trying >= 0 && w.values.trying < 0) return -1;
   if (w.kill_at_rollback_values && v->last_failed >= 0 && v->trying < 0 && w.values.trying >= 0) {
     w.kill_at_rollback_values = 0;
     longjmp(w.power, 1);
@@ -208,7 +216,12 @@ static void f_log(void *c, const char *line) {
   w.logs++;
   snprintf(w.last_log, sizeof w.last_log, "%s", line);
 }
-static int f_running_slot(void *c, char out[SG_UPD_SLOT_MAX]) { (void)c; snprintf(out, SG_UPD_SLOT_MAX, "%s", slot_name(w.running)); return 0; }
+static int f_running_slot(void *c, char out[SG_UPD_SLOT_MAX]) {
+  (void)c;
+  if (w.running_slot_fails) return -1;
+  snprintf(out, SG_UPD_SLOT_MAX, "%s", slot_name(w.running));
+  return 0;
+}
 static int f_install(void *c, int64_t counter, char out[SG_UPD_SLOT_MAX]) {
   int other = !w.running;
   (void)c;
@@ -300,6 +313,9 @@ static sg_upd_answer f_report(void *c, const char *body, size_t len) {
   if (w.report_fail > 0) {
     w.report_fail--;
     a.http_status = 503;
+  } else if (w.report_400 > 0) {
+    w.report_400--;
+    a.http_status = 400;
   }
   w.reports++;
   memcpy(w.last_report, body, len);
@@ -1675,9 +1691,12 @@ static void rollback_record_rules(void) {
  * restart), the platform's state as it was left, and no hub ever answering: whatever the cut, the end is the previous
  * image running, 12 failed, never confirmed, the record gone and lastResult rolled_back. */
 static void rollback_every_cut(void) {
-  int cut;
-  for (cut = 1; cut <= 6; cut++) {
-    sg_upd_outcome out;
+  /* Volatile: kept across the longjmp of a cut (gcc -Wclobbered). Cut 0 is the control: no cut at all. The five durable
+   * steps are the record, the platform's calls (one step in this fake: their order is update_slots_test's), the
+   * values, the marker and the restart; each cut is checked to have happened. */
+  volatile int cut;
+  for (cut = 0; cut <= 5; cut++) {
+    volatile sg_upd_outcome out;
     trial_named_next();
     w.cut = cut;
     w.outcome_up = 0;
@@ -1694,9 +1713,9 @@ static void rollback_every_cut(void) {
       }
     }
     if (out != SG_UPD_DONE || w.slot_counter[w.running] != 11 || w.values.confirmed != 11 || w.values.last_failed != 12 ||
-        w.values.trying != -1 || w.confirming != -1 || strcmp(w.session.last_result, "rolled_back") != 0) {
+        w.values.trying != -1 || w.confirming != -1 || strcmp(w.session.last_result, "rolled_back") != 0 || w.cut_fired != (cut > 0)) {
       failed++;
-      printf("FAIL rollback cut %d: outcome %d running %lld confirmed %lld lastFailed %lld trying %lld mark %lld/%d\n", cut, (int)out,
+      printf("FAIL rollback cut %d (fired %d): outcome %d running %lld confirmed %lld lastFailed %lld trying %lld mark %lld/%d\n", cut, w.cut_fired, (int)out,
              (long long)w.slot_counter[w.running], (long long)w.values.confirmed, (long long)w.values.last_failed,
              (long long)w.values.trying, (long long)w.confirming, w.confirming_marked);
     }
@@ -1727,6 +1746,65 @@ static void hand_flash_after_rollback(void) {
   CHECK_I(run1(&d), SG_UPD_DONE);
   CHECK_I(w.values.confirmed, 11);
   CHECK_I(w.values.last_failed, 12);
+}
+
+/* ---- round 7 ---- */
+
+static void round7(void) {
+  sg_upd_device d;
+  /* A body refused with 400 is never sent again, even after a later uncertain send forgot the recorded one. */
+  fresh_world();
+  w.hint = -1;
+  w.report_400 = 1;
+  d = device();
+  run1(&d);
+  CHECK_I(w.reports, 1);
+  snprintf(w.session.last_result, sizeof w.session.last_result, "%s", "malformed");
+  w.report_fail = 1;
+  run1(&d);
+  CHECK_I(w.reports, 2);
+  snprintf(w.session.last_result, sizeof w.session.last_result, "%s", "none");
+  run1(&d);
+  CHECK_I(w.reports, 2);
+  /* The values gone, a rollback record there: a fault, never a first start from the running image (12). */
+  fresh_world();
+  w.have_values = 0;
+  w.confirming = 12;
+  w.confirming_marked = SG_UPD_MARK_ROLLED_BACK;
+  w.slot_counter[0] = 12;
+  w.hint = -1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_FAULT);
+  CHECK(!w.have_values);
+  /* trying 12 and the record for 12 on the previous image, the platform unable to say which slot runs: the record is
+   * the evidence, the rollback is recorded. */
+  fresh_world();
+  w.values.trying = 12;
+  w.confirming = 12;
+  w.confirming_marked = SG_UPD_MARK_ROLLED_BACK;
+  w.running_slot_fails = 1;
+  w.have_marker = 1;
+  snprintf(w.marker.slot, sizeof w.marker.slot, "%s", "rootfs.1");
+  w.marker.counter = 12;
+  w.hint = -1;
+  w.online = 0;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.values.trying, -1);
+  CHECK_I(w.values.last_failed, 12);
+  CHECK(strcmp(w.session.last_result, "rolled_back") == 0);
+  /* trying cannot be stored and plainly was not: no restart due, no boot-target call, the counter waits. */
+  fresh_world();
+  w.fail_trying_write = 1;
+  w.release_default = 200;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK(!w.session.restart_pending);
+  CHECK(!w.restarted);
+  CHECK_I(w.boot_target_calls, 0);
+  CHECK_I(w.values.trying, -1);
+  CHECK_I(w.release_calls, 1);
+  CHECK_I(w.session.wait_counter[0], 12);
 }
 
 int main(void) {
@@ -1761,6 +1839,7 @@ int main(void) {
   rollback_record_rules();
   rollback_every_cut();
   hand_flash_after_rollback();
+  round7();
   printf("%d/%d checks passed\n", checked - failed, checked);
   return failed ? 1 : 0;
 }

@@ -89,6 +89,7 @@ class Hub:
         self.artifact_answers = []
         self.release_body = None  # bytes to answer the release request with instead of the envelope
         self.release_sent = None  # how many of them were written before the device stopped reading
+        self.release_done = threading.Event()  # set once release_sent is known
         hub = self
         ca_key, ca, key, cert = (os.path.join(home, n) for n in ("ca.key", "ca.pem", "hub.key", "hub.pem"))
         run = lambda *a: subprocess.run(["openssl"] + list(a), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -140,6 +141,7 @@ class Hub:
                     except OSError:
                         self.close_connection = True
                     hub.release_sent = min(sent, len(body))
+                    hub.release_done.set()
                 elif self.path == "/api/ops/devices/release":
                     self.answer(200, ENVELOPE)
                 elif self.path == ARTIFACT_PATH:
@@ -419,6 +421,8 @@ def oversized_release(build, home):
     dev.put(dev.hint, b"12")
     check("an oversized release body ends the run", dev.run(hub) == 0)
     check("... reported as malformed", bool(hub.reports) and hub.reports[-1]["lastResult"] == "malformed")
+    # The handler's thread may still be writing when the updater has ended: its count is waited for.
+    hub.release_done.wait(30)
     check("... and its transfer was stopped long before its end (%s of %d bytes written)" % (hub.release_sent, len(hub.release_body)),
           hub.release_sent is not None and hub.release_sent < len(hub.release_body) // 2)
     hub.close()

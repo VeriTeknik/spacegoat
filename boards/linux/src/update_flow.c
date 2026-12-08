@@ -105,11 +105,12 @@ static int report_if_due(const sg_upd_ops *ops, const sg_upd_device *dev, const 
     if (save(ops, s) != 0) return -1;
   }
   len = sg_upd_report_body(dev, v, s->last_result, body, sizeof body);
-  if (len == 0 || strcmp(body, s->reported) == 0) return 0;
+  if (len == 0 || strcmp(body, s->reported) == 0 || strcmp(body, s->refused) == 0) return 0;
   a = ops->report(ops->ctx, body, len);
-  /* 204: recorded. 400: this body breaks the contract and is never sent again as it is. */
+  /* 204: recorded. 400: this body breaks the contract and is never sent again as it is; kept apart from the body
+   * recorded, so that a later uncertain send, which forgets the recorded one, never forgets a refusal. */
   if (a.http_status == 204 || a.http_status == 400) {
-    memcpy(s->reported, body, len + 1);
+    memcpy(a.http_status == 204 ? s->reported : s->refused, body, len + 1);
     return save(ops, s) != 0 ? -1 : 0;
   }
   *failed = 1;
@@ -133,6 +134,17 @@ static sg_upd_outcome start_up(const sg_upd_ops *ops, const sg_upd_device *dev, 
      * image could lower `confirmed`. A fault, never a first start. */
     ops->log(ops->ctx, "the stored values are gone since this start: nothing is guessed");
     return SG_UPD_FAULT;
+  }
+  if (r == 1) {
+    int64_t c;
+    int kind;
+    /* No values, but a mark file of this updater's (a rollback record above all): the device has been here before,
+     * and the values were lost. A fault, never a first start from the running image. */
+    int mark = ops->read_confirming(ops->ctx, &c, &kind);
+    if (mark != 1) {
+      ops->log(ops->ctx, "the stored values are gone but a mark of this updater is there: nothing is guessed");
+      return SG_UPD_FAULT;
+    }
   }
   if (r == 1) {
     /* First start. */
@@ -180,15 +192,17 @@ static sg_upd_outcome start_up(const sg_upd_ops *ops, const sg_upd_device *dev, 
     /* Not the image on trial: the boot target was switched only when the marker says so. */
     sg_upd_marker m;
     char running[SG_UPD_SLOT_MAX];
-    int switched = 0;
-    r = ops->read_marker(ops->ctx, &m);
-    if (r < 0) return SG_UPD_FAULT;
-    if (r == 0) {
-      if (ops->running_slot(ops->ctx, running) != 0) return SG_UPD_FAULT;
-      switched = m.counter == v->trying && strcmp(m.slot, running) != 0;
+    /* A rollback this device made for this counter is evidence of the switch by itself, read first: neither the marker
+     * nor the platform is needed then. */
+    int switched = rolled >= 0 && rolled == v->trying;
+    if (!switched) {
+      r = ops->read_marker(ops->ctx, &m);
+      if (r < 0) return SG_UPD_FAULT;
+      if (r == 0) {
+        if (ops->running_slot(ops->ctx, running) != 0) return SG_UPD_FAULT;
+        switched = m.counter == v->trying && strcmp(m.slot, running) != 0;
+      }
     }
-    /* A rollback this device made for this counter is evidence of the switch as well. */
-    if (rolled >= 0 && rolled == v->trying) switched = 1;
     /* The result is kept before the values it goes with: a run stopped between the two finds `trying` still set and
      * decides the same again, never values without their result. */
     if (switched) {
@@ -578,9 +592,17 @@ static sg_upd_outcome install(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_se
   }
   v->trying = counter;
   if (ops->write_values(ops->ctx, v) != 0) {
-    /* Whether `trying` reached the disk is not known: "restart due" stays, and the start-up rule of the next start
-     * decides from what is there. One restart, nothing else. */
+    sg_upd_values back;
     v->trying = -1;
+    /* Read back: when the stored values plainly do not hold `trying`, nothing was switched and nothing needs a restart
+     * (a restart for every hint that meets the same storage fault would be a loop): "restart due" is cleared and the
+     * attempt ends as one that did not install, so the counter waits its 60 minutes. When they may hold it, or cannot
+     * be read, "restart due" stays and the start-up rule of the next start decides from what is there. */
+    if (ops->read_values(ops->ctx, &back) == 0 && back.trying != counter) {
+      ops->log(ops->ctx, "trying could not be stored: nothing was switched");
+      s->restart_pending = 0;
+      return save(ops, s) == 0 ? SG_UPD_DONE : SG_UPD_FAULT;
+    }
     return SG_UPD_FAULT;
   }
   /* 3. The boot target, for one trial start. A call that failed is checked against what the platform now names as the

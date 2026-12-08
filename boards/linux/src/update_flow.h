@@ -52,7 +52,8 @@ typedef struct {
   int restart_pending; /* set before the boot-target call and kept once it succeeded: nothing more until the restart */
   int status_seen;     /* a status answer was read since the device started (update.md section 9) */
   char last_result[24];                 /* update.md section 9, `lastResult`; "none" at start */
-  char reported[SG_UPD_REPORT_MAX + 1]; /* the last body the hub service recorded (or refused with 400) */
+  char reported[SG_UPD_REPORT_MAX + 1]; /* the last body the hub service recorded (204) */
+  char refused[SG_UPD_REPORT_MAX + 1];  /* the last body it refused with 400: never sent again as it is */
   int64_t wait_counter[SG_UPD_WAIT_SLOTS]; /* hints asked about without an installation, -1: a free slot */
   uint64_t wait_until_s[SG_UPD_WAIT_SLOTS]; /* ... each until it may be asked about again, on the boot clock */
 } sg_upd_session;
