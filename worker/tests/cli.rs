@@ -227,27 +227,137 @@ fn enroll_accepts_an_interactive_yes() {
     assert!(state.join("worker.key").exists());
 }
 
+fn enroll_with(state: &Path, base_url: &str, stdin: &str) -> Ran {
+    cli(
+        &[
+            "enroll",
+            "--state-dir",
+            p(state),
+            "--base-url",
+            base_url,
+            "--relay",
+            RELAY,
+        ],
+        stdin,
+    )
+}
+
 #[test]
-fn enroll_again_keeps_the_key_and_does_not_ask_again() {
+fn enroll_again_with_the_same_addresses_keeps_the_key_and_does_not_ask_again() {
     let dir = TempDir::new();
     let state = enrolled(&dir);
     let before = std::fs::read(state.join("worker.key")).unwrap();
-    // No --accept-consent and nothing on stdin: the consent already recorded for this version is enough.
-    let again = cli(
+    // No --accept-consent and nothing on stdin: the consent recorded for this version and these addresses is enough.
+    let again = enroll_with(&state, BASE_URL, "");
+    assert_eq!(again.code, 0, "{}", again.err);
+    assert!(
+        !again.out.contains("plain text"),
+        "the text is not shown again: {}",
+        again.out
+    );
+    assert_eq!(std::fs::read(state.join("worker.key")).unwrap(), before);
+}
+
+#[test]
+fn enroll_with_other_addresses_shows_the_text_and_asks_again() {
+    let dir = TempDir::new();
+    let state = enrolled(&dir);
+    let before = std::fs::read(state.join("worker.key")).unwrap();
+    let other = "https://other.example:8443";
+
+    // Not agreed: nothing changes.
+    let refused = enroll_with(&state, other, "");
+    assert_eq!(refused.code, 1, "{}", refused.err);
+    assert!(
+        refused.out.contains(other),
+        "the text names the new panel: {}",
+        refused.out
+    );
+    assert!(refused.err.contains("consent not given"), "{}", refused.err);
+    assert_eq!(status(&state)["baseUrl"], BASE_URL);
+
+    // Agreed: the new addresses are recorded with a new consent, and the key is kept.
+    let agreed = enroll_with(&state, other, "y\n");
+    assert_eq!(agreed.code, 0, "{}", agreed.err);
+    assert!(agreed.out.contains(other), "{}", agreed.out);
+    assert_eq!(status(&state)["baseUrl"], other);
+    assert_eq!(std::fs::read(state.join("worker.key")).unwrap(), before);
+    let consent: Value = serde_json::from_slice(&std::fs::read(state.join("consent.json")).unwrap()).unwrap();
+    assert_eq!(consent["version"], consent::VERSION);
+
+    // A changed relay is a change too.
+    let relay = cli(
         &[
             "enroll",
             "--state-dir",
             p(&state),
             "--base-url",
-            "https://other.example:8443",
+            other,
             "--relay",
-            RELAY,
+            "wss://relay2.example",
         ],
         "",
     );
-    assert_eq!(again.code, 0, "{}", again.err);
-    assert_eq!(std::fs::read(state.join("worker.key")).unwrap(), before);
-    assert_eq!(status(&state)["baseUrl"], "https://other.example:8443");
+    assert_eq!(relay.code, 1, "{}", relay.err);
+    assert_eq!(status(&state)["relay"], RELAY);
+}
+
+#[test]
+fn a_paired_worker_refuses_other_addresses_until_it_leaves() {
+    let dir = TempDir::new();
+    let state = enrolled(&dir);
+    std::fs::write(state.join("worker.id"), "00000000-0000-4000-8000-000000000002\n").unwrap();
+    let other = "https://other.example";
+    let ran = cli(
+        &[
+            "enroll",
+            "--state-dir",
+            p(&state),
+            "--base-url",
+            other,
+            "--relay",
+            RELAY,
+            "--accept-consent",
+            consent::VERSION,
+        ],
+        "y\n",
+    );
+    assert_eq!(ran.code, 1, "{}", ran.err);
+    assert!(ran.err.contains("leave"), "{}", ran.err);
+    assert!(
+        !ran.out.contains("plain text"),
+        "refused before any question: {}",
+        ran.out
+    );
+    assert_eq!(status(&state)["baseUrl"], BASE_URL);
+    // The same addresses while paired are fine.
+    assert_eq!(enroll_with(&state, BASE_URL, "").code, 0);
+    // After leaving, other addresses are a new enrollment.
+    assert_eq!(cli(&["leave", "--state-dir", p(&state), "--yes"], "").code, 0);
+    assert_eq!(enroll_with(&state, other, "y\n").code, 0);
+    assert_eq!(status(&state)["baseUrl"], other);
+}
+
+#[test]
+fn a_key_left_under_a_temporary_name_is_removed_by_leave_and_by_enroll() {
+    let planted = ".worker.key.0123456789abcdef0123456789abcdef";
+    let dir = TempDir::new();
+    let state = enrolled(&dir);
+    std::fs::write(state.join(planted), b"-----BEGIN PRIVATE KEY-----\n").unwrap();
+    let ran = cli(&["leave", "--state-dir", p(&state), "--yes"], "");
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(
+        std::fs::symlink_metadata(state.join(planted)).is_err(),
+        "leave left a key copy"
+    );
+
+    std::fs::write(state.join(planted), b"-----BEGIN PRIVATE KEY-----\n").unwrap();
+    let made = enroll(&state);
+    assert_eq!(made.code, 0, "{}", made.err);
+    assert!(
+        std::fs::symlink_metadata(state.join(planted)).is_err(),
+        "enroll left a key copy"
+    );
 }
 
 #[test]

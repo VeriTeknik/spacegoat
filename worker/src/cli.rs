@@ -8,7 +8,8 @@
 //! - `enroll --base-url URL --relay URL [--accept-consent VERSION]`: shows the consent text and asks for it (or takes
 //!   `--accept-consent` naming the current version, for a run with no person at the keyboard), then creates the state
 //!   directory if it is missing, records the consent, makes the key if there is none (an existing key is kept, never
-//!   replaced) and records the two addresses. A consent already recorded for the current text is not asked again.
+//!   replaced) and records the two addresses. A consent already recorded for the current text and the same addresses
+//!   is not asked again; other addresses are asked for again, and refused while the worker is paired (`worker.id`).
 //!   Pairing with the hub service follows in a later version; this one makes no network connection.
 //! - `run`: holds the lock and waits for SIGTERM or SIGINT (exit 0). It refuses a worker that is not enrolled, or
 //!   whose consent is to another text.
@@ -342,17 +343,15 @@ fn enroll(request: &EnrollRequest<'_>, stdin: &mut dyn BufRead, stdout: &mut dyn
     if exists && let Err(error) = statedir::check(state_dir, Access::Write, owner) {
         return could_not_start(stderr, error);
     }
-    let recorded = if exists {
-        match consent::read(&state_dir.join(CONSENT_FILE)) {
-            Ok(found) => found.filter(consent::Consent::is_current),
-            // A record this version cannot read is asked for again and written anew.
-            Err(_) => None,
-        }
-    } else {
-        None
-    };
+    // A paired worker belongs to the panel it was paired with: its addresses change only after `leave`.
+    if exists && let Some(refusal) = address_change_refusal(state_dir, &config) {
+        return failed(stderr, refusal);
+    }
+    // The consent text names the panel and the relay, so a consent covers the addresses it was shown with: one to
+    // another version, or to other addresses, is asked for again.
+    let covered = exists && consent_covers(state_dir, &config);
 
-    if recorded.is_none() {
+    if !covered {
         let text = consent::text(&config.base_url, &config.relay);
         if let Err(error) = emit(stdout, &text) {
             return failed(
@@ -396,15 +395,22 @@ fn enroll(request: &EnrollRequest<'_>, stdin: &mut dyn BufRead, stdout: &mut dyn
         Ok(lock) => lock,
         Err(error) => return could_not_start(stderr, error),
     };
-    // The consent is recorded before the key exists: a key never sits in a state directory without it. It is read
-    // again under the lock, since what was read before it may have been deleted meanwhile (a `leave` that held the
-    // lock): a consent seen then is not a consent now, and only one given in this invocation is recorded.
-    let accepted_now = recorded.is_none();
-    let current = matches!(consent::read(&state_dir.join(CONSENT_FILE)), Ok(Some(found)) if found.is_current());
-    if !current {
-        if !accepted_now {
-            return failed(stderr, "the consent was withdrawn meanwhile; no key was made");
+    if let Err(error) = statedir::remove_leftover_temporaries(state_dir) {
+        return failed(stderr, StateDirError::Io(state_dir.to_path_buf(), error));
+    }
+    // What was read before the lock is read again under it: a `leave` or another `enroll` may have changed it
+    // meanwhile. A consent seen then is not a consent now; only one given in this invocation is recorded.
+    if let Some(refusal) = address_change_refusal(state_dir, &config) {
+        return failed(stderr, refusal);
+    }
+    if !consent_covers(state_dir, &config) {
+        if covered {
+            return failed(
+                stderr,
+                "the consent or the addresses changed meanwhile; no key was made",
+            );
         }
+        // The consent is recorded before the key exists: a key never sits in a state directory without it.
         if let Err(error) = consent::record(&state_dir.join(CONSENT_FILE)) {
             return failed(stderr, format!("{error}; no key was made"));
         }
@@ -441,6 +447,28 @@ fn enroll(request: &EnrollRequest<'_>, stdin: &mut dyn BufRead, stdout: &mut dyn
         Err(error) => failed(
             stderr,
             format!("the worker was enrolled; its output could not be written: {error}"),
+        ),
+    }
+}
+
+/// Whether the consent recorded is to the current text AND was given with these addresses (the ones `config.json`
+/// records, written by the `enroll` that recorded the consent). Anything unreadable is no.
+fn consent_covers(state_dir: &Path, config: &Config) -> bool {
+    let current = matches!(consent::read(&state_dir.join(CONSENT_FILE)), Ok(Some(found)) if found.is_current());
+    current && matches!(Config::read(&state_dir.join(CONFIG_FILE)), Ok(Some(recorded)) if recorded == *config)
+}
+
+/// Why `enroll` may not record these addresses: the worker is paired (`worker.id` exists, readable or not) and they
+/// are not the ones it was paired under. `None` when it may.
+fn address_change_refusal(state_dir: &Path, config: &Config) -> Option<String> {
+    if std::fs::symlink_metadata(state_dir.join(ID_FILE)).is_err() {
+        return None;
+    }
+    match Config::read(&state_dir.join(CONFIG_FILE)) {
+        Ok(Some(recorded)) if recorded == *config => None,
+        _ => Some(
+            "this worker is paired with the panel it was enrolled with; its addresses change only after              `spacegoat-worker leave`; nothing was changed"
+                .to_owned(),
         ),
     }
 }
@@ -660,6 +688,10 @@ fn leave(
     }
     if let Err(error) = crate::fsutil::remove_own_file(&state_dir.join(CONSENT_FILE)) {
         return failed(stderr, format!("{CONSENT_FILE}: {error}"));
+    }
+    // A key file that `enroll` was writing when the process died may still hold the key under a temporary name.
+    if let Err(error) = statedir::remove_leftover_temporaries(state_dir) {
+        return failed(stderr, format!("state directory {}: {error}", state_dir.display()));
     }
     if let Err(error) = crate::fsutil::fsync_directory(state_dir) {
         return failed(stderr, format!("state directory {}: {error}", state_dir.display()));
