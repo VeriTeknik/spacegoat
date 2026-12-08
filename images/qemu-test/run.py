@@ -166,6 +166,9 @@ diag() {
       echo "== $u"; journalctl -u "$u" -b --no-pager | tail -15; done; } > /run/qemu-test/diag.log 2>&1
 }
 probe() { as_user sg-update /usr/local/bin/rauc_probe "$@"; }
+# The updater's unit, started by hand: its start limit (5 in 10 s) is for a device, not for a step that starts it
+# several times in a row while the hint's path unit may start it too.
+ustart() { systemctl reset-failed spacegoat-update.service 2>/dev/null; systemctl start spacegoat-update.service; }
 # The step's last required check is done: the host takes a report without this line as a step cut short.
 complete() { echo "DONE" >> "$R"; sync; }
 # RAUC's journal from a point taken just before an install, so that each refusal is judged by its own hook line.
@@ -203,7 +206,7 @@ echo "$timers" | grep -q 'OnBootUSec=4min' && echo "$timers" | grep -q 'OnUnitAc
 
 # The updater's unit on a device that is not paired (no seed, no device_id yet).
 [ ! -e /var/lib/spacegoat-display/seed ] && note "no device key yet: the device is not paired"
-systemctl start spacegoat-update.service; started=$?
+ustart; started=$?
 result=$(systemctl show -p Result --value spacegoat-update.service)
 status=$(systemctl show -p ExecMainStatus --value spacegoat-update.service)
 ran=$(systemctl show -p ExecMainStartTimestampMonotonic --value spacegoat-update.service)
@@ -225,7 +228,7 @@ install -d -m 0755 /data/spacegoat
 printf 'hub = https://hub.example/\n' > /data/spacegoat/display.conf; chmod 0644 /data/spacegoat/display.conf
 systemctl start etc-spacegoat-display.conf.mount
 sleep 1; since=$(date '+%Y-%m-%d %H:%M:%S'); sleep 1
-systemctl start spacegoat-update.service
+ustart
 journalctl -u spacegoat-update.service --since "$since" --no-pager | grep -q 'gives no hub address that may be believed' && pass "a configured hub origin with a trailing / is not taken" || fail "bad configured origin" "$(journalctl -u spacegoat-update.service --since "$since" --no-pager | tail -4 | tr '\n' ' ')"
 systemctl stop etc-spacegoat-display.conf.mount; rm -f /data/spacegoat/display.conf
 
@@ -236,7 +239,7 @@ head -c 32 /dev/urandom > /var/lib/spacegoat-display/seed
 printf '6f1c1f2e-3d4b-4a5c-8d7e-9f0a1b2c3d4e' > /var/lib/spacegoat-display/device_id
 chown spacegoat-display:spacegoat-display /var/lib/spacegoat-display/device_id; chmod 0600 /var/lib/spacegoat-display/device_id
 sleep 1; since=$(date '+%Y-%m-%d %H:%M:%S'); sleep 1
-systemctl start spacegoat-update.service; started=$?
+ustart; started=$?
 paired=$(journalctl -u spacegoat-update.service --since "$since" --no-pager)
 echo "$paired" >> /run/qemu-test/update-unit.log
 if [ "$started" = 0 ] && echo "$paired" | grep -q 'sg-update: done' && ! echo "$paired" | grep -q 'no device identity'; then
@@ -253,7 +256,7 @@ as_user spacegoat-display sh -c 'umask 077; printf "5\n" > /run/spacegoat-hint/c
 [ "$(stat -c '%U %G %a' /run/spacegoat-hint/counter)" = "spacegoat-display spacegoat-hint 640" ] && pass "the hint written as the display is 0640, group spacegoat-hint" || fail "hint file" "$(stat -c '%U %G %a' /run/spacegoat-hint/counter 2>&1)"
 as_user nobody cat /run/spacegoat-hint/counter >/dev/null 2>&1 && fail "another user cannot read the hint" "it can" || pass "another user cannot read the hint"
 sleep 1; since=$(date '+%Y-%m-%d %H:%M:%S'); sleep 1
-systemctl start spacegoat-update.service
+ustart
 journalctl -u spacegoat-update.service --since "$since" --no-pager | grep -q 'a release is hinted' && pass "the updater's unit reads the hint the display wrote" || fail "updater reads the hint" "$(journalctl -u spacegoat-update.service --since "$since" --no-pager | tail -4 | tr '\n' ' ')"
 rm -f /run/spacegoat-hint/counter
 
@@ -328,7 +331,7 @@ STEP_FALLBACK = r'''
 [ "$(booted)" = rootfs.0 ] && pass "after the trial ran out, slot A (rootfs.0) starts again" || fail "fallback to A" "$(booted)"
 grep -qx 'counter=1' /etc/spacegoat/image && pass "it is the counter 1 image" || fail "image counter" "$(cat /etc/spacegoat/image)"
 # The updater's start-up rule, on the image it fell back to: the marker says the switch happened, so counter 2 failed.
-systemctl start spacegoat-update.service
+ustart
 [ "$(cat /data/spacegoat/update/state)" = "1 - 2" ] && pass "sg-update's start-up rule recorded the failed trial: state '1 - 2'" || fail "failed trial recorded" "state '$(cat /data/spacegoat/update/state)'"
 B2=$(place bundle-2.raucb)
 cur=$(rauc_cursor)
@@ -358,7 +361,7 @@ as_user sg-update sh -c 'umask 077; printf "confirming 3\n" > /data/spacegoat/up
 # The next run (no hub: the device is not paired) makes the call again without a status answer, and only its success
 # confirms: state '3 - -', marks removed, no restart.
 sleep 1; since=$(date '+%Y-%m-%d %H:%M:%S'); sleep 1
-systemctl start spacegoat-update.service
+ustart
 [ "$(/usr/lib/spacegoat/qemu-boot-backend get-state B)" = good ] && pass "sg-update marked slot B good from its confirming mark, with no status answer" || fail "B good" "$(/usr/lib/spacegoat/qemu-boot-backend get-state B) $(journalctl -u spacegoat-update.service --since "$since" --no-pager | tail -4 | tr '\n' ' ')"
 [ "$(probe is-good | head -1)" = 1 ] && pass "RAUC reads the running slot's boot-status back as good" || fail "is-good read back" "$(probe is-good 2>&1)"
 [ "$(probe primary | head -1)" = rootfs.1 ] && pass "RAUC reads the primary slot back: rootfs.1" || fail "primary read back" "$(probe primary 2>&1)"
@@ -380,6 +383,7 @@ STEP_GOOD_STAYS = r'''
 expect "sg-update's rollback call goes through RAUC" probe rollback
 [ "$(probe primary | head -1)" = rootfs.0 ] && pass "after the rollback RAUC names rootfs.0 as the next start" || fail "rollback primary" "$(probe primary 2>&1)"
 [ "$(/usr/lib/spacegoat/qemu-boot-backend get-state A)" = good ] && pass "after the rollback slot A is the good one" || fail "rollback A good" "$(/usr/lib/spacegoat/qemu-boot-backend get-state A)"
+[ "$(/usr/lib/spacegoat/qemu-boot-backend get-state B)" = bad ] && [ "$(probe is-good | head -1)" = 0 ] && pass "after the rollback the running slot B is bad (Mark bad booted)" || fail "rollback B bad" "$(/usr/lib/spacegoat/qemu-boot-backend get-state B) $(probe is-good 2>&1)"
 complete; diag; poweroff
 sleep 600
 '''
