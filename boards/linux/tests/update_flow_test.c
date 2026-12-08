@@ -76,6 +76,10 @@ typedef struct {
   /* A platform call whose reply is lost: 1 it took effect, 2 it did not; either way the call returns "no answer". */
   int boot_target_lost, mark_good_lost, fail_mark_good;
   int mark_good_lost_first; /* this many first mark-good calls take effect and lose their reply; then they answer */
+  int kill_on_switching_save; /* the program stops at the save that keeps "restart due" (once) */
+  int kill_at_marked;         /* 1: stops before `marked-good` is written; 2: right after (once) */
+  int fail_write_confirming;  /* writing the confirming mark fails this many times */
+  int report_fail;            /* this many reports get 503 */
   int mark_good_calls;
   int readback_fails; /* the platform cannot say its boot target or the running slot's state */
   int64_t installing; /* the counter of the file handed to install */
@@ -140,11 +144,33 @@ static int f_read_confirming(void *c, int64_t *n, int *marked) {
   *marked = w.confirming_marked;
   return 0;
 }
-static int f_write_confirming(void *c, int64_t n, int marked) { (void)c; w.confirming = n; w.confirming_marked = marked; return 0; }
+static int f_write_confirming(void *c, int64_t n, int marked) {
+  int kill = marked ? w.kill_at_marked : 0;
+  (void)c;
+  if (w.fail_write_confirming > 0) {
+    w.fail_write_confirming--;
+    return -1;
+  }
+  if (kill == 1) {
+    w.kill_at_marked = 0;
+    longjmp(w.power, 1);
+  }
+  w.confirming = n;
+  w.confirming_marked = marked;
+  if (kill == 2) {
+    w.kill_at_marked = 0;
+    longjmp(w.power, 1);
+  }
+  return 0;
+}
 static int f_remove_confirming(void *c) { (void)c; w.confirming = -1; return 0; }
 /* A save fails when it would record the step named by `save_fault`; the kept session then stays as it was. */
 static int f_save_session(void *c, const sg_upd_session *s) {
   (void)c;
+  if (w.kill_on_switching_save && s->restart_pending && !w.session.restart_pending) {
+    w.kill_on_switching_save = 0;
+    longjmp(w.power, 1);
+  }
   if (w.save_fault == SAVE_FAILS_FROM_SWITCHING && s->restart_pending && !w.session.restart_pending) w.save_dead = 1;
   if (w.save_dead || (w.save_fault == SAVE_FAILS_START_DONE && s->start_done && !w.session.start_done) ||
       (w.save_fault == SAVE_FAILS_SWITCHING && s->restart_pending && !w.session.restart_pending) ||
@@ -233,6 +259,10 @@ static sg_upd_answer f_report(void *c, const char *body, size_t len) {
   sg_upd_answer a = {204, 0};
   (void)c;
   if (!w.online) a.http_status = 0;
+  if (w.report_fail > 0) {
+    w.report_fail--;
+    a.http_status = 503;
+  }
   w.reports++;
   memcpy(w.last_report, body, len);
   w.last_report[len] = 0;
@@ -1101,13 +1131,23 @@ static void lost_replies(void) {
       w.platform_says_good = 1;
       w.mark_good_lost = took;
       d = device();
-      CHECK_I(run1(&d), SG_UPD_RESTARTED);
+      /* A call that took effect made the platform start this slot next: a restart would only start the same trial
+       * again, at every start, so none is asked for. One that did not: the restart returns to the previous image. */
+      CHECK_I(run1(&d), took == 1 ? SG_UPD_DONE : SG_UPD_RESTARTED);
+      CHECK_I(w.restarted, took == 1 ? 0 : 1);
       CHECK_I(w.values.trying, 12);
       CHECK_I(w.values.confirmed, 11);
       CHECK(w.mark_good_calls > 1);
       CHECK(w.confirming == 12 && !w.confirming_marked);
     }
   }
+  /* ... and at the next start (a new trial time) a call that answers confirms. */
+  boot();
+  w.running = 1;
+  w.mark_good_lost = 0;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.values.confirmed, 12);
 }
 
 static void confirm_from_platform(void) {
@@ -1141,9 +1181,10 @@ static void killed_between_writes(void) {
   for (up = 0; up <= 1; up++) {
     for (cut = 1; cut <= 9; cut++) {
       sg_upd_outcome out;
-      /* Stopped at the boot-target call (4) the switch never happened; stopped before the marker (5), a fall back is the
+      /* Stopped at storing trying (3: "restart due" is kept before it) or at the boot-target call (4) the switch never
+       * happened; stopped before the marker (5), a fall back is the
        * accepted unrecorded trial: both end with nothing changed and lastResult none. */
-      int nothing = cut == 4 || (cut == 5 && !up);
+      int nothing = cut == 3 || cut == 4 || (cut == 5 && !up);
       const char *result = nothing ? "none" : up ? "installed" : "rolled_back";
       char said[48];
       snprintf(said, sizeof said, "\"lastResult\":\"%s\"", result);
@@ -1229,7 +1270,8 @@ static void confirming_mark(void) {
   w.online = 0;
   w.hint = -1;
   d = device();
-  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK(!w.restarted);
   CHECK_I(w.values.confirmed, 11);
   CHECK_I(w.values.trying, 12);
   /* `marked-good` for this counter: the call returned success in an earlier run; finished with no call and no answer. */
@@ -1309,8 +1351,9 @@ static void confirming_mark(void) {
   boot();
   w.running = 1;
   d = device();
-  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(run1(&d), SG_UPD_DONE);
   CHECK_I(w.values.confirmed, 11);
+  CHECK_I(w.values.trying, 12);
   /* An install removes a mark left over. */
   fresh_world();
   w.confirming = 9;
@@ -1330,6 +1373,96 @@ static void session_store_dies(void) {
   CHECK_I(w.boot_target_calls, 0);
   CHECK_I(w.values.trying, -1);
   CHECK(!w.have_marker);
+}
+
+/* ---- round 4 ---- */
+
+/* Stopped at the save that keeps "restart due", with the install done: nothing was stored as on trial, and a run in
+ * the same boot goes on (before, `trying` was stored first and such a stop left the device asking for nothing until
+ * something else restarted it). */
+static void stopped_before_switching(void) {
+  fresh_world();
+  w.kill_only = 1;
+  w.kill_on_switching_save = 1;
+  CHECK_I(run_device(0, 1), SG_UPD_DONE);
+  CHECK_I(w.values.trying, -1);
+  CHECK_I(w.values.confirmed, 12);
+  CHECK_I(w.slot_counter[w.running], 12);
+}
+
+/* The confirming mark cannot be written: the slot is not marked good (a stop after the call would leave no record that
+ * an answer was read in time); the next turn writes it and calls. */
+static void confirming_write_fails(void) {
+  sg_upd_device d;
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.hint = -1;
+  w.fail_write_confirming = 1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.mark_good_calls, 1);
+  CHECK_I(w.values.confirmed, 12);
+  CHECK(w.sleep_count >= 1);
+  /* Never written within the trial time: never called, never confirmed. */
+  fresh_world();
+  w.values.trying = 12;
+  w.slot_counter[1] = 12;
+  w.running = 1;
+  w.hint = -1;
+  w.fail_write_confirming = 1000;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_RESTARTED);
+  CHECK_I(w.mark_good_calls, 0);
+  CHECK_I(w.values.confirmed, 11);
+}
+
+/* Stopped around `marked-good`: before it is written the next run calls mark-good again; after, it only stores. */
+static void stopped_around_marked_good(void) {
+  int when;
+  for (when = 1; when <= 2; when++) {
+    fresh_world();
+    w.values.trying = 12;
+    w.slot_counter[1] = 12;
+    w.running = 1;
+    w.hint = -1;
+    w.kill_only = 1;
+    w.kill_at_marked = when;
+    CHECK_I(run_device(0, 1), SG_UPD_DONE);
+    CHECK_I(w.mark_good_calls, when == 1 ? 2 : 1);
+    CHECK_I(w.values.confirmed, 12);
+    CHECK_I(w.confirming, -1);
+  }
+}
+
+/* A report that is not acknowledged: one try in a run, and its body no longer counts as recorded. */
+static void unacknowledged_reports(void) {
+  sg_upd_device d;
+  /* Acknowledged with lastResult none; then a body with another result gets 503 (the hub may still have kept it);
+   * back at the acknowledged values, the report is sent again. */
+  fresh_world();
+  w.hint = -1;
+  d = device();
+  run1(&d);
+  CHECK_I(w.reports, 1);
+  snprintf(w.session.last_result, sizeof w.session.last_result, "%s", "malformed");
+  w.report_fail = 1;
+  run1(&d);
+  CHECK_I(w.reports, 2);
+  snprintf(w.session.last_result, sizeof w.session.last_result, "%s", "none");
+  run1(&d);
+  CHECK_I(w.reports, 3);
+  CHECK(strstr(w.last_report, "\"lastResult\":\"none\"") != NULL);
+  /* Reports refused for a whole run of several attempts: tried once in that run. */
+  fresh_world();
+  w.release_default = 204;
+  w.hint_during_attempt = 13;
+  w.report_fail = 100;
+  d = device();
+  run1(&d);
+  CHECK_I(w.release_calls, 2);
+  CHECK_I(w.reports, 1);
 }
 
 int main(void) {
@@ -1355,6 +1488,10 @@ int main(void) {
   lost_values();
   confirming_mark();
   session_store_dies();
+  stopped_before_switching();
+  confirming_write_fails();
+  stopped_around_marked_good();
+  unacknowledged_reports();
   printf("%d/%d checks passed\n", checked - failed, checked);
   return failed ? 1 : 0;
 }

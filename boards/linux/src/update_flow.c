@@ -90,12 +90,15 @@ size_t sg_upd_report_body(const sg_upd_device *dev, const sg_upd_values *v, cons
 }
 
 /* A report when one is due (update.md section 9): after the first status answer since the device started, and again
- * whenever one of the seven values changes. One try per run; one not recorded is built afresh at a later run. */
-static int report_if_due(const sg_upd_ops *ops, const sg_upd_device *dev, const sg_upd_values *v, sg_upd_session *s) {
+ * whenever one of the seven values changes. One try per run that is not recorded (`*failed`): the next is built afresh
+ * at a later run, as the waits of section 7 ask (runs come from the timer or a new hint, minutes apart). A body that
+ * was not acknowledged may still have reached the hub service, so it no longer counts as the one recorded: the next
+ * due report sends the values as they are then, even when they equal the last body recorded. */
+static int report_if_due(const sg_upd_ops *ops, const sg_upd_device *dev, const sg_upd_values *v, sg_upd_session *s, int *failed) {
   char body[SG_UPD_REPORT_MAX + 1];
   size_t len;
   sg_upd_answer a;
-  if (!dev->can_ask) return 0;
+  if (!dev->can_ask || *failed) return 0;
   if (!s->status_seen) {
     if (!ops->status(ops->ctx)) return 0;
     s->status_seen = 1;
@@ -107,6 +110,11 @@ static int report_if_due(const sg_upd_ops *ops, const sg_upd_device *dev, const 
   /* 204: recorded. 400: this body breaks the contract and is never sent again as it is. */
   if (a.http_status == 204 || a.http_status == 400) {
     memcpy(s->reported, body, len + 1);
+    return save(ops, s) != 0 ? -1 : 0;
+  }
+  *failed = 1;
+  if (s->reported[0]) {
+    s->reported[0] = 0;
     if (save(ops, s) != 0) return -1;
   }
   return 0;
@@ -234,15 +242,27 @@ static sg_upd_outcome confirm(const sg_upd_ops *ops, const sg_upd_device *dev, s
       now = ops->now_s(ops->ctx);
       if (answered && now < dev->trial_s) {
         s->status_seen = 1;
-        /* The mark first, on the disk: from then on a stop repeats the call without a new answer. One that cannot be
-         * written is said, and the call is made all the same: a stop then costs another status answer, nothing more. */
-        if (ops->write_confirming(ops->ctx, v->trying, 0) != 0) ops->log(ops->ctx, "the confirming mark could not be written");
-        if (!mark_and_finish(ops, v, s, &out)) return out;
+        /* The mark first, on the disk: from then on a stop repeats the call without a new answer. */
+        if (ops->write_confirming(ops->ctx, v->trying, 0) != 0) {
+          /* No call without it: a stop after the call would leave no record that an answer was read in time. Asked
+           * again at the next turn, within the trial time. */
+          ops->log(ops->ctx, "the confirming mark could not be written: the slot is not marked good yet");
+        } else if (!mark_and_finish(ops, v, s, &out)) {
+          return out;
+        }
         now = ops->now_s(ops->ctx);
       }
     }
     if (now >= dev->trial_s) {
-      /* The trial time is over: the device starts again, and the platform returns to the previous image. */
+      char next[SG_UPD_SLOT_MAX], running[SG_UPD_SLOT_MAX];
+      /* The trial time is over: the device starts again, and the platform returns to the previous image. Unless the
+       * platform names this very slot as the next start (a mark-good that took effect with its reply lost, a boot path
+       * that holds the trial slot): a restart would start this image again, on trial again, and do the same at every
+       * start. Then nothing is restarted and nothing confirmed; the next start opens a new trial time. */
+      if (ops->boot_target(ops->ctx, next) == 0 && ops->running_slot(ops->ctx, running) == 0 && strcmp(next, running) == 0) {
+        ops->log(ops->ctx, "the trial time is over, but the platform would start this image again: no restart, not confirmed");
+        return SG_UPD_DONE;
+      }
       s->restart_pending = 1;
       (void)save(ops, s); /* the restart is asked for either way: the platform returns to the previous image */
       if (ops->restart(ops->ctx) != 0) ops->log(ops->ctx, "the restart at the end of the trial time could not be asked for");
@@ -461,17 +481,20 @@ static sg_upd_outcome install(const sg_upd_ops *ops, sg_upd_values *v, sg_upd_se
     ops->log(ops->ctx, "the switch marker of an earlier attempt cannot be removed: nothing is switched");
     return SG_UPD_DONE;
   }
-  v->trying = counter;
-  if (ops->write_values(ops->ctx, v) != 0) {
-    v->trying = -1;
-    return SG_UPD_FAULT;
-  }
-  /* Kept before the boot target changes: a run in this boot that came after the switch (this one killed before it
-   * could restart) asks for the restart and decides nothing. One that cannot be kept stops here, unswitched. */
+  /* "Restart due" is kept before `trying` is stored: a run stopped after storing it (and before the switch) is then
+   * followed by a restart, after which the start-up rule empties `trying`; never by runs that find `trying` set on an
+   * image that is not on trial, which would ask for nothing until something else restarted the device. A run in this
+   * boot that came after the switch asks for the restart and decides nothing. */
   s->restart_pending = 1;
   if (save(ops, s) != 0) {
     s->restart_pending = 0;
-    (void)give_up_trying(ops, v, s);
+    return SG_UPD_FAULT;
+  }
+  v->trying = counter;
+  if (ops->write_values(ops->ctx, v) != 0) {
+    /* Whether `trying` reached the disk is not known: "restart due" stays, and the start-up rule of the next start
+     * decides from what is there. One restart, nothing else. */
+    v->trying = -1;
     return SG_UPD_FAULT;
   }
   /* 3. The boot target, for one trial start. A call that failed is checked against what the platform now names as the
@@ -572,6 +595,7 @@ static int hint_wanted(const sg_upd_values *v, int64_t hint) {
 sg_upd_outcome sg_upd_run(const sg_upd_ops *ops, const sg_upd_device *dev, sg_upd_session *s) {
   sg_upd_values v;
   sg_upd_outcome out;
+  int report_failed = 0;
   /* The device was asked to start again in this boot, or was about to be: nothing is decided before it has. */
   if (s->restart_pending) {
     if (ops->restart(ops->ctx) != 0) ops->log(ops->ctx, "the restart could not be asked for");
@@ -583,7 +607,7 @@ sg_upd_outcome sg_upd_run(const sg_upd_ops *ops, const sg_upd_device *dev, sg_up
     out = confirm(ops, dev, &v, s);
     if (out != SG_UPD_DONE) return out;
   }
-  if (report_if_due(ops, dev, &v, s) != 0) return SG_UPD_FAULT;
+  if (report_if_due(ops, dev, &v, s, &report_failed) != 0) return SG_UPD_FAULT;
   for (;;) {
     int64_t hint = ops->hint(ops->ctx);
     uint64_t now = ops->now_s(ops->ctx);
@@ -599,7 +623,7 @@ sg_upd_outcome sg_upd_run(const sg_upd_ops *ops, const sg_upd_device *dev, sg_up
     /* Ended without an installation: the same counter is not asked about for 60 minutes. A hint seen meanwhile is
      * judged now, by the same rules. */
     hint_wait_from(s, hint, ops->now_s(ops->ctx));
-    if (save(ops, s) != 0 || report_if_due(ops, dev, &v, s) != 0) return SG_UPD_FAULT;
+    if (save(ops, s) != 0 || report_if_due(ops, dev, &v, s, &report_failed) != 0) return SG_UPD_FAULT;
   }
   return SG_UPD_DONE;
 }

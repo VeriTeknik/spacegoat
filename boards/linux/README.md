@@ -297,7 +297,7 @@ Remove the file and restart to undo it; the setup network then opens, and a phon
 ## The updater
 
 `sg-update` updates a device that runs a SpaceGoat image ([`../../images/`](../../images/README.md)) by the update contract ([`../../spec/update.md`](../../spec/update.md)).
-One run does what is due and ends: `spacegoat-update.timer` starts it 20 seconds after every start and then every 15 minutes, and `spacegoat-update.path` starts it when the display writes the update hint.
+One run does what is due and ends: `spacegoat-update.timer` starts it 20 seconds after every start (no random delay, one-second accuracy, so that the confirming status read comes well within even a 60-second trial time), `spacegoat-update-poll.timer` every 15 minutes, up to a minute late at random, and `spacegoat-update.path` starts it when the display writes the update hint.
 It runs as its own user, `sg-update`, never as the display's.
 
 What it needs from the image, and where the image gives it:
@@ -343,6 +343,10 @@ The updater then reads back what RAUC holds instead of guessing:
 
 A connection to the system bus that drops during a call (the bus daemon restarted, the connection reset) is opened again before the next call, once per drop, so that a moment without the bus does not fail every call left in the trial time. This is not covered by a test: neither the host tests nor the QEMU test drop the bus in the middle of a run.
 When the session under `/run` cannot be written at all, an install whose boot-target step cannot go ahead still empties `trying` on the data partition, and the run ends as a fault.
+
+At the end of the trial time the device starts again, so that the platform returns to the previous image; but not when the platform names the running slot as the next start (a mark-good that took effect with its answer lost, or a boot path that holds the trial slot): that restart would only begin the same trial again at every start. Then nothing is confirmed and nothing restarted, and the next start opens a new trial time.
+"Restart due" is kept in the session before `trying` is stored, so a run stopped between the two is followed by a restart (the start-up rule then empties `trying`), never by runs that find `trying` set on an image that is not on trial.
+A report that is not acknowledged is tried once per run, and its body no longer counts as recorded: the hub service may have kept it, so the next due report sends the current values even when they equal the last body acknowledged.
 
 `lastResult` is kept before the values it goes with, so a run stopped between the two decides the same again at its next run, and a report never carries values without their result.
 The values gone in a boot whose start-up rule already ran are a fault, never a first start: a first start would set `confirmed` to the running image and could lower it.
