@@ -50,7 +50,13 @@ openssl x509 -in "$work/relabel-0.pem" -trustout -out "$work/relabel-0-trusted.p
 sed 's/CERTIFICATE-----/X509 CERTIFICATE-----/' "$work/relabel-0.pem" > "$work/relabel-0-x509.pem"
 openssl x509 -in "$work/keyring.pem" -trustout -out "$work/keyring-trusted.pem"
 cat "$work/keyring.pem" "$work/relabel-0-trusted.pem" > "$work/mixed-trusted.pem"
-# A keyring with a block this check does not read (a private key) beside a fresh certificate, and one never closed.
+# The published key with a byte order mark before it, with a space or a tab after its BEGIN line (OpenSSL reads all
+# three), and first in a file with a fresh certificate after it.
+{ printf '\357\273\277'; cat "$work/relabel-0.pem"; } > "$work/relabel-0-bom.pem"
+sed '1s/$/ /' "$work/relabel-0.pem" > "$work/relabel-0-space.pem"
+sed "1s/\$/$(printf '\t')/" "$work/relabel-0.pem" > "$work/relabel-0-tab.pem"
+cat "$work/relabel-0.pem" "$work/keyring.pem" > "$work/published-first.pem"
+# A keyring with a private key beside a fresh certificate (OpenSSL takes only the certificate), and one never closed.
 cat "$work/keyring.pem" "$work/fresh.key" > "$work/with-key.pem"
 { cat "$work/keyring.pem"; echo '-----BEGIN CERTIFICATE-----'; echo 'MIIB'; } > "$work/unclosed.pem"
 cat "$work/keyring.pem" "$work/relabel-0.pem" > "$work/mixed.pem"
@@ -136,23 +142,31 @@ run refuse 'production with the test signer key as a keyring' \
   --production --keyring "$work/relabel-32.pem" --programs "$work/prog-release"
 run refuse 'production with the third published key' \
   --production --keyring "$work/relabel-64.pem" --programs "$work/prog-release"
-run_why refuse 'production with the test keyring key, its point compressed in the certificate' 'published test key' \
+run_why refuse 'production with the test keyring key, its point compressed in the certificate' 'holds a published test key' \
   --production --keyring "$work/relabel-0-compressed.pem" --programs "$work/prog-release" --overlay "$work/model"
-run_why refuse 'production with the test keyring key, its point in the hybrid form' 'published test key' \
+run_why refuse 'production with the test keyring key, its point in the hybrid form' 'holds a published test key' \
   --production --keyring "$work/relabel-0-hybrid.pem" --programs "$work/prog-release" --overlay "$work/model"
-run_why refuse 'production with the test keyring key, its curve as explicit parameters' 'published test key' \
+run_why refuse 'production with the test keyring key, its curve as explicit parameters' 'holds a published test key' \
   --production --keyring "$work/relabel-0-explicit.pem" --programs "$work/prog-release" --overlay "$work/model"
-run_why refuse 'production with the test keyring key in a TRUSTED CERTIFICATE block' 'published test key' \
+run_why refuse 'production with the test keyring key in a TRUSTED CERTIFICATE block' 'holds a published test key' \
   --production --keyring "$work/relabel-0-trusted.pem" --programs "$work/prog-release" --overlay "$work/model"
-run_why refuse 'production with the test keyring key in an X509 CERTIFICATE block' 'published test key' \
+run_why refuse 'production with the test keyring key in an X509 CERTIFICATE block' 'holds a published test key' \
   --production --keyring "$work/relabel-0-x509.pem" --programs "$work/prog-release" --overlay "$work/model"
-run_why refuse 'production with a fresh certificate and the test key as TRUSTED behind it' 'published test key' \
+run_why refuse 'production with a fresh certificate and the test key as TRUSTED behind it' 'holds a published test key' \
   --production --keyring "$work/mixed-trusted.pem" --programs "$work/prog-release" --overlay "$work/model"
 run_why pass 'production with a fresh keyring certificate as TRUSTED CERTIFICATE' '' \
   --production --keyring "$work/keyring-trusted.pem" --programs "$work/prog-release" --overlay "$work/model"
-run_why refuse 'production with a keyring that also holds a private key block' 'PEM block of type' \
+run_why refuse 'production with the test keyring key after a byte order mark' 'holds a published test key' \
+  --production --keyring "$work/relabel-0-bom.pem" --programs "$work/prog-release" --overlay "$work/model"
+run_why refuse 'production with the test keyring key, a space after its BEGIN line' 'holds a published test key' \
+  --production --keyring "$work/relabel-0-space.pem" --programs "$work/prog-release" --overlay "$work/model"
+run_why refuse 'production with the test keyring key, a tab after its BEGIN line' 'holds a published test key' \
+  --production --keyring "$work/relabel-0-tab.pem" --programs "$work/prog-release" --overlay "$work/model"
+run_why refuse 'production with the test keyring key first and a fresh certificate after it' 'holds a published test key' \
+  --production --keyring "$work/published-first.pem" --programs "$work/prog-release" --overlay "$work/model"
+run_why pass 'production with a fresh certificate and a private key beside it (only certificates are taken)' '' \
   --production --keyring "$work/with-key.pem" --programs "$work/prog-release" --overlay "$work/model"
-run_why refuse 'production with a keyring whose last block is never closed' 'never closed' \
+run_why refuse 'production with a keyring whose last block is never closed' 'cannot read' \
   --production --keyring "$work/unclosed.pem" --programs "$work/prog-release" --overlay "$work/model"
 run refuse 'production with a published key as Ed25519' \
   --production --keyring "$work/relabel-ed.pem" --programs "$work/prog-release"
@@ -196,6 +210,8 @@ cert pass   'a fresh bundle signer' "$work/keyring.pem"
 cert refuse 'the test bundle signer' "$work/test/test-signer.pem"
 cert refuse 'the test signer key under another subject' "$work/relabel-32.pem"
 cert refuse 'the test keyring key with a compressed point' "$work/relabel-0-compressed.pem"
+cert refuse 'a signer file with a byte order mark before the test key' "$work/relabel-0-bom.pem"
+cert refuse 'a signer file whose first certificate is the test key' "$work/published-first.pem"
 cert refuse 'a signer file with no certificate' "$work/empty.pem"
 # Fail closed: when the published keys cannot be derived, nothing is compared and nothing passes.
 PATH="$work/brokenssl:$PATH" sh "$refuse_keys" --cert "$work/keyring.pem" > "$work/out" 2>&1

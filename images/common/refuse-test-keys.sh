@@ -3,8 +3,8 @@
 # Refuses published test key material, by the keys themselves and never by their names (a test key relabelled is still
 # a test key). Exit 0 when nothing published was found, 1 with one line per finding on stderr, 2 for a wrong call.
 #
-#   refuse-test-keys.sh --keyring FILE     every certificate in a RAUC keyring (PEM: CERTIFICATE, TRUSTED CERTIFICATE,
-#                                          X509 CERTIFICATE blocks; any other block, or none, is refused)
+#   refuse-test-keys.sh --keyring FILE     every certificate OpenSSL reads from a RAUC keyring; a file with none, or one
+#                                          OpenSSL cannot read, is refused
 #   refuse-test-keys.sh --cert FILE        a bundle signer's certificate (PEM), the same way
 #   refuse-test-keys.sh --sg-update FILE   an updater binary: none of the published Ed25519 keys may be embedded
 #
@@ -47,26 +47,21 @@ published_ok() { # <file>
 }
 
 certs() { # <file>: refuses the published keys among its certificates; a file with no certificate is refused too
-  # Every PEM block, as OpenSSL reads a keyring (PEM_X509_INFO_read_bio: a line that starts the block, a carriage
-  # return at a line's end ignored): CERTIFICATE, TRUSTED CERTIFICATE and X509 CERTIFICATE are certificates and each one
-  # is checked; any other block (a key, a CRL, a type this script does not know) is refused, so that nothing in the
-  # file goes unchecked. A block that is never closed is refused as well.
-  tr -d '\r' < "$1" | awk -v d="$work" '
-    /^-----BEGIN [^-]*-----$/ {
-      if (f != "") { bad = "a block opened inside another"; exit }
-      t = substr($0, 12, length($0) - 16)
-      if (t != "CERTIFICATE" && t != "TRUSTED CERTIFICATE" && t != "X509 CERTIFICATE") { bad = "a PEM block of type \"" t "\""; exit }
-      n++; f = d "/cert." n ".pem"; e = "-----END " t "-----"
-    }
-    f != "" { print > f }
-    f != "" && $0 == e { close(f); f = "" }
-    END {
-      if (bad == "" && f != "") bad = "a PEM block that is never closed"
-      if (bad != "") { print bad > (d "/pem-refused"); exit 1 }
-    }' || {
-    echo "refuse-test-keys: $1 holds $(cat "$work/pem-refused" 2>/dev/null || echo "something that cannot be read"); only certificates are checked, so it is refused" >&2
+  # The certificates as OpenSSL itself reads the file, with the reader RAUC's keyring goes through (X509_STORE's file
+  # lookup, PEM_X509_INFO_read_bio: what crl2pkcs7 -certfile uses), never a parse of this script's own: whatever OpenSSL
+  # takes from the file, whatever its spelling (a byte order mark, spaces after a BEGIN line, TRUSTED or X509
+  # CERTIFICATE blocks), is what is checked. A file OpenSSL cannot read is refused. For a signer's certificate, the one
+  # certificate `openssl x509` reads first (as a signer is loaded) is checked as well.
+  if ! openssl crl2pkcs7 -nocrl -certfile "$1" -outform PEM -out "$work/all.p7" 2>/dev/null ||
+    ! openssl pkcs7 -in "$work/all.p7" -print_certs -out "$work/all.pem" 2>/dev/null; then
+    echo "refuse-test-keys: OpenSSL cannot read the certificates in $1; refused" >&2
     exit 1
-  }
+  fi
+  yielded=$(grep -c '^-----BEGIN CERTIFICATE-----$' "$work/all.pem")
+  awk -v d="$work" '/^-----BEGIN CERTIFICATE-----$/{n++; f=d "/cert." n ".pem"} f {print > f} /^-----END CERTIFICATE-----$/{if (f) close(f); f=""}' "$work/all.pem"
+  if [ "$mode" = --cert ]; then
+    openssl x509 -in "$1" -out "$work/cert.first.pem" 2>/dev/null || { echo "refuse-test-keys: OpenSSL cannot read the certificate in $1; refused" >&2; exit 1; }
+  fi
   if ! published_spki > "$work/published" || ! published_ok "$work/published"; then
     echo "refuse-test-keys: the published keys could not be derived; nothing is compared" >&2
     exit 1
@@ -112,6 +107,9 @@ certs() { # <file>: refuses the published keys among its certificates; a file wi
     fi
   done
   [ "$n" -gt 0 ] || { echo "refuse-test-keys: $1 holds no PEM certificate" >&2; exit 1; }
+  # Every certificate OpenSSL yielded was examined (and, for a signer, the first one besides).
+  examined=$((n - $([ "$mode" = --cert ] && echo 1 || echo 0)))
+  [ "$examined" = "$yielded" ] || { echo "refuse-test-keys: OpenSSL read $yielded certificates in $1, $examined were checked; refused" >&2; exit 1; }
   [ "$found" = 0 ] || exit 1
 }
 
