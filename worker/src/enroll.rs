@@ -12,8 +12,9 @@
 //! | `401`, its body not read | Tries once more at once; after a second in a row says its identity is refused and asks again every `Timing::refused` (5 min). It never sets the clock |
 //! | `404`, `429`, `503`, anything else, a body over 512 bytes, or no answer at all | Waits and asks again: 10 s, doubling to 5 min, plus a random addition of at most a quarter |
 //!
-//! Each request carries the same body, with the current timestamp and a new signature. The code lives in memory
-//! only: a stopped `enroll` makes a new one when it is run again.
+//! Each request carries the same body, with the current timestamp and a new signature. Never two requests in a row
+//! at once: a panel that alternates `401` and `new_code_required` is asked with growing waits, as when busy. The code
+//! lives in memory only: a stopped `enroll` makes a new one when it is run again.
 //!
 //! The client talks to one origin, over TLS with the certificate verified against the compiled-in Mozilla roots,
 //! follows no redirect and takes no proxy from the environment. Plain `http` is refused unless the caller allows it
@@ -327,6 +328,19 @@ fn show_code(out: &mut dyn Write, code: &str, fingerprint: &str, new: bool) {
 
 /// Pair `key` with the panel: ask until it answers `enrolled`, or until `stop` is set. Progress goes to `out`.
 pub fn pair(panel: &Panel, key: &SigningKey, timing: &Timing, stop: &AtomicBool, out: &mut dyn Write) -> Outcome {
+    pair_with(panel, key, timing, stop, out, &mut |delay| wait(delay, stop))
+}
+
+/// `pair`, with the waits made by `wait_for`, which says whether the whole wait passed (`false`: stop). Tests pass a
+/// waiter that records the waits asked for instead of sleeping them.
+pub fn pair_with(
+    panel: &Panel,
+    key: &SigningKey,
+    timing: &Timing,
+    stop: &AtomicBool,
+    out: &mut dyn Write,
+    wait_for: &mut dyn FnMut(Duration) -> bool,
+) -> Outcome {
     let fingerprint = keystore::fingerprint(key);
     let Some(mut code) = new_pairing_code() else {
         return Outcome::NoRandom;
@@ -335,6 +349,8 @@ pub fn pair(panel: &Panel, key: &SigningKey, timing: &Timing, stop: &AtomicBool,
     let mut failures: u32 = 0;
     let mut refusals: u32 = 0;
     let mut new_codes: u32 = 0;
+    // Answers in a row that each asked for another request at once (a first 401, a first new code).
+    let mut at_once: u32 = 0;
     let mut waiting_said = false;
     let mut unreachable_said = false;
     loop {
@@ -411,7 +427,15 @@ pub fn pair(panel: &Panel, key: &SigningKey, timing: &Timing, stop: &AtomicBool,
                 busy_wait(timing, failures, random_u32())
             }
         };
-        if !wait(delay, stop) {
+        // One request at once, never two in a row: a panel that alternates 401 and `new_code_required` would
+        // otherwise be asked without a pause. A run of them waits as for a busy service, longer each time.
+        at_once = if delay.is_zero() { at_once.saturating_add(1) } else { 0 };
+        let delay = if at_once > 1 {
+            busy_wait(timing, at_once - 1, random_u32())
+        } else {
+            delay
+        };
+        if !wait_for(delay) {
             return Outcome::Stopped;
         }
     }

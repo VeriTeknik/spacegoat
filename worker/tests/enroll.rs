@@ -18,12 +18,13 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ed25519_dalek::SigningKey;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use spacegoat_worker::cli::{self, Options};
 use spacegoat_worker::consent;
-use spacegoat_worker::enroll::{Pairing, Timing};
+use spacegoat_worker::enroll::{self, Outcome, Pairing, Panel, Timing};
 
 const RELAY: &str = "wss://relay.example";
 const WORKER_ID: &str = "00000000-0000-4000-8000-000000000002";
@@ -61,7 +62,6 @@ struct Seen {
     /// Header names in lowercase, values as sent.
     headers: Vec<(String, String)>,
     body: Vec<u8>,
-    at: Instant,
 }
 
 impl Seen {
@@ -151,7 +151,6 @@ fn serve(stream: TcpStream, recorded: &Mutex<Vec<Seen>>, answer: &Reply) {
         request_line: request_line.trim_end().to_owned(),
         headers,
         body,
-        at: Instant::now(),
     });
     let mut stream = stream;
     let _ = write!(
@@ -346,53 +345,67 @@ fn a_paired_worker_does_not_ask_the_panel_again() {
     assert!(printed_codes(&again.out).is_empty());
 }
 
+/// Distinct waits that are never slept: `pair_recorded` records what was asked for.
+fn recorded_timing() -> Timing {
+    Timing {
+        poll: Duration::from_secs(1),
+        busy_first: Duration::from_secs(10),
+        busy_max: Duration::from_secs(40),
+        refused: Duration::from_secs(100),
+        request_timeout: Duration::from_secs(10),
+    }
+}
+
+/// Pair with `panel` through the library, recording each wait asked for instead of sleeping it: the order of the
+/// requests and the waits between them, without a clock.
+fn pair_recorded(panel: &FakePanel) -> (Outcome, Vec<Duration>, String) {
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).unwrap();
+    let key = SigningKey::from_bytes(&seed);
+    let timing = recorded_timing();
+    let client = Panel::new(&panel.url, true, &timing).unwrap();
+    let stop = AtomicBool::new(false);
+    let mut out = Vec::new();
+    let mut waits = Vec::new();
+    let outcome = enroll::pair_with(&client, &key, &timing, &stop, &mut out, &mut |delay| {
+        waits.push(delay);
+        true
+    });
+    (outcome, waits, String::from_utf8(out).unwrap())
+}
+
+/// A busy wait: `base` plus at most a quarter of it.
+fn is_busy(wait: Duration, base: u64) -> bool {
+    wait >= Duration::from_secs(base) && wait <= Duration::from_millis(base * 1250)
+}
+
 #[test]
 fn new_code_required_makes_a_new_code_tried_at_once_and_a_second_one_waits() {
-    let dir = TempDir::new();
-    let state = dir.state();
-    // A long back-off and a short poll: a request sent before the back-off is over was sent at once.
-    let timing = Timing {
-        busy_first: Duration::from_millis(600),
-        busy_max: Duration::from_millis(600),
-        ..fast()
-    };
     let new_code = || reply(409, r#"{"error":"new_code_required"}"#);
-    let panel = FakePanel::start(vec![new_code(), new_code(), enrolled_as(WORKER_ID)]);
-    let ran = enroll(&state, &panel, timing);
-    assert_eq!(ran.code, 0, "{}\n{}", ran.out, ran.err);
+    let panel = FakePanel::start(vec![new_code(), new_code(), new_code(), enrolled_as(WORKER_ID)]);
+    let (outcome, waits, out) = pair_recorded(&panel);
+    assert_eq!(outcome, Outcome::Enrolled(WORKER_ID.to_owned()), "{out}");
 
     let seen = panel.seen();
-    assert_eq!(seen.len(), 3);
+    assert_eq!(seen.len(), 4);
     for request in &seen {
         assert_signed_enrollment(request);
     }
     let codes: Vec<String> = seen.iter().map(Seen::code).collect();
-    assert_ne!(codes[0], codes[1]);
-    assert_ne!(codes[1], codes[2]);
+    for pair in codes.windows(2) {
+        assert_ne!(pair[0], pair[1]);
+    }
     // Every code sent was shown before it was sent.
-    assert_eq!(printed_codes(&ran.out), codes);
-    // The first new code at once, the second after the back-off (600 ms plus at most a quarter).
-    assert!(
-        seen[1].at - seen[0].at < Duration::from_millis(500),
-        "{:?}",
-        seen[1].at - seen[0].at
-    );
-    assert!(
-        seen[2].at - seen[1].at >= Duration::from_millis(600),
-        "{:?}",
-        seen[2].at - seen[1].at
-    );
-    assert_eq!(status(&state)["workerId"], WORKER_ID);
+    assert_eq!(printed_codes(&out), codes);
+    // The first new code at once; further ones in a row wait as for a busy service, doubling.
+    assert_eq!(waits.len(), 3, "{waits:?}");
+    assert_eq!(waits[0], Duration::ZERO);
+    assert!(is_busy(waits[1], 10), "{waits:?}");
+    assert!(is_busy(waits[2], 20), "{waits:?}");
 }
 
 #[test]
 fn a_401_is_tried_once_more_then_the_worker_says_its_identity_is_refused_and_asks_again() {
-    let dir = TempDir::new();
-    let state = dir.state();
-    let timing = Timing {
-        refused: Duration::from_millis(400),
-        ..fast()
-    };
     // The body of a 401 is not read, so its length does not matter.
     let long = "x".repeat(4096);
     let panel = FakePanel::start(vec![
@@ -401,8 +414,8 @@ fn a_401_is_tried_once_more_then_the_worker_says_its_identity_is_refused_and_ask
         reply(401, ""),
         enrolled_as(WORKER_ID),
     ]);
-    let ran = enroll(&state, &panel, timing);
-    assert_eq!(ran.code, 0, "{}\n{}", ran.out, ran.err);
+    let (outcome, waits, out) = pair_recorded(&panel);
+    assert_eq!(outcome, Outcome::Enrolled(WORKER_ID.to_owned()), "{out}");
     let seen = panel.seen();
     assert_eq!(seen.len(), 4);
     for request in &seen {
@@ -411,12 +424,58 @@ fn a_401_is_tried_once_more_then_the_worker_says_its_identity_is_refused_and_ask
     // The same code throughout: a 401 is not a reason for a new one.
     assert!(seen.iter().all(|s| s.code() == seen[0].code()));
     // Once more at once, then every `refused` interval.
-    assert!(seen[1].at - seen[0].at < Duration::from_millis(300));
-    assert!(seen[2].at - seen[1].at >= Duration::from_millis(400));
-    assert!(seen[3].at - seen[2].at >= Duration::from_millis(400));
+    let refused = recorded_timing().refused;
+    assert_eq!(waits, vec![Duration::ZERO, refused, refused]);
     // It says it is refused, once for the run of refusals, and says no more than that about why.
-    assert_eq!(ran.out.matches("identity refused").count(), 1, "{}", ran.out);
-    assert_eq!(status(&state)["workerId"], WORKER_ID);
+    assert_eq!(out.matches("identity refused").count(), 1, "{out}");
+}
+
+#[test]
+fn a_panel_alternating_401_and_new_code_is_never_asked_twice_in_a_row_without_a_wait() {
+    let new_code = || reply(409, r#"{"error":"new_code_required"}"#);
+    let panel = FakePanel::start(vec![
+        reply(401, ""),
+        new_code(),
+        reply(401, ""),
+        new_code(),
+        reply(401, ""),
+        enrolled_as(WORKER_ID),
+    ]);
+    let (outcome, waits, out) = pair_recorded(&panel);
+    assert_eq!(outcome, Outcome::Enrolled(WORKER_ID.to_owned()), "{out}");
+    assert_eq!(panel.seen().len(), 6);
+    // One request at once, then waits that grow as for a busy service.
+    assert_eq!(waits.len(), 5, "{waits:?}");
+    assert_eq!(waits[0], Duration::ZERO);
+    assert!(is_busy(waits[1], 10), "{waits:?}");
+    assert!(is_busy(waits[2], 20), "{waits:?}");
+    assert!(is_busy(waits[3], 40), "{waits:?}");
+    assert!(is_busy(waits[4], 40), "{waits:?}");
+}
+
+#[test]
+fn pending_is_asked_again_after_the_poll_and_busy_answers_back_off_doubling() {
+    let panel = FakePanel::start(vec![
+        pending(),
+        reply(503, ""),
+        reply(503, ""),
+        reply(503, ""),
+        reply(503, ""),
+        pending(),
+        reply(503, ""),
+        enrolled_as(WORKER_ID),
+    ]);
+    let (outcome, waits, out) = pair_recorded(&panel);
+    assert_eq!(outcome, Outcome::Enrolled(WORKER_ID.to_owned()), "{out}");
+    assert_eq!(waits.len(), 7, "{waits:?}");
+    assert_eq!(waits[0], Duration::from_secs(1));
+    assert!(is_busy(waits[1], 10), "{waits:?}");
+    assert!(is_busy(waits[2], 20), "{waits:?}");
+    assert!(is_busy(waits[3], 40), "{waits:?}");
+    assert!(is_busy(waits[4], 40), "{waits:?}");
+    assert_eq!(waits[5], Duration::from_secs(1));
+    // A pending answer starts the back-off over.
+    assert!(is_busy(waits[6], 10), "{waits:?}");
 }
 
 #[test]

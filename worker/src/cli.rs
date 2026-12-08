@@ -487,8 +487,17 @@ fn enroll(request: &EnrollRequest<'_>, stdin: &mut dyn BufRead, stdout: &mut dyn
         Err(reason) => return failed(stderr, format!("{reason}; not paired")),
     };
     if request.signals {
+        // The first signal sets the flag, which the pairing loop reads between requests and during its waits; a
+        // request already on the wire may hold it for up to its timeout. A second signal exits at once (status 1):
+        // the shutdown is registered first, so it is armed only once the flag is set (signal-hook's double CTRL+C).
         for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
-            if let Err(error) = signal_hook::flag::register(signal, Arc::clone(request.stop)) {
+            let registered = signal_hook::flag::register_conditional_shutdown(
+                signal,
+                i32::from(EXIT_FAILED),
+                Arc::clone(request.stop),
+            )
+            .and_then(|_| signal_hook::flag::register(signal, Arc::clone(request.stop)));
+            if let Err(error) = registered {
                 return failed(stderr, format!("cannot handle signals: {error}; not paired"));
             }
         }
