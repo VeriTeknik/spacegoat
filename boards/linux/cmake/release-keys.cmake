@@ -105,7 +105,7 @@ foreach(line IN LISTS lines)
   list(APPEND texts "${text}")
   list(APPEND ids "${id}")
   string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1, " bytes "${hex}")
-  string(APPEND body "    {\"${id}\", {${bytes}}},\n")
+  string(APPEND body "    {.key_id = \"${id}\", .public_key = {${bytes}}, .bad_text = 0},\n")
 endforeach()
 
 list(SORT ids)
