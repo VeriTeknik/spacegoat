@@ -42,6 +42,17 @@ for form in compressed hybrid; do
   openssl ec -inform DER -in "$work/k.der" -conv_form "$form" -out "$work/k-$form.pem" 2>/dev/null
   openssl req -new -x509 -key "$work/k-$form.pem" -subj /CN=prod-keyring -days 1 -out "$work/relabel-0-$form.pem" >/dev/null 2>&1
 done
+# The same key with its curve written out as explicit parameters.
+openssl ec -inform DER -in "$work/k.der" -param_enc explicit -out "$work/k-explicit.pem" 2>/dev/null
+openssl req -new -x509 -key "$work/k-explicit.pem" -subj /CN=prod-keyring -days 1 -out "$work/relabel-0-explicit.pem" >/dev/null 2>&1
+# The published key in the other certificate blocks OpenSSL reads from a keyring, and a fresh one as TRUSTED.
+openssl x509 -in "$work/relabel-0.pem" -trustout -out "$work/relabel-0-trusted.pem"
+sed 's/CERTIFICATE-----/X509 CERTIFICATE-----/' "$work/relabel-0.pem" > "$work/relabel-0-x509.pem"
+openssl x509 -in "$work/keyring.pem" -trustout -out "$work/keyring-trusted.pem"
+cat "$work/keyring.pem" "$work/relabel-0-trusted.pem" > "$work/mixed-trusted.pem"
+# A keyring with a block this check does not read (a private key) beside a fresh certificate, and one never closed.
+cat "$work/keyring.pem" "$work/fresh.key" > "$work/with-key.pem"
+{ cat "$work/keyring.pem"; echo '-----BEGIN CERTIFICATE-----'; echo 'MIIB'; } > "$work/unclosed.pem"
 cat "$work/keyring.pem" "$work/relabel-0.pem" > "$work/mixed.pem"
 cp "$work/keyring.pem" "$work/test-renamed.pem"
 openssl x509 -in "$work/keyring.pem" -outform DER -out "$work/keyring.der"
@@ -129,6 +140,20 @@ run_why refuse 'production with the test keyring key, its point compressed in th
   --production --keyring "$work/relabel-0-compressed.pem" --programs "$work/prog-release" --overlay "$work/model"
 run_why refuse 'production with the test keyring key, its point in the hybrid form' 'published test key' \
   --production --keyring "$work/relabel-0-hybrid.pem" --programs "$work/prog-release" --overlay "$work/model"
+run_why refuse 'production with the test keyring key, its curve as explicit parameters' 'published test key' \
+  --production --keyring "$work/relabel-0-explicit.pem" --programs "$work/prog-release" --overlay "$work/model"
+run_why refuse 'production with the test keyring key in a TRUSTED CERTIFICATE block' 'published test key' \
+  --production --keyring "$work/relabel-0-trusted.pem" --programs "$work/prog-release" --overlay "$work/model"
+run_why refuse 'production with the test keyring key in an X509 CERTIFICATE block' 'published test key' \
+  --production --keyring "$work/relabel-0-x509.pem" --programs "$work/prog-release" --overlay "$work/model"
+run_why refuse 'production with a fresh certificate and the test key as TRUSTED behind it' 'published test key' \
+  --production --keyring "$work/mixed-trusted.pem" --programs "$work/prog-release" --overlay "$work/model"
+run_why pass 'production with a fresh keyring certificate as TRUSTED CERTIFICATE' '' \
+  --production --keyring "$work/keyring-trusted.pem" --programs "$work/prog-release" --overlay "$work/model"
+run_why refuse 'production with a keyring that also holds a private key block' 'PEM block of type' \
+  --production --keyring "$work/with-key.pem" --programs "$work/prog-release" --overlay "$work/model"
+run_why refuse 'production with a keyring whose last block is never closed' 'never closed' \
+  --production --keyring "$work/unclosed.pem" --programs "$work/prog-release" --overlay "$work/model"
 run refuse 'production with a published key as Ed25519' \
   --production --keyring "$work/relabel-ed.pem" --programs "$work/prog-release"
 run refuse 'production with a fresh key beside a published one' \

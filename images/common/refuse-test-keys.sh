@@ -3,7 +3,8 @@
 # Refuses published test key material, by the keys themselves and never by their names (a test key relabelled is still
 # a test key). Exit 0 when nothing published was found, 1 with one line per finding on stderr, 2 for a wrong call.
 #
-#   refuse-test-keys.sh --keyring FILE     every certificate in a RAUC keyring (PEM); a file with none is refused
+#   refuse-test-keys.sh --keyring FILE     every certificate in a RAUC keyring (PEM: CERTIFICATE, TRUSTED CERTIFICATE,
+#                                          X509 CERTIFICATE blocks; any other block, or none, is refused)
 #   refuse-test-keys.sh --cert FILE        a bundle signer's certificate (PEM), the same way
 #   refuse-test-keys.sh --sg-update FILE   an updater binary: none of the published Ed25519 keys may be embedded
 #
@@ -46,7 +47,26 @@ published_ok() { # <file>
 }
 
 certs() { # <file>: refuses the published keys among its certificates; a file with no certificate is refused too
-  awk -v d="$work" '/-----BEGIN CERTIFICATE-----/{n++; f=d "/cert." n ".pem"} n && f {print > f} /-----END CERTIFICATE-----/{f=""}' "$1"
+  # Every PEM block, as OpenSSL reads a keyring (PEM_X509_INFO_read_bio: a line that starts the block, a carriage
+  # return at a line's end ignored): CERTIFICATE, TRUSTED CERTIFICATE and X509 CERTIFICATE are certificates and each one
+  # is checked; any other block (a key, a CRL, a type this script does not know) is refused, so that nothing in the
+  # file goes unchecked. A block that is never closed is refused as well.
+  tr -d '\r' < "$1" | awk -v d="$work" '
+    /^-----BEGIN [^-]*-----$/ {
+      if (f != "") { bad = "a block opened inside another"; exit }
+      t = substr($0, 12, length($0) - 16)
+      if (t != "CERTIFICATE" && t != "TRUSTED CERTIFICATE" && t != "X509 CERTIFICATE") { bad = "a PEM block of type \"" t "\""; exit }
+      n++; f = d "/cert." n ".pem"; e = "-----END " t "-----"
+    }
+    f != "" { print > f }
+    f != "" && $0 == e { close(f); f = "" }
+    END {
+      if (bad == "" && f != "") bad = "a PEM block that is never closed"
+      if (bad != "") { print bad > (d "/pem-refused"); exit 1 }
+    }' || {
+    echo "refuse-test-keys: $1 holds $(cat "$work/pem-refused" 2>/dev/null || echo "something that cannot be read"); only certificates are checked, so it is refused" >&2
+    exit 1
+  }
   if ! published_spki > "$work/published" || ! published_ok "$work/published"; then
     echo "refuse-test-keys: the published keys could not be derived; nothing is compared" >&2
     exit 1
@@ -56,19 +76,28 @@ certs() { # <file>: refuses the published keys among its certificates; a file wi
     [ -s "$c" ] || continue
     subject=$(openssl x509 -in "$c" -noout -subject 2>/dev/null) || { echo "refuse-test-keys: a certificate in $1 cannot be read" >&2; exit 1; }
     # A public key that cannot be exported is refused: an empty export would hash to the sha256 of nothing and pass
-    # as "not a published key". An EC key is compared in the uncompressed point form the published references are derived in: the same key with
-    # a compressed (or hybrid) point is the same key, and its encoding must not hide it. A key that is not EC (Ed25519)
-    # has one encoding and is exported as it is.
+    # as "not a published key". An EC key is compared as a named curve, in the uncompressed point form the published
+    # references are derived in: the same key with a compressed (or hybrid) point, or with its curve written out as
+    # explicit parameters, is the same key, and its encoding must not hide it. Ed25519 has one encoding.
     if ! openssl x509 -in "$c" -noout -pubkey > "$work/cert-pub.pem" 2>/dev/null || [ ! -s "$work/cert-pub.pem" ]; then
       : > "$work/cert-pub.der"
-    elif ! openssl ec -pubin -in "$work/cert-pub.pem" -conv_form uncompressed -outform DER > "$work/cert-pub.der" 2>/dev/null ||
-      [ ! -s "$work/cert-pub.der" ]; then
+    elif ! openssl ec -pubin -in "$work/cert-pub.pem" -param_enc named_curve -conv_form uncompressed -outform DER \
+        > "$work/cert-pub.der" 2>/dev/null || [ ! -s "$work/cert-pub.der" ]; then
       # Only an Ed25519 key may be exported as it is; any other key that cannot be put in the uncompressed form is
       # refused, never compared in a form that could hide it.
       if openssl pkey -pubin -in "$work/cert-pub.pem" -noout -text_pub 2>/dev/null | grep -q '^ED25519 Public-Key'; then
         openssl pkey -pubin -in "$work/cert-pub.pem" -outform DER > "$work/cert-pub.der" 2>/dev/null || : > "$work/cert-pub.der"
       else
         : > "$work/cert-pub.der"
+      fi
+    fi
+    # What is compared must be a named curve or Ed25519: a curve left as explicit parameters (one OpenSSL could not
+    # name), or anything that cannot be read back, could hide a published scalar and is refused.
+    if [ -s "$work/cert-pub.der" ]; then
+      shown=$(openssl pkey -pubin -inform DER -in "$work/cert-pub.der" -noout -text_pub 2>/dev/null) || shown=
+      if ! printf '%s\n' "$shown" | grep -q '^ED25519 Public-Key' && ! printf '%s\n' "$shown" | grep -q 'ASN1 OID: '; then
+        echo "refuse-test-keys: the key of a certificate in $1 ($subject) is not on a named curve nor Ed25519; refused" >&2
+        exit 1
       fi
     fi
     if [ ! -s "$work/cert-pub.der" ]; then
