@@ -84,6 +84,7 @@ typedef struct {
   int report_400;             /* this many reports get 400 */
   int running_slot_fails;     /* the platform cannot say which slot runs */
   int fail_trying_write;      /* storing trying fails, nothing written */
+  int marker_fault;           /* the switch marker cannot be read */
   int confirming_fault;       /* the mark file cannot be read */
   int fail_roll_back;         /* the rollback is refused this many times */
   int roll_back_lost;         /* every rollback gets no answer (and does nothing) */
@@ -158,7 +159,13 @@ static int f_write_values(void *c, const sg_upd_values *v) {
   w.have_values = 1;
   return 0;
 }
-static int f_read_marker(void *c, sg_upd_marker *m) { (void)c; if (!w.have_marker) return 1; *m = w.marker; return 0; }
+static int f_read_marker(void *c, sg_upd_marker *m) {
+  (void)c;
+  if (w.marker_fault) return -1;
+  if (!w.have_marker) return 1;
+  *m = w.marker;
+  return 0;
+}
 static int f_write_marker(void *c, const sg_upd_marker *m) { (void)c; step(); w.marker = *m; w.have_marker = 1; return 0; }
 static int f_remove_marker(void *c) { (void)c; step(); w.have_marker = 0; return 0; }
 static int f_read_confirming(void *c, int64_t *n, int *marked) {
@@ -1807,6 +1814,43 @@ static void round7(void) {
   CHECK_I(w.session.wait_counter[0], 12);
 }
 
+/* ---- round 8 ---- */
+
+/* The values gone with the switch marker still there (naming the running slot, or the other one): a fault, never a
+ * first start that could confirm an unverified trial image or drop lastFailed. */
+static void lost_values_with_marker(void) {
+  sg_upd_device d;
+  int other;
+  for (other = 0; other <= 1; other++) {
+    fresh_world();
+    w.have_values = 0;
+    w.have_marker = 1;
+    w.running = 1;
+    w.slot_counter[1] = 12;
+    snprintf(w.marker.slot, sizeof w.marker.slot, "%s", other ? "rootfs.0" : "rootfs.1");
+    w.marker.counter = 12;
+    w.hint = -1;
+    d = device();
+    CHECK_I(run1(&d), SG_UPD_FAULT);
+    CHECK(!w.have_values);
+  }
+  /* A marker that cannot be read is a fault too. */
+  fresh_world();
+  w.have_values = 0;
+  w.marker_fault = 1;
+  w.hint = -1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_FAULT);
+  CHECK(!w.have_values);
+  /* Neither values, mark nor marker: a first start, as before. */
+  fresh_world();
+  w.have_values = 0;
+  w.hint = -1;
+  d = device();
+  CHECK_I(run1(&d), SG_UPD_DONE);
+  CHECK_I(w.values.confirmed, 11);
+}
+
 int main(void) {
   key_of(&keys[0], "test-release-primary", "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg");
   key_of(&keys[1], "test-release-backup", "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc");
@@ -1840,6 +1884,7 @@ int main(void) {
   rollback_every_cut();
   hand_flash_after_rollback();
   round7();
+  lost_values_with_marker();
   printf("%d/%d checks passed\n", checked - failed, checked);
   return failed ? 1 : 0;
 }

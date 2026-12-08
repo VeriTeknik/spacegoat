@@ -138,11 +138,15 @@ static sg_upd_outcome start_up(const sg_upd_ops *ops, const sg_upd_device *dev, 
   if (r == 1) {
     int64_t c;
     int kind;
-    /* No values, but a mark file of this updater's (a rollback record above all): the device has been here before,
-     * and the values were lost. A fault, never a first start from the running image. */
+    /* No values, but a mark file of this updater's (a rollback record above all) or the switch marker, or one of them
+     * that cannot be read: the device has been here before, and the values were lost. A fault, never a first start
+     * from the running image (which could confirm an image on trial, or drop lastFailed). */
+    sg_upd_marker m;
     int mark = ops->read_confirming(ops->ctx, &c, &kind);
-    if (mark != 1) {
-      ops->log(ops->ctx, "the stored values are gone but a mark of this updater is there: nothing is guessed");
+    /* The switch marker too: it is only ever there while `trying` is (or was) stored. */
+    int marker = ops->read_marker(ops->ctx, &m);
+    if (mark != 1 || marker != 1) {
+      ops->log(ops->ctx, "the stored values are gone but a mark or the switch marker of this updater is there: nothing is guessed");
       return SG_UPD_FAULT;
     }
   }

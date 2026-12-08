@@ -151,7 +151,7 @@ A device keeps three values in storage that survives a restart:
 Each image knows its own counter: the counter of the release it was built as, or 0 for a build that is not a release.
 The signer signs only a manifest whose `counter` equals the counter embedded in the image the manifest describes; recognising a rollback depends on it.
 
-**First start.** A device that has no stored values stores `confirmed` as the counter of the image it runs, with `trying` and `lastFailed` empty.
+**First start.** A device that has no stored values stores `confirmed` as the counter of the image it runs, with `trying` and `lastFailed` empty. A device whose stored values are gone while a `switchedTo` marker, a `confirming` mark or a `rolled-back` record is there (or one of them cannot be read) is not at its first start: its values were lost, and it decides nothing until they are back.
 
 **An image put on by hand.** At every start with `trying` empty, a device whose running image's counter is greater than `confirmed`, and greater than `lastFailed` when that is set, stores `confirmed` as that counter (the device was flashed by hand) and empties `lastFailed`. An image whose counter is at or below `lastFailed` is never confirmed, by this rule or any other.
 When the running image's counter is lower, `confirmed` stays: a lower image reaches a device only by hand, and this rule never lowers `confirmed`.
