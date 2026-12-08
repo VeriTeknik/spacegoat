@@ -110,6 +110,7 @@ The signature is Ed25519 with the worker key over the UTF-8 bytes of:
   A signature over any other nonce, relay name or id fails.
 - Until the `hello` is verified the worker is not ready, and no frame of it but `hello` is read.
 - A worker id that already has a verified connection gets `error` `duplicate` on the new connection, which is then closed; the connection that was there first stays.
+  The worker treats `duplicate` like a lost connection and backs off as section 6 says, so an old connection that is half open (gone on the worker's side, not yet on the relay's) can hold it off for up to about 50 seconds: the next `ping` within 20 seconds, then its 30 seconds without a `pong`.
 
 ### 4.4 What the worker checks
 
@@ -128,10 +129,13 @@ The first check keeps one relay from passing on another's challenge; the form ch
 - Every frame is one WebSocket text message holding one JSON object with a field `t` that names the frame.
   The order of the fields does not matter; frames are not signed and need not be canonical.
 - The relay reads at most 1 MiB in one message from a worker.
-- The worker reads at most 4 MiB in one message from the relay; only `job_open` may be longer than 1 MiB.
-- Each limit is set in the WebSocket layer, so that a longer message is refused before it is read; the message is not read into memory first.
+- The worker reads at most 4 MiB in one message from the relay.
+- Each of these two limits is set in the WebSocket layer, so that a longer message is refused before it is read; the message is not read into memory first.
   A message over the limit closes the connection.
+- Only `job_open` may be longer than 1 MiB.
+  The WebSocket layer cannot see `t`, so the worker checks this after parsing: a message from the relay longer than 1 MiB whose `t` is not `job_open` is `bad_frame`.
 - A frame that is not JSON, has no `t`, or has a `t` its receiver does not know, makes the receiver send `error` `bad_frame` and close the connection.
+- So does a frame that is not valid from its sender at that point (a worker sending `job_open` or `cancel`, a second `hello`, a `ready` before `hello`), and a frame with a field missing or out of its form (`slots` of 9, a `job_close` without `usage`).
 - A `chunk`, `job_close` or `cancel` that names a job the receiver does not hold open (one that was cancelled or closed meanwhile) is ignored.
 
 ### 5.2 The frames
@@ -218,7 +222,7 @@ Every `job_open` is answered by exactly one `job_close`, after which the worker 
 | `bad_hello` | relay | The `hello` was missing, late, or did not verify |
 | `duplicate` | relay | The worker already has a connection (section 4.3) |
 | `revoked` | relay | The hub service no longer lists the worker as active |
-| `shutdown` | relay | The relay is stopping |
+| `shutdown` | relay | The relay is stopping, or could not read the worker's status (section 6) |
 
 A receiver treats a code it does not know as an error without a reason.
 A worker connects again after an error, waiting as after a lost connection (section 6), except after `revoked`: then it stops and says so.
@@ -230,7 +234,9 @@ A worker connects again after an error, waiting as after a lost connection (sect
 - A worker that has received nothing from the relay for 60 seconds closes the connection.
 - The relay asks the hub service for a connected worker's status every 60 seconds.
   When the worker is no longer active, the relay cancels its open jobs, sends `error` `revoked` and closes the connection.
-  Revoking a worker therefore stops its new and running jobs within 60 seconds.
+  A status the relay cannot read (the query fails, takes longer than its limit, or returns an answer the relay does not understand) counts as not active, but it is not a revocation: the relay cancels the worker's open jobs, sends `error` `shutdown` and closes the connection, and the worker connects again as after a lost connection.
+  `revoked` is sent only when the hub service answers that the worker is not active.
+  Revoking a worker therefore stops its new and running jobs within 60 seconds, whether or not the hub service can be reached.
 - A worker connects again after a lost connection: 10 seconds, doubling to 5 minutes, with a random addition of at most a quarter.
 - The relay keeps its connected workers in memory only.
   When it starts again, open jobs are lost and the workers connect again.
@@ -272,6 +278,7 @@ A worker takes a list only when:
 - `seq` is not lower than that of the list it holds already.
 
 A list it does not take changes nothing: the worker keeps the one it holds.
+The worker stores the highest `seq` it has taken in its state directory and keeps it across restarts, so that a restart does not let an older list in.
 
 From a list it has taken, a worker loads only a model whose `minMemoryBytes` fits its memory budget.
 It fetches the file from a short-lived address the hub service gives for that `sha256` (`GET /api/ops/workers/models/<sha256>/download`, signed the same way), checks the length against `bytes` and the SHA-256 against `sha256`, and deletes a file for which either does not match without loading it.
@@ -281,6 +288,8 @@ It fetches the file from a short-lived address the hub service gives for that `s
 - A prompt and its answer stay in the worker's memory only.
   A worker writes neither to disk nor to a log.
 - A worker logs at most a job's id, its duration, its token counts and its status.
+- The model runs in a child process (`llama-server`) that listens only on 127.0.0.1 or on a Unix socket, and requires a key the worker makes at random each time it starts it.
+  It is the only thing on the worker's computer that the worker makes listen.
 - The relay keeps no prompt and no answer, and logs neither; it reports to the hub service only the job's metadata (job, lease, worker, model, token counts, duration, status).
 
 ## 9. Vectors
