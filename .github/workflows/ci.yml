@@ -316,6 +316,32 @@ jobs:
       - run: cargo build --locked --release --target x86_64-unknown-linux-musl
       - run: cargo test --locked --target x86_64-unknown-linux-musl
 
+  worker:
+    name: Worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The toolchain is the one worker/rust-toolchain.toml names, the same as the hub's.
+      - run: rustup toolchain install
+      - run: cargo --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: worker
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      # The worker is a crate of its own, not a workspace member: nothing it does may change the hub's files, its
+      # Cargo.lock included. Run from the repository root, where the pathspec means the hub's directory.
+      - name: The hub's files are unchanged
+        working-directory: .
+        run: git diff --exit-code hub/
+
   deny:
     name: Dependency policy
     runs-on: ubuntu-latest
@@ -327,4 +353,8 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
         with:
           manifest-path: hub/Cargo.toml
+          command: check advisories licenses bans sources
+      - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
+        with:
+          manifest-path: worker/Cargo.toml
           command: check advisories licenses bans sources

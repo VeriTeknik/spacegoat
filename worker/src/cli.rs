@@ -1,0 +1,723 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The command line: `enroll`, `run`, `status`, `pause`, `drain`, `leave`.
+//!
+//! Every command takes `--state-dir DIR`; without it the state directory is `~/Library/Application
+//! Support/spacegoat-worker` on macOS, and `$XDG_STATE_HOME/spacegoat-worker` (or `~/.local/state/spacegoat-worker`)
+//! elsewhere. Every command checks it the same way, with the same words (`statedir::check`).
+//!
+//! - `enroll --base-url URL --relay URL [--accept-consent VERSION]`: shows the consent text and asks for it (or takes
+//!   `--accept-consent` naming the current version, for a run with no person at the keyboard), then creates the state
+//!   directory if it is missing, records the consent, makes the key if there is none (an existing key is kept, never
+//!   replaced) and records the two addresses. A consent already recorded for the current text is not asked again.
+//!   Pairing with the hub service follows in a later version; this one makes no network connection.
+//! - `run`: holds the lock and waits for SIGTERM or SIGINT (exit 0). It refuses a worker that is not enrolled, or
+//!   whose consent is to another text.
+//! - `status`: prints the state as JSON (see `status`); it changes nothing.
+//! - `pause [--off]`, `drain [--off]`: leave (or remove) the marker the running worker reads (`config` module).
+//! - `leave [--yes]`: asks, then deletes the key, the worker id, the downloaded models, the control marker and the
+//!   consent. It keeps `config.json` (two addresses, nothing secret) and the lock file. The hub service is not told:
+//!   the panel lists the worker until it is revoked there.
+//!
+//! Exit codes, decided in one place: 0 success; 1 the command ran and did not do it (no consent given, `leave` not
+//! confirmed, a file it could not write); 2 it could not start (usage, the state directory or a file of the worker's
+//! own in it, another worker holding the lock, a worker that is not enrolled). The private key is never printed, nor
+//! the content of any file.
+
+use std::ffi::OsString;
+use std::fmt::Display;
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use crate::config::{self, Config, Mode};
+use crate::consent;
+use crate::keystore::{self, FileKeyStore, KeyStoreError};
+use crate::statedir::{
+    self, Access, CONFIG_FILE, CONSENT_FILE, CONTROL_FILE, ID_FILE, KEY_FILE, MODELS_DIR, StateDirError,
+};
+
+pub const USAGE: &str = "usage: spacegoat-worker [-h] [--version] {enroll,run,status,pause,drain,leave} ...
+
+commands:
+  enroll --base-url URL --relay URL [--accept-consent VERSION]
+                    agree to what the worker shares, make its key and record where it connects
+  run               work until stopped (SIGTERM or SIGINT)
+  status            print where the worker stands, as JSON
+  pause [--off]     ask the running worker to take no new job (--off: take jobs again)
+  drain [--off]     ask it to finish its open jobs and stop (--off: withdraw the request)
+  leave [--yes]     delete the key, the worker id, the models and the consent
+
+every command takes --state-dir DIR (default: ~/Library/Application Support/spacegoat-worker on macOS,
+$XDG_STATE_HOME/spacegoat-worker or ~/.local/state/spacegoat-worker elsewhere)
+
+exit status: 0 success, 1 the command ran and did not do it, 2 it could not start
+";
+
+/// Success.
+pub const EXIT_OK: u8 = 0;
+/// The command ran and did not do what was asked.
+pub const EXIT_FAILED: u8 = 1;
+/// The command could not start.
+pub const EXIT_USAGE: u8 = 2;
+
+/// How often `run` looks at the stop flag.
+const STOP_POLL: Duration = Duration::from_millis(100);
+
+/// How a command line is run: by the binary (`run`), or by a test or an embedding program (`run_with`).
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// `run` returns once this is set; `run` (the function) sets it on SIGTERM and SIGINT.
+    pub stop: Arc<AtomicBool>,
+    /// The user the state directory must belong to; `None` is the user this process runs as. Tests set another to
+    /// see the refusal; the binary never does.
+    #[doc(hidden)]
+    pub expected_owner: Option<u32>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            expected_owner: None,
+        }
+    }
+}
+
+/// Run the command line `args` (without the program name), with SIGTERM and SIGINT handlers for `run`.
+pub fn run(
+    args: impl IntoIterator<Item = OsString>,
+    stdin: &mut dyn BufRead,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8 {
+    execute(args, stdin, stdout, stderr, Options::default(), true)
+}
+
+/// The same without signal handlers: `run` stops when `options.stop` is set.
+pub fn run_with(
+    args: impl IntoIterator<Item = OsString>,
+    stdin: &mut dyn BufRead,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    options: Options,
+) -> u8 {
+    execute(args, stdin, stdout, stderr, options, false)
+}
+
+/// Say why the command could not start; its exit code.
+fn could_not_start(stderr: &mut dyn Write, reason: impl Display) -> u8 {
+    let _ = writeln!(stderr, "{reason}");
+    EXIT_USAGE
+}
+
+/// Say why the command, once started, did not do it; its exit code.
+fn failed(stderr: &mut dyn Write, reason: impl Display) -> u8 {
+    let _ = writeln!(stderr, "{reason}");
+    EXIT_FAILED
+}
+
+/// Write `text` to standard output whole and flush it.
+fn emit(stdout: &mut dyn Write, text: &str) -> std::io::Result<()> {
+    stdout.write_all(text.as_bytes())?;
+    stdout.flush()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Help,
+    Version,
+    Enroll {
+        state_dir: PathBuf,
+        base_url: String,
+        relay: String,
+        accept_consent: Option<String>,
+    },
+    Run {
+        state_dir: PathBuf,
+    },
+    Status {
+        state_dir: PathBuf,
+    },
+    Control {
+        state_dir: PathBuf,
+        mode: Mode,
+        off: bool,
+    },
+    Leave {
+        state_dir: PathBuf,
+        yes: bool,
+    },
+}
+
+fn execute(
+    args: impl IntoIterator<Item = OsString>,
+    stdin: &mut dyn BufRead,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    options: Options,
+    signals: bool,
+) -> u8 {
+    let command = match parse(args, default_state_dir()) {
+        Ok(command) => command,
+        Err(reason) => return could_not_start(stderr, format!("{USAGE}spacegoat-worker: error: {reason}")),
+    };
+    let owner = options.expected_owner;
+    match command {
+        Command::Help => match emit(stdout, USAGE) {
+            Ok(()) => EXIT_OK,
+            Err(error) => failed(stderr, error),
+        },
+        Command::Version => match emit(stdout, concat!("spacegoat-worker ", env!("CARGO_PKG_VERSION"), "\n")) {
+            Ok(()) => EXIT_OK,
+            Err(error) => failed(stderr, error),
+        },
+        Command::Enroll {
+            state_dir,
+            base_url,
+            relay,
+            accept_consent,
+        } => {
+            let request = EnrollRequest {
+                state_dir: &state_dir,
+                base_url: &base_url,
+                relay: &relay,
+                accept_consent: accept_consent.as_deref(),
+                owner,
+            };
+            enroll(&request, stdin, stdout, stderr)
+        }
+        Command::Run { state_dir } => run_worker(&state_dir, owner, &options.stop, signals, stderr),
+        Command::Status { state_dir } => status(&state_dir, owner, stdout, stderr),
+        Command::Control { state_dir, mode, off } => control(&state_dir, mode, off, owner, stdout, stderr),
+        Command::Leave { state_dir, yes } => leave(&state_dir, yes, owner, stdin, stdout, stderr),
+    }
+}
+
+/// The state directory used without `--state-dir` (see the module); `None` when the environment names no home.
+fn default_state_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        return home.map(|home| home.join("Library/Application Support/spacegoat-worker"));
+    }
+    match std::env::var_os("XDG_STATE_HOME").filter(|dir| !dir.is_empty()) {
+        // The XDG rule: a relative path there is invalid and is ignored.
+        Some(dir) if Path::new(&dir).is_absolute() => Some(PathBuf::from(dir).join("spacegoat-worker")),
+        _ => home.map(|home| home.join(".local/state/spacegoat-worker")),
+    }
+}
+
+fn parse(args: impl IntoIterator<Item = OsString>, default_state_dir: Option<PathBuf>) -> Result<Command, String> {
+    let mut args = args
+        .into_iter()
+        .map(|arg| arg.into_string().map_err(|_| "arguments must be UTF-8 text".to_owned()))
+        .collect::<Result<Vec<String>, String>>()?
+        .into_iter();
+    let command = match args.next() {
+        None => return Err("a command is required (enroll, run, status, pause, drain or leave)".to_owned()),
+        Some(first) => first,
+    };
+    // What each command takes: the option names, and whether each takes a value.
+    let takes: &[(&str, bool)] = match command.as_str() {
+        "-h" | "--help" => return Ok(Command::Help),
+        "--version" => return Ok(Command::Version),
+        "enroll" => &[
+            ("--state-dir", true),
+            ("--base-url", true),
+            ("--relay", true),
+            ("--accept-consent", true),
+        ],
+        "run" | "status" => &[("--state-dir", true)],
+        "pause" | "drain" => &[("--state-dir", true), ("--off", false)],
+        "leave" => &[("--state-dir", true), ("--yes", false)],
+        other if other.starts_with('-') => return Err(format!("unknown option {}", shown(other))),
+        other => return Err(format!("unknown command {}", shown(other))),
+    };
+    let mut given: Vec<(&str, String)> = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "-h" || arg == "--help" {
+            return Ok(Command::Help);
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name.to_owned(), Some(value.to_owned())),
+            _ => (arg.clone(), None),
+        };
+        let Some((option, needs_value)) = takes.iter().find(|(known, _)| *known == name) else {
+            return Err(if name.starts_with('-') {
+                format!("unknown option {}", shown(&name))
+            } else {
+                format!("unexpected argument {}", shown(&name))
+            });
+        };
+        if given.iter().any(|(seen, _)| seen == option) {
+            return Err(format!("{option} is given twice"));
+        }
+        let value = match (needs_value, inline) {
+            (true, Some(value)) => value,
+            (true, None) => match args.next() {
+                Some(value) if !value.starts_with('-') => value,
+                _ => return Err(format!("{option} needs a value")),
+            },
+            (false, Some(_)) => return Err(format!("{option} takes no value")),
+            (false, None) => String::new(),
+        };
+        if *needs_value && value.is_empty() {
+            return Err(format!("{option} needs a value"));
+        }
+        given.push((option, value));
+    }
+    let value = |name: &str| {
+        given
+            .iter()
+            .find(|(seen, _)| *seen == name)
+            .map(|(_, value)| value.clone())
+    };
+    let required = |name: &str| value(name).ok_or_else(|| format!("{name} is required"));
+    let state_dir = match value("--state-dir") {
+        Some(dir) => PathBuf::from(dir),
+        None => default_state_dir.ok_or("--state-dir is required: HOME is not set")?,
+    };
+    Ok(match command.as_str() {
+        "enroll" => Command::Enroll {
+            state_dir,
+            base_url: required("--base-url")?,
+            relay: required("--relay")?,
+            accept_consent: value("--accept-consent"),
+        },
+        "run" => Command::Run { state_dir },
+        "status" => Command::Status { state_dir },
+        "pause" | "drain" => Command::Control {
+            state_dir,
+            mode: if command == "pause" { Mode::Pause } else { Mode::Drain },
+            off: value("--off").is_some(),
+        },
+        _ => Command::Leave {
+            state_dir,
+            yes: value("--yes").is_some(),
+        },
+    })
+}
+
+/// An argument as an error may repeat it: plain printable text of reasonable length, or nothing.
+fn shown(arg: &str) -> String {
+    if arg.len() <= 64 && arg.bytes().all(|b| b.is_ascii_graphic()) {
+        arg.to_owned()
+    } else {
+        "(not shown)".to_owned()
+    }
+}
+
+/// Ask a yes-or-no question on `stdout` and read one line from `stdin`: only `y` or `yes` is a yes, and the end of
+/// input is a no.
+fn ask(question: &str, stdin: &mut dyn BufRead, stdout: &mut dyn Write) -> bool {
+    if emit(stdout, question).is_err() {
+        return false;
+    }
+    let mut answer = String::new();
+    match stdin.read_line(&mut answer) {
+        Ok(_) => consent::is_yes(&answer),
+        Err(_) => false,
+    }
+}
+
+struct EnrollRequest<'a> {
+    state_dir: &'a Path,
+    base_url: &'a str,
+    relay: &'a str,
+    accept_consent: Option<&'a str>,
+    owner: Option<u32>,
+}
+
+fn enroll(request: &EnrollRequest<'_>, stdin: &mut dyn BufRead, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
+    let (state_dir, owner) = (request.state_dir, request.owner);
+    let config = match Config::new(request.base_url, request.relay) {
+        Ok(config) => config,
+        Err(reason) => return could_not_start(stderr, format!("{USAGE}spacegoat-worker: error: {reason}")),
+    };
+    // A directory that is there is judged before anything is asked or written: a refusal must not follow a consent.
+    let exists = std::fs::symlink_metadata(state_dir).is_ok();
+    if exists && let Err(error) = statedir::check(state_dir, Access::Write, owner) {
+        return could_not_start(stderr, error);
+    }
+    let recorded = if exists {
+        match consent::read(&state_dir.join(CONSENT_FILE)) {
+            Ok(found) => found.filter(consent::Consent::is_current),
+            // A record this version cannot read is asked for again and written anew.
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+
+    if recorded.is_none() {
+        let text = consent::text(&config.base_url, &config.relay);
+        if let Err(error) = emit(stdout, &text) {
+            return failed(
+                stderr,
+                format!("the consent text could not be shown ({error}); no key was made"),
+            );
+        }
+        let accepted = match request.accept_consent {
+            Some(version) if version == consent::VERSION => true,
+            Some(version) => {
+                return failed(
+                    stderr,
+                    format!(
+                        "--accept-consent {} is not the text shown, which is version {}; no key was made",
+                        shown(version),
+                        consent::VERSION
+                    ),
+                );
+            }
+            None => ask(
+                &format!("\nDo you agree to consent text {}? [y/N] ", consent::VERSION),
+                stdin,
+                stdout,
+            ),
+        };
+        if !accepted {
+            return failed(stderr, "consent not given; no key was made");
+        }
+    }
+
+    if let Err(error) = statedir::create_if_missing(state_dir) {
+        return failed(
+            stderr,
+            format!("state directory {}: cannot be created: {error}", state_dir.display()),
+        );
+    }
+    if let Err(error) = statedir::check(state_dir, Access::Write, owner) {
+        return could_not_start(stderr, error);
+    }
+    let _lock = match statedir::lock(state_dir) {
+        Ok(lock) => lock,
+        Err(error) => return could_not_start(stderr, error),
+    };
+    // The consent is recorded before the key exists: a key never sits in a state directory without it. It is read
+    // again under the lock, since what was read before it may have been deleted meanwhile (a `leave` that held the
+    // lock): a consent seen then is not a consent now, and only one given in this invocation is recorded.
+    let accepted_now = recorded.is_none();
+    let current = matches!(consent::read(&state_dir.join(CONSENT_FILE)), Ok(Some(found)) if found.is_current());
+    if !current {
+        if !accepted_now {
+            return failed(stderr, "the consent was withdrawn meanwhile; no key was made");
+        }
+        if let Err(error) = consent::record(&state_dir.join(CONSENT_FILE)) {
+            return failed(stderr, format!("{error}; no key was made"));
+        }
+    }
+    let store = FileKeyStore::new(state_dir.join(KEY_FILE));
+    if !store.exists() {
+        match store.create() {
+            // Made meanwhile: kept, as any existing key is.
+            Ok(()) | Err(KeyStoreError::AlreadyExists(_)) => {}
+            Err(error) => return failed(stderr, error),
+        }
+    }
+    let key = match store.load() {
+        Ok(key) => key,
+        Err(error) => return could_not_start(stderr, error),
+    };
+    if let Err(error) = config.write(&state_dir.join(CONFIG_FILE)) {
+        return failed(stderr, error);
+    }
+    let paired = matches!(config::read_worker_id(&state_dir.join(ID_FILE)), Ok(Some(_)));
+    let next = if paired {
+        "paired already; `run` starts it"
+    } else {
+        "not paired yet: pairing with the panel comes in a later version of this program"
+    };
+    let report = format!(
+        "\nkey id:      {}\npublic key:  {}\nfingerprint: {}\n{next}\n",
+        keystore::KEY_ID,
+        keystore::public_key_text(&key),
+        keystore::fingerprint(&key),
+    );
+    match emit(stdout, &report) {
+        Ok(()) => EXIT_OK,
+        Err(error) => failed(
+            stderr,
+            format!("the worker was enrolled; its output could not be written: {error}"),
+        ),
+    }
+}
+
+fn run_worker(
+    state_dir: &Path,
+    owner: Option<u32>,
+    stop: &Arc<AtomicBool>,
+    signals: bool,
+    stderr: &mut dyn Write,
+) -> u8 {
+    if let Err(error) = statedir::check(state_dir, Access::Write, owner) {
+        return could_not_start(stderr, error);
+    }
+    let _lock = match statedir::lock(state_dir) {
+        Ok(lock) => lock,
+        Err(error) => return could_not_start(stderr, error),
+    };
+    if let Err(error) = statedir::remove_leftover_temporaries(state_dir) {
+        return could_not_start(stderr, StateDirError::Io(state_dir.to_path_buf(), error));
+    }
+    let not_enrolled = |why: &str| format!("{why}; run `spacegoat-worker enroll` first");
+    match consent::read(&state_dir.join(CONSENT_FILE)) {
+        Ok(Some(found)) if found.is_current() => {}
+        Ok(Some(_)) => {
+            return could_not_start(
+                stderr,
+                not_enrolled("the consent recorded is to another version of the text; it must be given again"),
+            );
+        }
+        Ok(None) => return could_not_start(stderr, not_enrolled("not enrolled: no consent is recorded")),
+        Err(error) => return could_not_start(stderr, not_enrolled(&error.to_string())),
+    }
+    let key = match FileKeyStore::new(state_dir.join(KEY_FILE)).load() {
+        Ok(key) => key,
+        Err(KeyStoreError::NoKey(_)) => return could_not_start(stderr, not_enrolled("not enrolled: no key")),
+        Err(error) => return could_not_start(stderr, error),
+    };
+    match Config::read(&state_dir.join(CONFIG_FILE)) {
+        Ok(Some(_)) => {}
+        Ok(None) => return could_not_start(stderr, not_enrolled("not enrolled: no addresses are recorded")),
+        Err(error) => return could_not_start(stderr, error),
+    }
+    if signals {
+        for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+            if let Err(error) = signal_hook::flag::register(signal, Arc::clone(stop)) {
+                return failed(stderr, format!("cannot handle signals: {error}"));
+            }
+        }
+    }
+    // The line a supervisor (and the tests) wait for: the lock is held from here on.
+    let _ = writeln!(
+        stderr,
+        "running: {} {}; waiting for a signal (this version does not connect yet)",
+        keystore::KEY_ID,
+        keystore::public_key_text(&key)
+    );
+    let _ = stderr.flush();
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(STOP_POLL);
+    }
+    let _ = writeln!(stderr, "stopped");
+    EXIT_OK
+}
+
+/// `status` prints one JSON object, these fields in this order:
+///
+/// | Field | What it says |
+/// |---|---|
+/// | `enrolled` | Whether a key is there and a consent to the current text is recorded |
+/// | `workerId` | The id the hub service gave at pairing, or `null` |
+/// | `keyId`, `publicKey`, `fingerprint` | The key's id, public half and fingerprint, or `null` without a key |
+/// | `consent` | The version of the text consented to, or `null` |
+/// | `baseUrl`, `relay` | The addresses `enroll` recorded, or `null` |
+/// | `control` | `pause` or `drain` while one is asked of the worker, otherwise `null` |
+/// | `running` | Whether a worker holds the state directory's lock now |
+///
+/// It never prints the private key. It refuses what `run` refuses about the state directory (exit 2), and a file of
+/// the worker's own it cannot read; a directory that is fine but holds nothing gives a status of nothing. It writes
+/// nothing but the moment's file that tells it which user it runs as.
+fn status(state_dir: &Path, owner: Option<u32>, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
+    if let Err(error) = statedir::check(state_dir, Access::Read, owner) {
+        return could_not_start(stderr, error);
+    }
+    let key = match FileKeyStore::new(state_dir.join(KEY_FILE)).load() {
+        Ok(key) => Some(key),
+        Err(KeyStoreError::NoKey(_)) => None,
+        Err(error) => return could_not_start(stderr, error),
+    };
+    let consent = match consent::read(&state_dir.join(CONSENT_FILE)) {
+        Ok(found) => found,
+        Err(error) => return could_not_start(stderr, error),
+    };
+    let worker_id = match config::read_worker_id(&state_dir.join(ID_FILE)) {
+        Ok(found) => found,
+        Err(error) => return could_not_start(stderr, error),
+    };
+    let config = match Config::read(&state_dir.join(CONFIG_FILE)) {
+        Ok(found) => found,
+        Err(error) => return could_not_start(stderr, error),
+    };
+    let control = match config::read_control(&state_dir.join(CONTROL_FILE)) {
+        Ok(found) => found,
+        Err(error) => return could_not_start(stderr, error),
+    };
+    let running = match statedir::is_locked(state_dir) {
+        Ok(running) => running,
+        Err(error) => return could_not_start(stderr, error),
+    };
+    let enrolled = key.is_some() && consent.as_ref().is_some_and(consent::Consent::is_current);
+    let text = |value: Option<String>| value.map_or(serde_json::Value::Null, serde_json::Value::String);
+    // serde_json's map orders its keys; the order here is fixed by hand.
+    let fields: [(&str, serde_json::Value); 10] = [
+        ("enrolled", enrolled.into()),
+        ("workerId", text(worker_id)),
+        ("keyId", text(key.as_ref().map(|_| keystore::KEY_ID.to_owned()))),
+        ("publicKey", text(key.as_ref().map(keystore::public_key_text))),
+        ("fingerprint", text(key.as_ref().map(keystore::fingerprint))),
+        ("consent", text(consent.map(|c| c.version))),
+        ("baseUrl", text(config.as_ref().map(|c| c.base_url.clone()))),
+        ("relay", text(config.map(|c| c.relay))),
+        ("control", text(control.map(|m| m.as_str().to_owned()))),
+        ("running", running.into()),
+    ];
+    let body: Vec<String> = fields
+        .iter()
+        .map(|(name, value)| format!("\"{name}\":{value}"))
+        .collect();
+    match emit(stdout, &format!("{{{}}}\n", body.join(","))) {
+        Ok(()) => EXIT_OK,
+        Err(error) => failed(
+            stderr,
+            format!("nothing was changed; the status could not be written: {error}"),
+        ),
+    }
+}
+
+fn control(
+    state_dir: &Path,
+    mode: Mode,
+    off: bool,
+    owner: Option<u32>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8 {
+    if let Err(error) = statedir::check(state_dir, Access::Write, owner) {
+        return could_not_start(stderr, error);
+    }
+    let path = state_dir.join(CONTROL_FILE);
+    // No lock: the running worker holds it, and the marker is for that worker to read.
+    let said = if off {
+        match config::read_control(&path) {
+            Ok(Some(found)) if found != mode => {
+                return failed(
+                    stderr,
+                    format!(
+                        "the worker was asked to {}, not to {}; nothing was changed",
+                        found.as_str(),
+                        mode.as_str()
+                    ),
+                );
+            }
+            Ok(_) => {}
+            Err(error) => return could_not_start(stderr, error),
+        }
+        match config::remove_control(&path) {
+            Ok(true) => format!("{} withdrawn\n", mode.as_str()),
+            Ok(false) => format!("no {} was asked; nothing was changed\n", mode.as_str()),
+            Err(error) => return failed(stderr, error),
+        }
+    } else {
+        if let Err(error) = config::write_control(&path, mode) {
+            return failed(stderr, error);
+        }
+        format!("{} asked of the worker\n", mode.as_str())
+    };
+    match emit(stdout, &said) {
+        Ok(()) => EXIT_OK,
+        Err(error) => failed(stderr, format!("done; its output could not be written: {error}")),
+    }
+}
+
+fn leave(
+    state_dir: &Path,
+    yes: bool,
+    owner: Option<u32>,
+    stdin: &mut dyn BufRead,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8 {
+    if let Err(error) = statedir::check(state_dir, Access::Write, owner) {
+        return could_not_start(stderr, error);
+    }
+    let _lock = match statedir::lock(state_dir) {
+        Ok(lock) => lock,
+        Err(error) => return could_not_start(stderr, error),
+    };
+    if !yes
+        && !ask(
+            "This deletes the worker's key, its id, its models and the consent from this computer. \
+             The key cannot be recovered. Leave? [y/N] ",
+            stdin,
+            stdout,
+        )
+    {
+        return failed(stderr, "not confirmed; nothing was deleted");
+    }
+    // The key first: once it is gone, the worker cannot act as itself, whatever else fails. The consent last: a key
+    // never stays behind without it.
+    for name in [KEY_FILE, ID_FILE, CONTROL_FILE] {
+        if let Err(error) = crate::fsutil::remove_own_file(&state_dir.join(name)) {
+            return failed(stderr, format!("{name}: {error}"));
+        }
+    }
+    if let Err(error) = remove_models(&state_dir.join(MODELS_DIR)) {
+        return failed(stderr, format!("{MODELS_DIR}: {error}"));
+    }
+    if let Err(error) = crate::fsutil::remove_own_file(&state_dir.join(CONSENT_FILE)) {
+        return failed(stderr, format!("{CONSENT_FILE}: {error}"));
+    }
+    if let Err(error) = crate::fsutil::fsync_directory(state_dir) {
+        return failed(stderr, format!("state directory {}: {error}", state_dir.display()));
+    }
+    match emit(
+        stdout,
+        "left: the key, the worker id, the models and the consent are deleted; the panel lists this worker until \
+         it is revoked there\n",
+    ) {
+        Ok(()) => EXIT_OK,
+        Err(error) => failed(
+            stderr,
+            format!("the worker left; its output could not be written: {error}"),
+        ),
+    }
+}
+
+/// Delete the models directory and all in it. A symbolic link under that name is removed itself; what it points to
+/// is never touched.
+fn remove_models(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+        Ok(meta) if meta.file_type().is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(args: &[&str]) -> Result<Command, String> {
+        parse(args.iter().map(OsString::from), Some(PathBuf::from("/home/x/state")))
+    }
+
+    #[test]
+    fn the_state_directory_defaults_when_not_given() {
+        assert_eq!(
+            parsed(&["run"]),
+            Ok(Command::Run {
+                state_dir: PathBuf::from("/home/x/state")
+            })
+        );
+        assert_eq!(
+            parse(["run"].map(OsString::from), None),
+            Err("--state-dir is required: HOME is not set".to_owned())
+        );
+    }
+
+    #[test]
+    fn options_take_their_value_inline_or_next_and_never_twice() {
+        assert!(matches!(
+            parsed(&["enroll", "--base-url=https://p", "--relay", "wss://r"]),
+            Ok(Command::Enroll { .. })
+        ));
+        assert!(parsed(&["pause", "--off=1"]).is_err());
+        assert!(parsed(&["run", "--state-dir", "a", "--state-dir", "b"]).is_err());
+        assert!(parsed(&["leave", "extra"]).is_err());
+    }
+}

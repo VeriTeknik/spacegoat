@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What `enroll` was told (`config.json`), what `pause` and `drain` ask of the running worker (`control.json`), and the
+//! `workerId` the hub service gave at pairing (`worker.id`).
+//!
+//! `config.json` is `{"version": 1, "baseUrl": "https://panel", "relay": "wss://relay"}`: the panel's origin, where
+//! pairing and the model list are asked for, and the relay's origin, whose `/v1/worker/connect` the worker connects to
+//! (`spec/worker.md` sections 3 and 4.1). Both are origins only: no path, query, fragment or credentials, since the
+//! request path is part of what is signed. `https` and `wss` only; plain `http` and `ws` only for this very machine
+//! (`127.0.0.1` or `[::1]`), for development and tests, as the hub agent allows.
+//!
+//! `control.json` is `{"version": 1, "mode": "pause" | "drain", "since": <UTC text>}`. It is a request the running
+//! worker reads (from the relay client on): `pause` takes no new job and keeps the connection; `drain` takes no new
+//! job, lets the open ones finish and then stops `run`. `pause --off` and `drain --off` remove the marker, and the
+//! worker that stopped after a drain removes it when it starts again. `run` in this version holds the lock and waits
+//! for a signal; it does not act on the marker yet.
+
+use std::fmt;
+use std::fs::OpenOptions;
+use std::io::{self, Read};
+use std::net::Ipv6Addr;
+use std::path::Path;
+
+use crate::fsutil::{open_regular, remove_own_file, write_own_file};
+
+/// The format of `config.json` and `control.json`.
+pub const FORMAT_VERSION: u64 = 1;
+
+/// The largest file of this module that is read.
+const MAX_FILE: u64 = 4096;
+
+/// The hosts plain `http` and `ws` are allowed to.
+const LOCAL_HOSTS: [&str; 2] = ["127.0.0.1", "::1"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub base_url: String,
+    pub relay: String,
+}
+
+/// Why a file of this module could not be read or written, with its name.
+#[derive(Debug)]
+pub struct FileError(pub &'static str, pub io::Error);
+
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.0, self.1)
+    }
+}
+
+impl std::error::Error for FileError {}
+
+fn read_small(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let file = match open_regular(path, OpenOptions::new().read(true)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut text = Vec::new();
+    file.take(MAX_FILE).read_to_end(&mut text)?;
+    Ok(Some(text))
+}
+
+fn invalid(what: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what)
+}
+
+/// A JSON object of format `FORMAT_VERSION`; a newer or unknown format is refused, never read as something else.
+fn object_of(text: &[u8], what: &'static str) -> io::Result<serde_json::Map<String, serde_json::Value>> {
+    let value: serde_json::Value = serde_json::from_slice(text).map_err(|_| invalid(what))?;
+    let serde_json::Value::Object(object) = value else {
+        return Err(invalid(what));
+    };
+    match object.get("version").and_then(serde_json::Value::as_u64) {
+        Some(FORMAT_VERSION) => Ok(object),
+        Some(_) => Err(invalid("written by another version of this program")),
+        None => Err(invalid(what)),
+    }
+}
+
+impl Config {
+    /// The two addresses, checked (see the module).
+    pub fn new(base_url: &str, relay: &str) -> Result<Self, String> {
+        Ok(Self {
+            base_url: origin(base_url, "https", "http").map_err(|why| format!("--base-url: {why}"))?,
+            relay: origin(relay, "wss", "ws").map_err(|why| format!("--relay: {why}"))?,
+        })
+    }
+
+    pub fn read(path: &Path) -> Result<Option<Self>, FileError> {
+        let error = |e| FileError(crate::statedir::CONFIG_FILE, e);
+        let Some(text) = read_small(path).map_err(error)? else {
+            return Ok(None);
+        };
+        let object = object_of(&text, "not a worker configuration").map_err(error)?;
+        let field = |name: &str| object.get(name).and_then(serde_json::Value::as_str);
+        match (field("baseUrl"), field("relay")) {
+            (Some(base_url), Some(relay)) => Self::new(base_url, relay)
+                .map(Some)
+                .map_err(|why| error(io::Error::new(io::ErrorKind::InvalidData, why))),
+            _ => Err(error(invalid("not a worker configuration"))),
+        }
+    }
+
+    pub fn write(&self, path: &Path) -> Result<(), FileError> {
+        let body = serde_json::json!({ "version": FORMAT_VERSION, "baseUrl": self.base_url, "relay": self.relay });
+        write_own_file(path, format!("{body}\n").as_bytes()).map_err(|e| FileError(crate::statedir::CONFIG_FILE, e))
+    }
+}
+
+/// `scheme://host[:port]` with the scheme and host in lowercase, or why `url` is not one. `secure` is the scheme
+/// required; `local` the plain one allowed for this very machine only.
+fn origin(url: &str, secure: &str, local: &str) -> Result<String, &'static str> {
+    let (scheme, rest) = url.split_once("://").ok_or("not a URL")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != secure && scheme != local {
+        return Err(if secure == "https" {
+            "must be https"
+        } else {
+            "must be wss"
+        });
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    if !tail.is_empty() && tail != "/" {
+        return Err("an origin only: no path, query or fragment");
+    }
+    if authority.contains('@') {
+        return Err("an origin only: no credentials");
+    }
+    let (host, port) = split_host_port(authority)?;
+    let host = host.to_ascii_lowercase();
+    if scheme == local && !LOCAL_HOSTS.contains(&host.as_str()) {
+        return Err(if secure == "https" {
+            "must be https (http only for 127.0.0.1 or [::1])"
+        } else {
+            "must be wss (ws only for 127.0.0.1 or [::1])"
+        });
+    }
+    let name = if host.contains(':') { format!("[{host}]") } else { host };
+    Ok(match port {
+        Some(port) => format!("{scheme}://{name}:{port}"),
+        None => format!("{scheme}://{name}"),
+    })
+}
+
+/// The host (an IPv6 address without its brackets) and the port, if one is given.
+fn split_host_port(authority: &str) -> Result<(&str, Option<u16>), &'static str> {
+    let (host, port) = if let Some(inside) = authority.strip_prefix('[') {
+        let (address, after) = inside.split_once(']').ok_or("unclosed IPv6 address")?;
+        address.parse::<Ipv6Addr>().map_err(|_| "not an IPv6 address")?;
+        let port = match after {
+            "" => None,
+            _ => Some(after.strip_prefix(':').ok_or("malformed port")?),
+        };
+        (address, port)
+    } else {
+        let (host, port) = match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        };
+        let label = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'.';
+        if host.is_empty() || !host.bytes().all(label) {
+            return Err("no host, or not a host name");
+        }
+        (host, port)
+    };
+    let port = match port {
+        None => None,
+        Some(digits) => {
+            if digits.is_empty() || digits.len() > 5 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("malformed port");
+            }
+            match digits.parse::<u16>() {
+                Ok(port) if port > 0 => Some(port),
+                _ => return Err("malformed port"),
+            }
+        }
+    };
+    Ok((host, port))
+}
+
+/// What the owner asked of the running worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Pause,
+    Drain,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::Drain => "drain",
+        }
+    }
+}
+
+/// The marker `pause` and `drain` leave: what was asked, and since when.
+pub fn read_control(path: &Path) -> Result<Option<Mode>, FileError> {
+    let error = |e| FileError(crate::statedir::CONTROL_FILE, e);
+    let Some(text) = read_small(path).map_err(error)? else {
+        return Ok(None);
+    };
+    let object = object_of(&text, "not a control marker").map_err(error)?;
+    match object.get("mode").and_then(serde_json::Value::as_str) {
+        Some("pause") => Ok(Some(Mode::Pause)),
+        Some("drain") => Ok(Some(Mode::Drain)),
+        _ => Err(error(invalid("not a control marker"))),
+    }
+}
+
+pub fn write_control(path: &Path, mode: Mode) -> Result<(), FileError> {
+    let body = serde_json::json!({
+        "version": FORMAT_VERSION,
+        "mode": mode.as_str(),
+        "since": crate::consent::utc_now_text(),
+    });
+    write_own_file(path, format!("{body}\n").as_bytes()).map_err(|e| FileError(crate::statedir::CONTROL_FILE, e))
+}
+
+pub fn remove_control(path: &Path) -> Result<bool, FileError> {
+    remove_own_file(path).map_err(|e| FileError(crate::statedir::CONTROL_FILE, e))
+}
+
+/// The `workerId` pairing recorded: a lowercase UUID on one line.
+pub fn read_worker_id(path: &Path) -> Result<Option<String>, FileError> {
+    let error = |e| FileError(crate::statedir::ID_FILE, e);
+    let Some(text) = read_small(path).map_err(error)? else {
+        return Ok(None);
+    };
+    let id = text.strip_suffix(b"\n").unwrap_or(&text);
+    match std::str::from_utf8(id) {
+        Ok(id) if is_lowercase_uuid(id) => Ok(Some(id.to_owned())),
+        _ => Err(error(invalid("not a worker id"))),
+    }
+}
+
+/// `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` in lowercase hexadecimal.
+pub fn is_lowercase_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_origin_is_kept_in_lowercase_and_nothing_else_is_taken() {
+        assert_eq!(
+            origin("HTTPS://Panel.Example/", "https", "http"),
+            Ok("https://panel.example".to_owned())
+        );
+        assert_eq!(
+            origin("wss://relay.example:8443", "wss", "ws"),
+            Ok("wss://relay.example:8443".to_owned())
+        );
+        assert_eq!(origin("ws://[::1]:9000", "wss", "ws"), Ok("ws://[::1]:9000".to_owned()));
+        for refused in [
+            "http://127.0.0.1.evil.example",
+            "https://panel.example?x",
+            "https://panel.example:0",
+            "https://panel.example:65536",
+            "https://",
+            "panel.example",
+        ] {
+            assert!(origin(refused, "https", "http").is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_worker_id_is_a_lowercase_uuid() {
+        assert!(is_lowercase_uuid("00000000-0000-4000-8000-000000000002"));
+        assert!(!is_lowercase_uuid("00000000-0000-4000-8000-00000000000A"));
+        assert!(!is_lowercase_uuid("00000000000040008000000000000002"));
+    }
+}
