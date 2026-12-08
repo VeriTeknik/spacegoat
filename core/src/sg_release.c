@@ -185,7 +185,8 @@ static int fe_odd(const fe a) {
 typedef struct { fe x, y, z, t; } point;
 
 /* The constants of RFC 8032 section 5.1: d = -121665 / 121666, 2d, sqrt(-1) = 2^((p - 1) / 4), and B (y = 4/5, x
- * even). They are written out below as bytes; sg_release_curve_selftest derives each again and compares. */
+ * even). They are written out below as bytes; sg_release_curve_selftest derives each again from its definition and
+ * compares. */
 typedef struct { fe d, d2, sqrt_m1; point base; } curve;
 
 static void point_neutral(point *p) {
@@ -295,20 +296,32 @@ static const uint8_t CONST_BASE[32] = {0x58, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
                                        0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66};
 
 /* Unpacking only: no exponentiation, and nothing that can fail. */
-static void curve_init(curve *k) {
-  fe_unpack(k->d, CONST_D);
-  fe_unpack(k->d2, CONST_D2);
-  fe_unpack(k->sqrt_m1, CONST_SQRT_M1);
-  fe_unpack(k->base.x, CONST_BASE_X);
-  fe_unpack(k->base.y, CONST_BASE);
+static void curve_unpack(curve *k, const uint8_t d[32], const uint8_t d2[32], const uint8_t sqrt_m1[32],
+                         const uint8_t base_x[32], const uint8_t base[32]) {
+  fe_unpack(k->d, d);
+  fe_unpack(k->d2, d2);
+  fe_unpack(k->sqrt_m1, sqrt_m1);
+  fe_unpack(k->base.x, base_x);
+  fe_unpack(k->base.y, base);
   fe_set(k->base.z, 1);
   fe_mul(k->base.t, k->base.x, k->base.y);
 }
 
-int sg_release_curve_selftest(void) {
+static void curve_init(curve *k) { curve_unpack(k, CONST_D, CONST_D2, CONST_SQRT_M1, CONST_BASE_X, CONST_BASE); }
+
+void sg_release_curve_written(sg_release_curve_bytes *out) {
+  memcpy(out->d, CONST_D, 32);
+  memcpy(out->d2, CONST_D2, 32);
+  memcpy(out->sqrt_m1, CONST_SQRT_M1, 32);
+  memcpy(out->base_x, CONST_BASE_X, 32);
+  memcpy(out->base, CONST_BASE, 32);
+}
+
+int sg_release_curve_check(const sg_release_curve_bytes *b) {
   curve written, derived;
-  fe num, den, two, minus_one, sq;
-  curve_init(&written);
+  fe num, den, two, minus_one, sq, y;
+  uint8_t y_bytes[32];
+  curve_unpack(&written, b->d, b->d2, b->sqrt_m1, b->base_x, b->base);
   fe_set(num, 121665);
   fe_neg(num, num);
   fe_set(den, 121666);
@@ -317,14 +330,25 @@ int sg_release_curve_selftest(void) {
   fe_add(derived.d2, derived.d, derived.d);
   fe_set(two, 2);
   fe_pow(derived.sqrt_m1, two, EXP_SQRT_M1);
-  /* B decoded from its encoding with the derived constants. */
-  if (!point_decode(&derived.base, CONST_BASE, &derived)) return 0;
+  /* B from its definition, y = 4/5 with x even, decoded with the derived constants: nothing taken from `b`. */
+  fe_set(num, 4);
+  fe_set(den, 5);
+  fe_pow(den, den, EXP_INV);
+  fe_mul(y, num, den);
+  fe_pack(y_bytes, y); /* below p, so its top bit, the sign of x, is 0 */
+  if (!point_decode(&derived.base, y_bytes, &derived)) return 0;
   fe_set(minus_one, 1);
   fe_neg(minus_one, minus_one);
   fe_mul(sq, derived.sqrt_m1, derived.sqrt_m1);
   return fe_equal(sq, minus_one) && fe_equal(written.d, derived.d) && fe_equal(written.d2, derived.d2) &&
          fe_equal(written.sqrt_m1, derived.sqrt_m1) && fe_equal(written.base.x, derived.base.x) &&
          fe_equal(written.base.y, derived.base.y) && fe_equal(written.base.t, derived.base.t);
+}
+
+int sg_release_curve_selftest(void) {
+  sg_release_curve_bytes b;
+  sg_release_curve_written(&b);
+  return sg_release_curve_check(&b);
 }
 
 /* The group order L = 2^252 + 27742317777372353535851937790883648493, little endian. */
@@ -406,23 +430,28 @@ static int b64url_value(char ch) {
   return -1;
 }
 
-/* 86 characters of base64url in their canonical spelling (the four unused low bits of the last are zero): 64 bytes. */
-static int decode_signature(const char *s, uint8_t out[64]) {
+/* `chars` characters of base64url in their canonical spelling (the unused low bits of the last are zero): `bytes`
+ * bytes. `s` holds at least `chars` characters. */
+static int decode_b64url(const char *s, int chars, uint8_t *out, int bytes) {
   uint32_t acc = 0;
   int bits = 0, i, n = 0;
-  for (i = 0; i < 86; i++) {
+  for (i = 0; i < chars; i++) {
     int v = b64url_value(s[i]);
     if (v < 0) return 0;
     acc = (acc << 6) | (uint32_t)v;
     bits += 6;
     if (bits >= 8) {
       bits -= 8;
+      if (n == bytes) return 0;
       out[n++] = (uint8_t)(acc >> bits);
       acc &= (1u << bits) - 1u;
     }
   }
-  return n == 64 && bits == 4 && acc == 0;
+  return n == bytes && bits < 6 && acc == 0;
 }
+
+/* 86 characters: 64 bytes. */
+static int decode_signature(const char *s, uint8_t out[64]) { return decode_b64url(s, 86, out, 64); }
 
 /* "ed25519:", a key id of protocol.md section 3, ":" and 86 characters. */
 static int read_signature(cursor *c, envelope *e) {
@@ -678,6 +707,22 @@ static const sg_release_key *find_key(const envelope *e, const sg_release_key *k
   return NULL;
 }
 
+int sg_release_key_set(sg_release_key *out, const char *key_id, const char *text) {
+  size_t n;
+  uint8_t bytes[32];
+  if (!key_id) return 0;
+  n = strlen(key_id);
+  if (n == 0 || n >= sizeof out->key_id) return 0;
+  memset(out, 0, sizeof *out);
+  memcpy(out->key_id, key_id, n);
+  if (text && strlen(text) == 8 + 43 && memcmp(text, "ed25519:", 8) == 0 && decode_b64url(text + 8, 43, bytes, 32)) {
+    memcpy(out->public_key, bytes, 32);
+  } else {
+    out->bad_text = 1;
+  }
+  return 1;
+}
+
 static int same(const char *a, const char *b) { return a && b && strcmp(a, b) == 0; }
 
 static unsigned hex_digit(char ch) { return (unsigned)(ch <= '9' ? ch - '0' : ch - 'a' + 10); }
@@ -692,7 +737,7 @@ sg_release_result sg_release_check(const uint8_t *bytes, size_t len, const sg_re
   if (dev->trying != -1) return SG_REL_BUSY;
   key = keys ? find_key(&e, keys, key_count) : NULL;
   if (!key) return SG_REL_UNKNOWN_KEY;
-  if (!signature_ok(&e, key->public_key)) return SG_REL_BAD_SIGNATURE;
+  if (key->bad_text || !signature_ok(&e, key->public_key)) return SG_REL_BAD_SIGNATURE;
   if (!same(e.m.family, dev->family)) return SG_REL_WRONG_FAMILY;
   if (!same(e.m.model, dev->model) || !same(e.m.format, dev->format)) return SG_REL_WRONG_MODEL;
   if (e.m.counter <= dev->confirmed) return SG_REL_NOT_NEWER;

@@ -133,17 +133,29 @@ def hub_view_entry(view) -> str:
 LITERAL_MAX = 4095
 
 
-def c_long_text(value: str, label: str, arrays: list) -> str:
-    """A text as a C string, or, when its literal could be too long, as a byte array of its own (ended with a NUL)
-    declared in `arrays`; either way an expression of type const char *."""
-    data = list(value.encode("utf-8"))
-    if len(data) <= LITERAL_MAX:
-        return c_bytes(value)
-    # Character constants in octal: each is a char's own value, whether char is signed or not.
-    data.append(0)
+def c_char_array(data: bytes, label: str, arrays: list) -> str:
+    """Bytes as a char array of their own declared in `arrays`, named `label`: no string literal, so no length limit.
+    Character constants in octal: each is a char's own value, whether char is signed or not."""
     rows = [", ".join("'\\%03o'" % b for b in data[i:i + 16]) for i in range(0, len(data), 16)]
     arrays.append(f"static const char {label}[] = {{\n  " + ",\n  ".join(rows) + "};")
     return label
+
+
+def c_long_text(value: str, label: str, arrays: list) -> str:
+    """A text as a C string, or, when its literal could be too long, as a byte array of its own (ended with a NUL)
+    declared in `arrays`; either way an expression of type const char *."""
+    data = value.encode("utf-8")
+    if len(data) <= LITERAL_MAX:
+        return c_bytes(value)
+    return c_char_array(data + b"\0", label, arrays)
+
+
+def c_long_raw(data: bytes, label: str, arrays: list) -> str:
+    """Any bytes as c_raw writes them, or, when the literal could be too long, as a byte array of its own declared in
+    `arrays`; the bytes need not be UTF-8, and the length goes beside it either way."""
+    if len(data) <= LITERAL_MAX:
+        return c_raw(data)
+    return c_char_array(data, label, arrays)
 
 
 def hub_views_header(vectors: dict) -> list:
@@ -225,7 +237,8 @@ def update_header(vectors: dict) -> list:
              "#ifndef SG_TEST_UPDATE_H", "#define SG_TEST_UPDATE_H",
              "/* An envelope as the bytes a device receives (not always UTF-8: use its length, never strlen it). */",
              "typedef struct { const char *name, *bytes; unsigned len; } sg_update_envelope;",
-             "typedef struct { const char *id; unsigned char key[32]; } sg_update_key;",
+             "/* An embedded key: its id, its text as update.json gives it, and the 32 bytes that text decodes to. */",
+             "typedef struct { const char *id, *text; unsigned char key[32]; } sg_update_key;",
              "/* A case: the envelope by index, the device (counters -1 when empty), the two keys it embeds and the",
              " * result of update.md section 4 by its code. */",
              "typedef struct {",
@@ -240,20 +253,19 @@ def update_header(vectors: dict) -> list:
              "  const char *family, *model, *format, *sha256; unsigned size;",
              "} sg_update_manifest;"]
     names = {}
-    envelopes = []
+    arrays, envelopes = [], []
     for n, entry in enumerate(vectors["envelopes"]):
         assert ("envelopeText" in entry) != ("envelopeHex" in entry)
         data = entry["envelopeText"].encode("utf-8") if "envelopeText" in entry else bytes.fromhex(entry["envelopeHex"])
-        assert len(data) <= LITERAL_MAX
         names[entry["name"]] = n
-        envelopes.append(f"  {{{c_string(entry['name'])}, {c_raw(data)}, {len(data)}}},")
-    lines += ["static const sg_update_envelope SG_UPDATE_ENVELOPES[] = {"] + envelopes + ["};"]
+        bytes_expr = c_long_raw(data, f"SG_UPDATE_ENVELOPE_{n}", arrays)
+        envelopes.append(f"  {{{c_string(entry['name'])}, {bytes_expr}, {len(data)}}},")
     cases = []
     for case in vectors["cases"]:
         device = case["device"]
         keys = case.get("keys", vectors["keys"])
         assert len(keys) == 2
-        key_init = ", ".join(f"{{{c_string(kid)}, {c_key_bytes(text)}}}" for kid, text in keys.items())
+        key_init = ", ".join(f"{{{c_string(kid)}, {c_string(text)}, {c_key_bytes(text)}}}" for kid, text in keys.items())
         fields = [c_string(case["name"]), str(names[case["envelope"]]), c_string(device["family"]),
                   c_string(device["model"]), c_string(device["format"]), c_counter(device["confirmed"]),
                   c_counter(device["trying"]), c_counter(device["lastFailed"]), "{" + key_init + "}",
@@ -261,12 +273,15 @@ def update_header(vectors: dict) -> list:
         cases.append("  {" + ", ".join(fields) + "},")
     lines += ["static const sg_update_case SG_UPDATE_CASES[] = {"] + cases + ["};"]
     artifacts = []
-    for entry in vectors["artifacts"]:
+    for n, entry in enumerate(vectors["artifacts"]):
         assert entry["expect"] in ("ok", "bad_artifact")
         data = bytes.fromhex(entry["bytesHex"])
-        fields = [c_string(entry["name"]), str(names[entry["manifestName"]]), c_raw(data), str(len(data)),
+        fields = [c_string(entry["name"]), str(names[entry["manifestName"]]),
+                  c_long_raw(data, f"SG_UPDATE_ARTIFACT_{n}", arrays), str(len(data)),
                   "1" if entry["expect"] == "ok" else "0"]
         artifacts.append("  {" + ", ".join(fields) + "},")
+    lines += arrays
+    lines += ["static const sg_update_envelope SG_UPDATE_ENVELOPES[] = {"] + envelopes + ["};"]
     lines += ["static const sg_update_artifact SG_UPDATE_ARTIFACTS[] = {"] + artifacts + ["};"]
     manifests = []
     for name in RESIGNED:
