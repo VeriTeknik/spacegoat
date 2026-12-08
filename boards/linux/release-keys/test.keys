@@ -1,0 +1,5 @@
+# The two PUBLISHED TEST release keys of spec/vectors/update.json (spec/README.md): their private bytes are public, so a
+# device that embeds them installs whatever anyone signs with them. For test builds and test devices only; a production
+# build is given a file of its own with the ids release-primary and release-backup (-DSG_RELEASE_KEYS=...).
+test-release-primary ed25519:A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg
+test-release-backup ed25519:Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc

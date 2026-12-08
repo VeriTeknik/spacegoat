@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The trial watchdog (spacegoat-trial-watchdog.timer): when the slot this device started from is on trial and was not
+# marked good by now, its trial has run out (the updater marks it good when it confirms, spec/update.md section 5), and
+# the device starts again so that the boot path starts the previous image. A good slot is left alone, every time.
+#
+# Whether this start is a trial comes from the model's own hook, /usr/lib/spacegoat/boot-trial, which reads the boot
+# path's record directly (images/README.md, "The trial"): it needs neither the system bus nor the data partition, so a
+# trial whose bus, RAUC, logind or data partition is broken is still left. The restart goes to systemd over its own
+# socket, not the bus. When the hook cannot say, nothing is done now; the timer asks again (OnUnitActiveSec), so a
+# passing error is not final for the whole start.
+#
+# The hook prints the bootname of the slot started from and exits 0 (on trial, not marked good), 1 (a good slot) or
+# 2 (cannot say).
+set -u
+hook=/usr/lib/spacegoat/boot-trial
+say() { echo "spacegoat-trial-watchdog: $1"; }
+
+if [ ! -x "$hook" ]; then
+  say "this model gives no boot-trial hook ($hook); nothing is done"
+  exit 1
+fi
+slot=$("$hook" 2>/dev/null)
+rc=$?
+case $rc in
+  0)
+    say "the slot started from ($slot) is still on trial and was not marked good; starting again for the previous image"
+    exec systemctl --no-block start reboot.target --job-mode=replace-irreversibly ;;
+  1)
+    say "the slot started from ($slot) is good"
+    exit 0 ;;
+  *)
+    say "the boot path cannot say whether the slot started from ($slot) is on trial; asked again at the next run"
+    exit 1 ;;
+esac

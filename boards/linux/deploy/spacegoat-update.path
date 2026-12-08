@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Starts the updater when the display writes the update hint (spec/update.md section 6). The display never installs
+# anything; it writes the hint's counter to a file of its own runtime directory, which only it can write.
+[Unit]
+Description=SpaceGoat update hint
+Documentation=https://github.com/VeriTeknik/spacegoat
+
+[Path]
+PathChanged=/run/spacegoat-hint/counter
+Unit=spacegoat-update.service
+
+[Install]
+WantedBy=multi-user.target

@@ -151,16 +151,17 @@ A device keeps three values in storage that survives a restart:
 Each image knows its own counter: the counter of the release it was built as, or 0 for a build that is not a release.
 The signer signs only a manifest whose `counter` equals the counter embedded in the image the manifest describes; recognising a rollback depends on it.
 
-**First start.** A device that has no stored values stores `confirmed` as the counter of the image it runs, with `trying` and `lastFailed` empty.
+**First start.** A device that has no stored values stores `confirmed` as the counter of the image it runs, with `trying` and `lastFailed` empty. A device whose stored values are gone while a `switchedTo` marker, a `confirming` mark or a `rolled-back` record is there (or one of them cannot be read) is not at its first start: its values were lost, and it decides nothing until they are back.
 
-**An image put on by hand.** At every start with `trying` empty, a device whose running image's counter is greater than `confirmed` stores `confirmed` as that counter (the device was flashed by hand), and empties `lastFailed` when it is set and less than the new `confirmed`.
+**An image put on by hand.** At every start with `trying` empty, a device whose running image's counter is greater than `confirmed`, and greater than `lastFailed` when that is set, stores `confirmed` as that counter (the device was flashed by hand) and empties `lastFailed`. An image whose counter is at or below `lastFailed` is never confirmed, by this rule or any other.
 When the running image's counter is lower, `confirmed` stays: a lower image reaches a device only by hand, and this rule never lowers `confirmed`.
 
 **Installing.** After `ok` and a file that passed (section 4), the device:
 
 1. writes the file to the slot that is not running;
-2. removes any existing `switchedTo` marker, then stores `trying` as the manifest's counter;
+2. removes any existing `switchedTo` marker and any `confirming` mark (confirming, below), then stores `trying` as the manifest's counter;
 3. sets the new slot as the boot target for one trial start; when the platform call that changes the boot target fails, the device empties `trying`, leaves `lastFailed` as it is, removes nothing else, and reports `lastResult` `none`, and the attempt ends (section 6);
+   when the call gets no answer at all (a lost reply, a timeout), the platform may still have made the change: the device asks the platform which slot the next start goes to. If it names the new slot, the switch happened and the device goes on with step 4. If it does not, the device keeps `trying`, writes no marker, and starts again (step 5): the next start then finds the new image (and confirms it as usual) or the old one with no marker (`trying` emptied, `lastResult` `none`), as the rules below decide;
 4. right after the platform call that changes the boot target returns success, writes the marker `switchedTo: <slot> <counter>`, with the slot and the counter of `trying`, in a write that is whole or absent after a power cut: for `esp-app`, an NVS value, written after `esp_ota_set_boot_partition` returns `ESP_OK` (NVS replaces a value whole or not at all); for `rauc-bundle`, a file on the data partition (a temporary file, fsync, rename, then an fsync of the directory that holds the marker, so that the rename itself survives a power cut);
 5. starts again.
 
@@ -174,24 +175,28 @@ A release on trial does not move `confirmed`, so a failed trial never locks a de
 **Confirming.** A device that started the image whose counter equals `trying` confirms it when it has read a status answer from its hub service to a signed request (for a display device, a `200` to its own status request, signed as [`device.md`](device.md) section 7.1 describes, whose body is a valid version 1 status of section 7.3 there; a body of a newer version, a `401` or any other answer of section 7.2 there does not confirm; for a hub, a `200` of [`protocol.md`](protocol.md) section 10 that confirms events or answers a heartbeat).
 It then, in this order:
 
-1. marks the running image good with its platform, so that the platform no longer returns to the previous image;
+0. writes the mark `confirming <counter>`, with the counter of `trying`, in a write that is whole or absent after a power cut, as the marker of installing step 4;
+1. marks the running image good with its platform, so that the platform no longer returns to the previous image, and, once the platform call returns success, rewrites the mark as `marked-good <counter>` in the same way; only a call that returned success lets the device go on to step 2;
 2. stores `confirmed` as `trying`, and empties `trying`;
 3. empties `lastFailed` when it is set and less than the new `confirmed`;
-4. removes the `switchedTo` marker.
+4. removes the `switchedTo` marker and the `confirming` mark.
 
 A power cut after step 1 and before step 2 leaves an image marked good with `trying` still set; the next start finds the image's counter equal to `trying` and confirms again, which is harmless.
+It need not read another status answer for that. A device that finds `marked-good <counter>` with the counter of `trying` goes on from step 2. One that finds `confirming <counter>` with that counter, within the trial time, makes the call of step 1 again (a status answer was read before the mark was written), and goes on only when the call returns success. When the platform answers that it did not mark the image, the device removes the mark, and makes the call again only after another status answer; when no answer comes at all, it makes the call again within the trial time.
+The platform reading the running image as good is never enough: some boot paths read a slot that is new on trial as good, so only a call that returned success, in this run or recorded as `marked-good`, confirms.
 
 **Rolling back.** A release that does not confirm within the board's trial time is left: its own watchdog starts the device again, and the platform starts the previous image, as it does when the new image cannot start at all.
+A device whose platform would start the same image again (it names the running slot as the next start, for example after a mark-good call that took effect while its answer was lost), or cannot say which slot it would start, rolls back itself at the end of the trial time. It first records the rollback, `rolled-back <counter>`, in a write that is whole or absent after a power cut and that replaces the `confirming` mark: from then on nothing confirms that trial, and a device that cannot make this write does nothing more until it can. It then asks its platform to make the previous slot the good one and the boot target and the running slot bad, and goes on only when every one of those calls returned success and the platform, when it can say, names a slot other than the running one as the next start. Then it stores `lastFailed` as `trying`, empties `trying`, removes the `switchedTo` marker, and starts again. The next start reports `lastResult` `rolled_back` from the record, which is also evidence of the switch for the rule below. The record stays while the device runs the image it names: a device that finds itself running that image again rolls back again. It never starts again before the rollback went through, and it never confirms the trial: a rollback that does not go through is asked for again, and a device whose platform cannot be reached at all stays on the image until the board's own watchdog ends the trial. That watchdog leaves a slot the platform holds as good (it must never restart a confirmed one), so a mark-good that took effect while its answer was lost, followed by a platform that cannot be reached for the rollback, leaves the device on that unconfirmed image until the platform answers again; the image is still never confirmed, and nothing is installed meanwhile (`trying` stays set).
 A power cut during the trial, after the boot target was switched, is a failed trial too, and this is accepted: a new release must reach the hub service and mark itself good, and a start that does not is a failure.
 
 A device that starts with `trying` set and runs an image whose counter is not `trying` decides whether the boot target was switched, as follows:
 
 | `artifact.format` | The boot target was switched when |
 |---|---|
-| `esp-app`, `rauc-bundle` | A `switchedTo` marker (installing, step 4) names a slot other than the running one and a counter equal to `trying`. No such marker means the switch did not happen |
+| `esp-app`, `rauc-bundle` | A `rolled-back` record (rolling back, above) names a counter equal to `trying`; or a `switchedTo` marker (installing, step 4) names a slot other than the running one and a counter equal to `trying`. Neither means the switch did not happen |
 
 The ESP-IDF OTA data is not evidence of a switch: ESP-IDF numbers a new OTA data entry from the active entry only, so an entry left by an aborted earlier trial can carry the same sequence number the new switch writes, and a trial that rolled back can leave an entry identical to that stale one.
-The state of a partition is not evidence either. Only the marker, written after the switch and removed before the next `trying` is stored, belongs to one attempt.
+The state of a partition is not evidence either. Only the marker, written after the switch and removed before the next `trying` is stored, and the rollback record, written by the device itself for one trial, belong to one attempt.
 
 - When the boot target was switched, the trial failed and the device has rolled back. It stores `lastFailed` as `trying`, empties `trying`, removes the `switchedTo` marker, and reports `lastResult` `rolled_back`.
 - Otherwise (a power cut before the boot target changed), it empties `trying`, leaves `lastFailed` as it is, and reports `lastResult` `none`.
@@ -234,6 +239,7 @@ It never installs on the hint alone: what it installs is decided by section 4 on
 A device runs one update attempt at a time: an attempt begins with the request to the release endpoint and ends when the device starts the installed image (section 5, installing, step 5) or when it ends in any other way without starting a new image (a `204`, `401` or `404` of section 7, a result of section 4 other than `ok`, a file that failed, an abandoned download, a write, an installer or a boot-target call that failed). A hint seen while an attempt runs starts nothing; when the attempt ends, the device judges the latest hint it has seen by the rules above.
 A "not now" answer of section 7 (`429`, `503`, anything else, no answer) does not end the attempt: the attempt stays open and asks the release endpoint again after the waits of section 7, and only those waits apply to it.
 After an attempt for a hint that ended without an installation, the device does not ask again for the same counter for 60 minutes; a hint with a different counter is asked about as soon as no attempt is running.
+A device keeps these 60-minute waits for at most four counters at once, so that hints alternating among many counters cannot make it ask the release endpoint more than four times an hour: a hint with a fifth different counter, seen while the waits of four other counters are all still running, may be asked about once the oldest of those waits ends, at most 60 minutes later, at the device's next turn from then on.
 
 A hub has no status request: the hub service puts the same field, under the same rules, in the `200` body of its answer to an ingest request ([`protocol.md`](protocol.md) section 10), beside `accepted`, `duplicates` and `lastSeq`.
 A hub takes "the next free turn" to mean after the ingest request in progress has been answered.

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Restarts the device when the slot it runs is on trial and was not marked good in time, so that the boot path starts
+# the previous image. Asks the model's boot-trial hook, never RAUC, the system bus or the data partition.
+[Unit]
+Description=SpaceGoat trial watchdog
+Documentation=https://github.com/VeriTeknik/spacegoat
+DefaultDependencies=no
+After=local-fs-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/spacegoat/trial-watchdog
+# Said on the console too: a device that restarts by itself shows why.
+StandardOutput=journal+console

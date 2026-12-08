@@ -17,6 +17,7 @@ What is here:
 | The sounds | `src/tone_alsa.c` |
 | Cards: the service that takes them, the command that sends them, a sender for any number | `src/cards_daemon.c`, `src/card_cli.c`, `tools/sg-send-number` |
 | The service unit, an example configuration, the installer | `deploy/` |
+| The updater: a release's check, its download, RAUC, the trial | `sg-update`: `src/update_main.c`, `src/update_flow.c`, `src/update_state.c`, `src/update_rauc.c`, `src/update_slots.c` |
 | A window on a desktop, for development | `src/main_sdl.c` |
 | No display at all, for tests: inputs on standard input, frames as images | `src/main_headless.c` |
 
@@ -292,6 +293,63 @@ Remove the file and restart to undo it; the setup network then opens, and a phon
 
 - `install.sh` installs the setup network's files only when it is given `--with-setup`; give it again when you install a newer build; a setup service that is running is restarted on the new build (an open setup network closes). To remove it: `systemctl disable --now spacegoat-setup`, then delete `/usr/local/bin/sg-setup`, `/usr/local/lib/spacegoat/setup-ap`, the two units, `/etc/polkit-1/rules.d/49-spacegoat-setup.rules`, `/etc/modprobe.d/spacegoat-brcmfmac.conf` and the user `spacegoat-setup`.
 - Tried on a Raspberry Pi 4 (BCM43455) with an iPhone, from the device's own touch screen: joined by QR, the form opened by itself, the network entered was joined, named on the screen and saved; and with a second device as a client: joined, an address, names resolving to the device, everything taken down afterwards. On a Raspberry Pi 3 (BCM43438) with a second device as a client: the same. An earlier version, with NetworkManager's access point, was tried on that Raspberry Pi 3 with an iPhone; this one was not yet tried there with a phone, and on neither with an Android phone.
+
+## The updater
+
+`sg-update` updates a device that runs a SpaceGoat image ([`../../images/`](../../images/README.md)) by the update contract ([`../../spec/update.md`](../../spec/update.md)).
+One run does what is due and ends: `spacegoat-update.timer` starts it 20 seconds after every start (no random delay, one-second accuracy, so that the confirming status read comes well within even a 60-second trial time), `spacegoat-update-poll.timer` every 15 minutes, up to a minute late at random, and `spacegoat-update.path` starts it when the display writes the update hint.
+It runs as its own user, `sg-update`, never as the display's.
+
+What it needs from the image, and where the image gives it:
+
+| Need | Where |
+|---|---|
+| Its state directory, `/data/spacegoat/update`, sg-update's, 0700, made with the data partition | `images/common/make-data.sh`; the unit requires the path |
+| The device key and id, handed over by systemd (`LoadCredential=`) from the display's state on the data partition | `deploy/spacegoat-update.service` |
+| RAUC with `activate-installed=false`, so that an install changes no boot target | `images/common/rootfs/etc/rauc/system.conf.in` |
+| Only `sg-update` may call RAUC's `InstallBundle` and `Mark` | the image's bus policy for RAUC |
+| Only `sg-update` may ask logind for a restart; every other user is refused, root aside | the image's polkit rule |
+| The counter checked again by RAUC itself before any slot is written, and bound to the release judged: the updater writes the judged counter to `/run/spacegoat-update/installing` before each install | `install-check`, the image's pre-install handler; `src/update_rauc.c` |
+| A trial that is never confirmed is ended from outside, without the bus or `/data` | `spacegoat-trial-watchdog.timer` and the model's `boot-trial` hook |
+| One trial time for the updater and the watchdog | `build-rootfs.sh --trial-seconds` (the unit's `--trial-seconds` and the watchdog's first run, at 1.5 times it) |
+
+The bundle it hands to RAUC is its own download, `<sha256>.part` in its state directory, mode 0600, still open: RAUC (as root) reads it by path.
+The slot RAUC wrote is read back from RAUC's own record (`installed.count` and `installed.timestamp` before and after the install, `src/update_slots.c`), never taken to be "the slot that is not running"; an install after which no slot, more than one, or the running one shows a new record counts as failed.
+
+Before pairing there is no device key: `LoadCredential=` alone would fail the unit for the missing file, so the unit names `-` as the default (`SetCredential=`), and the updater runs, applies the start-up rule, says it has no identity and asks nothing.
+The QEMU test showed the unit failing at its credentials (status 243) without the default, and running cleanly with it.
+
+**What the display can and cannot do to it.**
+The display writes the hint, a counter in a file of its own runtime directory; the updater takes it as a hint only.
+The file is 0640 whatever the display's umask; on an image its directory is `/run/spacegoat-hint`, setgid to the group `spacegoat-hint` that only the updater is given, so the updater can read it and no other user can (images/common: `tmpfiles.d/spacegoat-hint.conf`, the units' `image.conf`).
+A status whose hint field is malformed, or there twice, leaves a hint already written as it is.
+It can never cause an install: every install is judged by the release check under the release keys built into the updater, and RAUC checks the bundle's signature and counter again.
+It can keep a release from confirming, by changing its own identity files (the updater signs as the device with them): the trial then runs out and the previous image starts.
+That is a denial, not a takeover; the display could as well stop drawing.
+
+**Two cases that cost one restart.**
+
+- M1: the updater is killed after it stored that a restart is due and before the boot-target call. The next run asks for the restart; the device starts the same slot, and the start-up rule empties `trying` (no marker, `lastResult` `none`).
+- M2: the boot-target call fails, and clearing the stored "restart due" fails too (the run ends as a fault). The next run asks for the restart in the same way, with the same result.
+
+Neither installs, confirms or fails a release; each costs one restart that was not needed.
+
+**A platform call whose reply is lost.**
+RAUC may carry out a `Mark` whose answer never reaches the updater (a timeout, a dropped bus connection).
+The updater then reads back what RAUC holds instead of guessing:
+
+- the boot-target call: when `GetPrimary` names the new slot, the switch happened and the attempt goes on as if the call had answered (marker, restart). When RAUC answered with an error and does not name the new slot, the attempt is given up as section 5 of the contract says. When no answer came and RAUC does not name the new slot, `trying` stays, no marker is written (one could record a failed trial that never happened), and the device starts again: the start-up rule then finds the new image (it confirms as usual) or the old one and no marker (`trying` emptied, `lastResult` `none`).
+- marking good: after a status answer the updater first writes `confirming <counter>` to its state directory (whole, as the other files), then asks RAUC to mark the slot good. Only a call that returns success counts: the mark is then rewritten as `marked-good <counter>` and `confirmed` is stored. A call with no answer is made again at the next turn within the trial time, without a new status answer; a refused one removes the mark, and only a new status answer leads to another call. A run stopped on the way goes on from the mark for the counter on trial: from `marked-good` it only stores `confirmed`; from `confirming` it calls mark-good again. The slot's `boot-status` is never read as proof: a boot path can read a fresh trial slot as good (RAUC's U-Boot and GRUB backends do). The mark is removed once `confirmed` is stored, and before every install.
+
+A connection to the system bus that drops during a call (the bus daemon restarted, the connection reset) is opened again before the next call, once per drop, so that a moment without the bus does not fail every call left in the trial time. This is not covered by a test: neither the host tests nor the QEMU test drop the bus in the middle of a run.
+When the session under `/run` cannot be written at all, an install whose boot-target step cannot go ahead still empties `trying` on the data partition, and the run ends as a fault.
+
+At the end of the trial time the device starts again, so that the platform returns to the previous image. When the platform names the running slot as the next start (a mark-good that took effect with its answer lost, or a boot path that holds the trial slot), or cannot say, a plain restart could begin the same trial again, so the updater rolls back itself. First it writes `rolled-back <counter>` over the confirming mark (whole; if it cannot, nothing more happens in that run and `trying` and the marker stay). Then RAUC's `Mark good other`, `Mark active other` and `Mark bad booted`, all three made whatever an earlier one returned. Only when all three returned success, and the boot target (when it can be read) names another slot, does it keep `rolled_back` and "restart due" in the session, store `lastFailed` and ask for the restart; after it the start-up rule reports `rolled_back` from the record, which stays while the rolled-back image runs (a device found running it again rolls back again) and goes once another image runs. A rollback that does not go through is asked again after 10, 20, 40, 80 and 120 seconds; one that never does ends the run as a fault with no restart and nothing confirmed, and the bus-free trial watchdog is the last line. An image at or below `lastFailed` is never confirmed, a hand-flashed one included.
+"Restart due" is kept in the session before `trying` is stored, so a run stopped between the two is followed by a restart (the start-up rule then empties `trying`), never by runs that find `trying` set on an image that is not on trial.
+A report that is not acknowledged is tried once per run, and its body no longer counts as recorded: the hub service may have kept it, so the next due report sends the current values even when they equal the last body acknowledged.
+
+`lastResult` is kept before the values it goes with, so a run stopped between the two decides the same again at its next run, and a report never carries values without their result.
+The values gone in a boot whose start-up rule already ran are a fault, never a first start: a first start would set `confirmed` to the running image and could lower it.
 
 ## Known limits
 

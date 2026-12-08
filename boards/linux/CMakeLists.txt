@@ -73,10 +73,19 @@ target_compile_options(shots PRIVATE -Wall -Wextra -Werror -Wshadow)
 
 find_package(CURL REQUIRED)
 find_package(Threads REQUIRED)
-add_library(sg_board STATIC src/store.c src/hub.c src/app.c src/press.c src/config.c src/net_address.c)
+# The signed requests to the hub service: the display's and the updater's.
+add_library(sg_hub STATIC src/hub.c)
+target_include_directories(sg_hub PUBLIC src)
+target_compile_options(sg_hub PRIVATE -Wall -Wextra -Werror -Wshadow)
+target_link_libraries(sg_hub PUBLIC sg_core CURL::libcurl)
+# The URL of a request: the longest origin and the longest path, whole or refused.
+add_executable(hub_url_test tests/hub_url_test.c)
+target_link_libraries(hub_url_test sg_hub)
+target_compile_options(hub_url_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+add_library(sg_board STATIC src/store.c src/app.c src/press.c src/config.c src/net_address.c)
 target_include_directories(sg_board PUBLIC src)
 target_compile_options(sg_board PRIVATE -Wall -Wextra -Werror -Wshadow)
-target_link_libraries(sg_board PUBLIC sg_core sg_ui sg_setup_form CURL::libcurl Threads::Threads)
+target_link_libraries(sg_board PUBLIC sg_core sg_hub sg_ui sg_setup_form CURL::libcurl Threads::Threads)
 
 add_executable(store_test tests/store_test.c)
 target_link_libraries(store_test sg_board)
@@ -114,6 +123,68 @@ target_compile_options(config_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 add_executable(display_flip_test tests/display_flip_test.c src/display_flip.c)
 target_include_directories(display_flip_test PRIVATE src)
 target_compile_options(display_flip_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+# The updater's decisions and its files (spec/update.md, sections 4 to 9): no LVGL, no display.
+add_library(sg_update_flow STATIC src/update_flow.c src/update_state.c src/update_slots.c)
+target_include_directories(sg_update_flow PUBLIC src)
+target_link_libraries(sg_update_flow PUBLIC sg_core)
+target_compile_options(sg_update_flow PRIVATE -Wall -Wextra -Werror -Wshadow)
+add_executable(update_flow_test tests/update_flow_test.c)
+target_link_libraries(update_flow_test sg_update_flow)
+target_compile_options(update_flow_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+add_executable(update_state_test tests/update_state_test.c)
+target_link_libraries(update_state_test sg_update_flow)
+target_compile_options(update_state_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+add_executable(update_slots_test tests/update_slots_test.c)
+target_link_libraries(update_slots_test sg_update_flow)
+target_compile_options(update_slots_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+# The two release public keys the updater embeds (spec/update.md section 11), decoded from their text at build time;
+# text that is not canonical, a key of small order or a mixed set stops the build (cmake/release-keys.cmake). There is
+# no default: the file is named on every build that makes the updater, -DSG_RELEASE_KEYS=<file> (the published test
+# pair is release-keys/test.keys). Without it the updater's targets stop with that message; the display builds as before.
+set(SG_RELEASE_KEYS "" CACHE FILEPATH "release public keys, one `<id> ed25519:<base64url>` per line; required for sg-update")
+set(SG_UPDATE_SRC src/update_main.c src/config.c src/press.c ${ROOT}/boards/common/sg_strings.c)
+find_package(PkgConfig QUIET)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PkgConfig_FOUND)
+  pkg_check_modules(SYSTEMD IMPORTED_TARGET libsystemd)
+endif()
+if(SG_RELEASE_KEYS)
+  set(SG_RELEASE_KEYS_H ${CMAKE_CURRENT_BINARY_DIR}/release-keys/sg_release_keys.h)
+  add_custom_command(OUTPUT ${SG_RELEASE_KEYS_H}
+    COMMAND ${CMAKE_COMMAND} -DIN=${SG_RELEASE_KEYS} -DOUT=${SG_RELEASE_KEYS_H} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/release-keys.cmake
+    DEPENDS ${SG_RELEASE_KEYS} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/release-keys.cmake ${ROOT}/spec/vectors/update.json VERBATIM)
+  add_custom_target(sg_release_keys DEPENDS ${SG_RELEASE_KEYS_H})
+  # The updater with a stand-in for RAUC, for tests/update_app_test.py only: never installed.
+  add_executable(sg-update-standin ${SG_UPDATE_SRC} tests/update_standin.c)
+  add_dependencies(sg-update-standin sg_release_keys)
+  target_include_directories(sg-update-standin PRIVATE src ${ROOT}/boards/common ${CMAKE_CURRENT_BINARY_DIR}/release-keys)
+  target_compile_definitions(sg-update-standin PRIVATE SG_UPDATE_STANDIN)
+  target_link_libraries(sg-update-standin sg_update_flow sg_hub)
+  target_compile_options(sg-update-standin PRIVATE -Wall -Wextra -Werror -Wshadow)
+  # The updater itself: Linux, RAUC over D-Bus (sd-bus), built when libsystemd's headers are there (libsystemd-dev). A
+  # build that must have it names the target: `--target sg-update` then fails loudly without them.
+  if(SYSTEMD_FOUND)
+    add_executable(sg-update ${SG_UPDATE_SRC} src/update_rauc.c)
+    add_dependencies(sg-update sg_release_keys)
+    target_include_directories(sg-update PRIVATE src ${ROOT}/boards/common ${CMAKE_CURRENT_BINARY_DIR}/release-keys)
+    target_link_libraries(sg-update sg_update_flow sg_hub PkgConfig::SYSTEMD)
+    target_compile_options(sg-update PRIVATE -Wall -Wextra -Werror -Wshadow)
+    target_compile_definitions(sg-update PRIVATE _GNU_SOURCE)
+    # The RAUC binding driven by hand, for the QEMU test of the image layer (images/qemu-test): never installed.
+    add_executable(rauc_probe tests/rauc_probe.c src/update_rauc.c)
+    target_include_directories(rauc_probe PRIVATE src)
+    target_link_libraries(rauc_probe sg_update_flow PkgConfig::SYSTEMD)
+    target_compile_options(rauc_probe PRIVATE -Wall -Wextra -Werror -Wshadow)
+  endif()
+else()
+  message(STATUS "sg-update: no release keys named (-DSG_RELEASE_KEYS=<file>); the updater is not built")
+  foreach(target sg-update sg-update-standin)
+    add_custom_target(${target}
+      COMMAND ${CMAKE_COMMAND} -E echo "${target}: name the release keys with -DSG_RELEASE_KEYS=<file> (there is no default)"
+      COMMAND ${CMAKE_COMMAND} -E false)
+  endforeach()
+endif()
 
 # For the tests only, not installed: the hub requests timed on their own (tests/silent_lookup_test.py).
 add_executable(hub_probe tests/hub_probe.c)

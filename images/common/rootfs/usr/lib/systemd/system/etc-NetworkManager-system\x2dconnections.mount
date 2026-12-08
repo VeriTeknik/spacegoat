@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The network connections the device was given live on the data partition (a model with NetworkManager).
+[Unit]
+Description=Network connections, on the data partition
+Documentation=https://github.com/VeriTeknik/spacegoat
+Requires=data.mount
+After=data.mount
+ConditionPathIsDirectory=/etc/NetworkManager/system-connections
+ConditionPathIsDirectory=/data/NetworkManager/system-connections
+Before=NetworkManager.service
+
+[Mount]
+What=/data/NetworkManager/system-connections
+Where=/etc/NetworkManager/system-connections
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target

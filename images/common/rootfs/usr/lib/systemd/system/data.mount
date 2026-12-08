@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The data partition: what an update never touches (the device key and pairing, display.conf, network connections,
+# the updater's state and marker, RAUC's record). Every model's partition table names it `data`. When it does not
+# mount, nothing that needs it starts (each such unit requires its path): a missing data partition is a fault, never a
+# first start. The rest of the system still starts, so a slot on trial whose data partition fails is still left by
+# the trial watchdog.
+[Unit]
+Description=SpaceGoat data partition
+Documentation=https://github.com/VeriTeknik/spacegoat
+DefaultDependencies=no
+Conflicts=umount.target
+Before=local-fs.target umount.target
+After=systemd-fsck@dev-disk-by\x2dpartlabel-data.service
+Requires=systemd-fsck@dev-disk-by\x2dpartlabel-data.service
+
+[Mount]
+What=/dev/disk/by-partlabel/data
+Where=/data
+Type=ext4
+Options=nodev,nosuid,noexec
+
+[Install]
+WantedBy=local-fs.target

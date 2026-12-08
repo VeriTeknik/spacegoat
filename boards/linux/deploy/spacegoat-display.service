@@ -26,6 +26,11 @@ LimitCORE=0
 # The key and the pairing: made here, mode 0700, never by the program.
 StateDirectory=spacegoat-display
 StateDirectoryMode=0700
+# The update hint for the updater (spec/update.md section 6; spacegoat-update.path): the display's to write, the
+# updater's to read. It holds a counter, nothing secret. An image replaces this directory with a setgid one of the group
+# spacegoat-hint that only the updater has (images/common, tmpfiles.d/spacegoat-hint.conf); the file is written 0640.
+RuntimeDirectory=spacegoat-hint
+RuntimeDirectoryMode=0755
 
 # The screen it draws on.
 TTYPath=/dev/tty1

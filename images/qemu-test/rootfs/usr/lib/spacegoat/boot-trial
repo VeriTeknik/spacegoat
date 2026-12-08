@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The model's answer to "is this start a trial that was not marked good?", for the trial watchdog
+# (../../common/rootfs/usr/lib/spacegoat/trial-watchdog). It reads the boot path's own record directly, the partition
+# `bootstate`, and the slot started from (/proc/cmdline): no system bus, no data partition.
+# Prints the bootname of the slot started from; exit 0: on trial, not marked good; 1: a good slot; 2: cannot say.
+set -u
+current=$(sed -n 's/.*rauc\.slot=\([^ ]*\).*/\1/p' /proc/cmdline)
+case $current in A | B) ;; *) echo "?"; exit 2 ;; esac
+echo "$current"
+state=$(/usr/lib/spacegoat/qemu-boot-backend get-state "$current" 2>/dev/null) || exit 2
+case $state in
+  good) exit 1 ;;
+  bad) exit 0 ;;
+  *) exit 2 ;;
+esac

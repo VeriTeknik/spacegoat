@@ -1,0 +1,43 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The root of a SpaceGoat slot is read only through dm-verity: a root whose bytes do not match the root hash the slot
+# was started with is never used. The boot path passes, for the slot it starts:
+#   sg.root=PARTLABEL=<label>       the slot's root partition (data, then its hash tree)
+#   sg.verity=<offset>:<root hash>  where the hash tree starts, in bytes, and its root hash
+#   root=/dev/mapper/sgroot
+# A block whose hash does not match restarts the device (restart-on-corruption): a slot on trial is then left by the
+# boot path; nothing ever runs from a block that does not match. Without sg.root= or with another root= the start stops.
+PREREQ="udev"
+prereqs() { echo "$PREREQ"; }
+case ${1:-} in prereqs) prereqs; exit 0 ;; esac
+. /scripts/functions
+
+dev= verity=
+for arg in $(cat /proc/cmdline); do
+  case $arg in
+    sg.root=*) dev=${arg#sg.root=} ;;
+    sg.verity=*) verity=${arg#sg.verity=} ;;
+  esac
+done
+# This initramfs belongs to an image of this layer: its root is started through dm-verity or not at all. A command line
+# without sg.root=, or whose root= is not the verity device, is a boot path that lost its arguments (or was edited):
+# never a reason to start the root unverified. The boot path passes panic=<seconds>, so the device restarts.
+[ -n "$dev" ] || panic "spacegoat: no sg.root= on the command line; this image starts only through dm-verity"
+[ "${ROOT:-}" = /dev/mapper/sgroot ] || panic "spacegoat: root=${ROOT:-} is not the dm-verity device /dev/mapper/sgroot; not started"
+[ -n "$verity" ] || panic "spacegoat: sg.root without sg.verity; this slot is not started"
+offset=${verity%%:*}
+hash=${verity#*:}
+case $dev in
+  PARTLABEL=*) dev=/dev/disk/by-partlabel/${dev#PARTLABEL=} ;;
+esac
+i=0
+while [ ! -b "$dev" ] && [ "$i" -lt 300 ]; do
+  sleep 0.1
+  i=$((i + 1))
+done
+[ -b "$dev" ] || panic "spacegoat: no root partition $dev"
+modprobe dm-verity
+log_begin_msg "spacegoat: opening the root through dm-verity"
+veritysetup open "$dev" sgroot "$dev" "$hash" --hash-offset="$offset" --restart-on-corruption ||
+  panic "spacegoat: the root of this slot does not match its root hash"
+log_end_msg

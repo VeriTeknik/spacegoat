@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The trial's watchdog, outside the updater (spec/update.md section 5, rolling back): a while after every start, a
+# slot that is on trial and still not marked good is left. Then again every 2 minutes, so that a moment when the boot
+# path could not say is not final for the whole start.
+#
+# The first run is due at 1.5 times the updater's trial time. Both come from one value, build-rootfs.sh
+# --trial-seconds, which writes the updater's --trial-seconds and this OnBootSec= together (customize.sh); the 15
+# minutes here are for the default 600 s and are replaced by that drop-in.
+[Unit]
+Description=SpaceGoat trial watchdog
+Documentation=https://github.com/VeriTeknik/spacegoat
+# Not after sysinit.target, as a timer is by default: that waits for local-fs.target, and so for the data partition and
+# its fsck, which has no time limit. A trial whose data partition hangs is left all the same. Stopped at shutdown.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=2min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

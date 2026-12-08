@@ -168,8 +168,9 @@ jobs:
         working-directory: boards/linux
         run: |
           set -eu
-          sudo apt-get update -qq && sudo apt-get install -y -qq libcurl4-openssl-dev libdrm-dev libasound2-dev pkg-config
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          sudo apt-get update -qq && sudo apt-get install -y -qq libcurl4-openssl-dev libdrm-dev libasound2-dev libsystemd-dev pkg-config
+          # The updater's release keys are always named: the published test pair here.
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSG_RELEASE_KEYS="$PWD/release-keys/test.keys"
           cmake --build build -j"$(nproc)"
           ./build/shots
           ./build/view_leave_test
@@ -180,6 +181,16 @@ jobs:
           ./build/setup_form_test
           ./build/status_view_test
           ./build/display_flip_test
+          ./build/update_flow_test
+          ./build/update_state_test
+          ./build/update_slots_test
+          ./build/hub_url_test
+      - name: The updater, end to end against a stand-in hub and a stand-in RAUC; its release keys are decoded at build time
+        working-directory: boards/linux
+        run: |
+          set -eu
+          python3 tests/update_app_test.py build
+          sh tests/release_keys_test.sh
       - name: The card command builds the bodies the device takes, and refuses what it refuses
         working-directory: boards/linux
         run: sh tests/card_cli_test.sh build
@@ -204,8 +215,8 @@ jobs:
         working-directory: boards/linux
         run: |
           set -eu
-          cmake -S . -B build-drm -DSG_BACKEND=drm -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-drm -j"$(nproc)" --target sg-display sg-cards sg-card sg-setup fail_dirsync
+          cmake -S . -B build-drm -DSG_BACKEND=drm -DCMAKE_BUILD_TYPE=Release -DSG_RELEASE_KEYS="$PWD/release-keys/test.keys"
+          cmake --build build-drm -j"$(nproc)" --target sg-display sg-cards sg-card sg-setup sg-update fail_dirsync
       - name: The card service's network door, tried from outside
         # Needs a clock the system calls synchronised: the service believes no request otherwise, and the test says so.
         working-directory: boards/linux
@@ -213,6 +224,9 @@ jobs:
       - name: The card service never reports a change as saved when its directory cannot be synced
         working-directory: boards/linux
         run: python3 tests/cards_state_test.py build-drm/sg-cards build-drm/libfail_dirsync.so
+      - name: The updater's removals sync their directory even when the file is already gone
+        working-directory: boards/linux
+        run: SG_STATE_TEST_DIRSYNC_FAILS=1 LD_PRELOAD="$PWD/build-drm/libfail_dirsync.so" ./build/update_state_test
       - name: The setup network's root script, with stand-ins for the tools it calls (in a container of its own)
         working-directory: boards/linux
         run: docker run --rm -v "$PWD":/src:ro debian:bookworm bash -c 'mkdir /w && cp -r /src/deploy /src/tests /w/ && bash /w/tests/setup_ap_test.sh /w/deploy/setup-ap'
@@ -222,6 +236,32 @@ jobs:
           set -eu
           sudo sysctl -q net.ipv4.ip_unprivileged_port_start=0
           python3 tests/setup_daemon_test.py build-drm/sg-setup
+
+  image-common:
+    name: Image, common layer (same bytes twice)
+    # An arm64 runner: the image is arm64, built natively.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: RAUC's install-check lets through only the judged counter, above confirmed and lastFailed, and refuses what it cannot read
+        run: sh images/common/tests/install_check_test.sh
+      - name: The build refuses tools other than the recorded versions
+        run: sh images/common/tests/tool_versions_test.sh
+      - name: A production image refuses published test keys by their bytes, under any name
+        # In Debian trixie with the tools from the image's snapshot: the test keys need openssl 3.4 or later (the runner has 3.0).
+        run: >-
+          docker run --rm -v "$PWD":/src:ro
+          debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+          sh -c 'sh /src/images/common/build-env.sh >/dev/null && sh /src/images/common/tests/production_refusal_test.sh'
+      - name: The common root, built twice from the same recipe and snapshot, gives the same bytes
+        # In Debian trixie with the build tools from the image's own snapshot (build-env.sh); root for mmdebstrap's root mode.
+        run: >-
+          docker run --rm --privileged -v "$PWD":/src:ro
+          debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+          sh /src/images/common/tests/reproducible_test.sh /tmp/reproducible
 
   board-linux-lookup:
     name: Board, Linux (a name server that never answers)

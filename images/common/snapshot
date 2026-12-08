@@ -1,0 +1,5 @@
+# The Debian archive every SpaceGoat Linux image is built from: one snapshot.debian.org timestamp for the main archive
+# and its security archive. The same recipe and this timestamp give the same root file system, byte for byte
+# (images/README.md, "Same bytes twice"). Moving it is a change of its own, reviewed like code.
+SNAPSHOT=20261201T000000Z
+SUITE=trixie

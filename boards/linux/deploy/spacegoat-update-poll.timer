@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Runs the updater every 15 minutes, each run up to a minute late at random so that a fleet does not ask at once: a
+# report that was not recorded is sent again, and a hint that had to wait its 60 minutes is looked at again
+# (spec/update.md sections 6 and 9). The run soon after a start is spacegoat-update.timer's, without the random delay.
+[Unit]
+Description=SpaceGoat updater, every 15 minutes
+Documentation=https://github.com/VeriTeknik/spacegoat
+
+[Timer]
+Unit=spacegoat-update.service
+OnBootSec=15min
+OnUnitInactiveSec=15min
+RandomizedDelaySec=60s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# RAUC on a SpaceGoat image. Written by images/common/build-rootfs.sh from this template; @...@ come from the model's
+# recipe (its name, its boot path, its slots) and from the keyring the build was given.
+[system]
+# Equals the model's name: a bundle built for another model is refused (spec/update.md section 10).
+compatible=@MODEL@
+bootloader=@BOOTLOADER@
+# Verity bundles only: a plain bundle is never opened.
+bundle-formats=-plain
+# An install writes the other slot and changes no boot target. sg-update switches the boot target itself, after it
+# has stored `trying` (spec/update.md section 5, installing); were RAUC to switch it on install, a power cut before
+# `trying` was stored would start an image nobody tried and the start-up rule would take it as put on by hand.
+activate-installed=false
+# RAUC's own record of what it wrote (installed.count, installed.timestamp), on the data partition: the updater reads
+# back from it which slot an install wrote. The root is read-only.
+data-directory=/data/rauc
+mountprefix=/run/rauc
+
+[keyring]
+path=/etc/rauc/@KEYRING@
+check-purpose=codesign
+
+[handlers]
+# The image's own counter check, whatever the bundle carries (usr/lib/spacegoat/install-check).
+pre-install=/usr/lib/spacegoat/install-check
+@HANDLERS@
+@SLOTS@

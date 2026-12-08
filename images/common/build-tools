@@ -1,0 +1,10 @@
+# The build tools that shape the root's bytes, at the versions of the image's snapshot (snapshot): build-env.sh installs
+# exactly these, and build-rootfs.sh refuses to build when what is installed differs. Moving the snapshot moves these
+# with it, in the same change. `package version`, one per line.
+apt 3.0.4
+cryptsetup-bin 2:2.7.5-2
+dpkg 1.22.22
+libcryptsetup12 2:2.7.5-2
+libzstd1 1.5.7+dfsg-1+deb13u1
+mmdebstrap 1.5.7-1+deb13u1
+squashfs-tools 1:4.6.1-1+b1

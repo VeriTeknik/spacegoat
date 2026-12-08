@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Runs the updater soon after every start: the start-up rule, and the confirming status read of a release on trial,
+# which must come well within the trial time (60 seconds at the least, sg-update --trial-seconds). So this one has no
+# random delay and a one-second accuracy: it is due at 20 seconds and runs then. The runs every 15 minutes, spread at
+# random over the fleet, are spacegoat-update-poll.timer's.
+[Unit]
+Description=SpaceGoat updater, at start
+Documentation=https://github.com/VeriTeknik/spacegoat
+
+[Timer]
+OnBootSec=20s
+AccuracySec=1s
+RandomizedDelaySec=0
+
+[Install]
+WantedBy=timers.target

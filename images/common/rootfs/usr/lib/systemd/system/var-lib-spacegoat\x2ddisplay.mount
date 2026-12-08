@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The display's key and pairing live on the data partition, so an update keeps the device paired.
+[Unit]
+Description=SpaceGoat display state, on the data partition
+Documentation=https://github.com/VeriTeknik/spacegoat
+Requires=data.mount
+After=data.mount
+Before=spacegoat-display.service spacegoat-update.service
+
+[Mount]
+What=/data/spacegoat-display
+Where=/var/lib/spacegoat-display
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target

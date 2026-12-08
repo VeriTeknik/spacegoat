@@ -1,0 +1,20 @@
+# The packages of the common layer, one per line; a model adds its own (its kernel, its boot tools, its display stack).
+systemd
+systemd-sysv
+udev
+dbus
+kmod
+initramfs-tools
+# dm-verity in the initramfs (veritysetup)
+cryptsetup-bin
+# The installer and its D-Bus service
+rauc
+rauc-service
+# The install-check handler reads the counter the bundle's image embeds
+squashfs-tools
+# Lets the updater ask logind for a restart, and nobody else (etc/polkit-1/rules.d)
+polkitd
+# The updater
+libcurl4t64
+ca-certificates
+e2fsprogs

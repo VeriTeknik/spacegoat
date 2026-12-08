@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# display.conf (the hub's address) lives on the data partition; the root holds an empty file to mount it on. A device
+# set up by hand has none until its setup writes one.
+[Unit]
+Description=SpaceGoat display.conf, on the data partition
+Documentation=https://github.com/VeriTeknik/spacegoat
+Requires=data.mount
+After=data.mount
+ConditionPathExists=/data/spacegoat/display.conf
+Before=spacegoat-display.service spacegoat-update.service
+
+[Mount]
+What=/data/spacegoat/display.conf
+Where=/etc/spacegoat/display.conf
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target
