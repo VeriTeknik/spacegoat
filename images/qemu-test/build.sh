@@ -23,20 +23,31 @@ export SOURCE_DATE_EPOCH
 
 sh "$repo/images/common/test-bundle-keys.sh" "$work/keys"
 
-if [ ! -x "$work/programs/sg-update" ]; then
-  cmake -S "$repo/boards/linux" -B "$work/cmake" -DCMAKE_BUILD_TYPE=Release \
-    -DSG_RELEASE_KEYS="$repo/boards/linux/release-keys/test.keys" -DCMAKE_C_FLAGS="-ffile-prefix-map=$repo=." >/dev/null
-  cmake --build "$work/cmake" -j"$(nproc)" --target sg-update rauc_probe >/dev/null
-  mkdir -p "$work/programs"
-  cp "$work/cmake/sg-update" "$work/cmake/rauc_probe" "$work/programs/"
-fi
+# The programs are built every time (an incremental build: quick when nothing changed), so that the image never
+# carries an sg-update or rauc_probe older than the tree.
+cmake -S "$repo/boards/linux" -B "$work/cmake" -DCMAKE_BUILD_TYPE=Release \
+  -DSG_RELEASE_KEYS="$repo/boards/linux/release-keys/test.keys" -DCMAKE_C_FLAGS="-ffile-prefix-map=$repo=." >/dev/null
+cmake --build "$work/cmake" -j"$(nproc)" --target sg-update rauc_probe >/dev/null
+mkdir -p "$work/programs"
+cp "$work/cmake/sg-update" "$work/cmake/rauc_probe" "$work/programs/"
+
+# What a root is made from: the programs, the common layer, this model's files, the units and the keyring. A root
+# built from other inputs is built again; one whose inputs are the same is kept.
+inputs() {
+  { find "$work/programs" "$repo/images/common" "$here/rootfs" "$repo/boards/linux/deploy" -type f ! -path '*/tests/*' -print
+    echo "$here/handlers.conf"; echo "$here/slots.conf"; echo "$work/keys/test-keyring.pem"; } |
+    LC_ALL=C sort | while read -r f; do printf '%s ' "${f#"$repo"/}"; sha256sum < "$f"; done | sha256sum | cut -c1-64
+}
+key=$(inputs)
 
 rootfs() { # <dir> <counter>
-  [ -f "$work/$1/verity.env" ] && return 0
+  if [ -f "$work/$1/verity.env" ] && [ "$(cat "$work/$1/inputs.sha256" 2>/dev/null)" = "$key" ]; then return 0; fi
+  rm -rf "$work/$1"
   sh "$repo/images/common/build-rootfs.sh" --out "$work/$1" --model qemu-test --counter "$2" --version "1.0.$2" \
     --bootloader custom --handlers "$here/handlers.conf" --slots "$here/slots.conf" \
     --keyring "$work/keys/test-keyring.pem" --programs "$work/programs" --overlay "$here/rootfs" \
     --packages linux-image-arm64 --trial-seconds 160
+  echo "$key" > "$work/$1/inputs.sha256"
 }
 rootfs a 1
 rootfs b 2

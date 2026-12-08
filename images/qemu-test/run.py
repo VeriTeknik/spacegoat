@@ -128,15 +128,16 @@ def guest_results(name):
         check(name, "the step inside the guest ran", False, "no result file")
         return
     with open(path) as f:
-        for line in f:
-            line = line.rstrip("\n")
-            if line.startswith("PASS "):
-                check(name, line[5:], True)
-            elif line.startswith("FAIL "):
-                what, _, detail = line[5:].partition(": ")
-                check(name, what, False, detail)
-            elif line.startswith("NOTE "):
-                print("    note: " + line[5:])
+        lines = [line.rstrip("\n") for line in f]
+    check(name, "the step ran to its last check (its completion record)", "DONE" in lines, "no DONE line: the step was cut short")
+    for line in lines:
+        if line.startswith("PASS "):
+            check(name, line[5:], True)
+        elif line.startswith("FAIL "):
+            what, _, detail = line[5:].partition(": ")
+            check(name, what, False, detail)
+        elif line.startswith("NOTE "):
+            print("    note: " + line[5:])
 
 
 def check(start_name, what, ok, detail=""):
@@ -165,6 +166,11 @@ diag() {
       echo "== $u"; journalctl -u "$u" -b --no-pager | tail -15; done; } > /run/qemu-test/diag.log 2>&1
 }
 probe() { as_user sg-update /usr/local/bin/rauc_probe "$@"; }
+# The step's last required check is done: the host takes a report without this line as a step cut short.
+complete() { echo "DONE" >> "$R"; sync; }
+# RAUC's journal from a point taken just before an install, so that each refusal is judged by its own hook line.
+rauc_cursor() { journalctl -u rauc.service -n 0 --show-cursor --no-pager | sed -n 's/^-- cursor: //p'; }
+hook_line() { journalctl -u rauc.service --after-cursor "$1" --no-pager | grep 'spacegoat install-check' | tail -1; }
 booted() { /usr/local/bin/rauc_probe running | head -1; }
 # A bundle placed where sg-update keeps its download: the updater's file, 0600, as the downloaded file is.
 place() { # <bundle> -> prints the path
@@ -205,6 +211,23 @@ journalctl -u spacegoat-update.service -b --no-pager | tail -12 > /run/qemu-test
 [ "$started" = 0 ] && [ "$result" = success ] && [ "$status" = 0 ] && [ "${ran:-0}" -gt 0 ] && pass "spacegoat-update.service runs and ends cleanly on an unpaired device" || fail "updater unit unpaired" "start=$started Result=$result ExecMainStatus=$status started-at=$ran: $(tail -4 /run/qemu-test/update-unit.log | tr '\n' ' ')"
 # The updater's own first state, or a failure: the step never writes it in the updater's place.
 [ "$(cat /data/spacegoat/update/state 2>/dev/null)" = "1 - -" ] && pass "the updater stored its first state (1 - -)" || fail "the updater stored its first state" "state '$(cat /data/spacegoat/update/state 2>&1)'"
+
+# The updater's start timer has no random delay and a one-second accuracy (its run must come within even a 60 s trial
+# time); the every-15-minutes runs are another timer's.
+t=$(systemctl show -p RandomizedDelayUSec,AccuracyUSec spacegoat-update.timer | tr '\n' ' ')
+echo "$t" | grep -q 'RandomizedDelayUSec=0 ' && echo "$t" | grep -q 'AccuracyUSec=1s' && pass "the updater's start timer runs on time ($t)" || fail "updater start timer" "$t"
+systemctl is-enabled spacegoat-update-poll.timer >/dev/null && pass "the every-15-minutes timer is enabled" || fail "poll timer" "$(systemctl is-enabled spacegoat-update-poll.timer 2>&1)"
+# The trial watchdog's timer does not wait for sysinit.target (and so for the data partition's fsck).
+deps=$(systemctl show -p After,Requires spacegoat-trial-watchdog.timer | tr '\n' ' ')
+echo "$deps" | grep -q 'sysinit.target' && fail "the trial watchdog timer does not wait for sysinit.target" "$deps" || pass "the trial watchdog timer does not wait for sysinit.target ($deps)"
+# A hub address the transport would refuse (a trailing /) is no hub address: said, and nothing is attempted with it.
+install -d -m 0755 /data/spacegoat
+printf 'hub = https://hub.example/\n' > /data/spacegoat/display.conf; chmod 0644 /data/spacegoat/display.conf
+systemctl start etc-spacegoat-display.conf.mount
+sleep 1; since=$(date '+%Y-%m-%d %H:%M:%S'); sleep 1
+systemctl start spacegoat-update.service
+journalctl -u spacegoat-update.service --since "$since" --no-pager | grep -q 'gives no hub address that may be believed' && pass "a configured hub origin with a trailing / is not taken" || fail "bad configured origin" "$(journalctl -u spacegoat-update.service --since "$since" --no-pager | tail -4 | tr '\n' ' ')"
+systemctl stop etc-spacegoat-display.conf.mount; rm -f /data/spacegoat/display.conf
 
 # The same unit once the device is paired: the credential files are there, LoadCredential= hands them over and wins
 # over SetCredential='s "-" (the default only when a file cannot be read), so the updater has its identity.
@@ -255,20 +278,20 @@ as_user sg-update busctl call org.freedesktop.login1 /org/freedesktop/login1 org
 
 # A bundle whose counter is the one the device runs: refused by install-check, through the updater's own call.
 B1=$(place bundle-1.raucb)
-since=$(date '+%Y-%m-%d %H:%M:%S')
+cur=$(rauc_cursor)
 if out=$(probe install "$B1" 1 2>&1); then fail "a bundle with counter 1 (= confirmed) is refused" "it installed: $out"; else
-  msg=$(journalctl -u rauc.service --since "$since" --no-pager | grep 'spacegoat install-check' | tail -1)
-  [ -n "$msg" ] && pass "a bundle with counter 1 (= confirmed) is refused by install-check: ${msg#*: }" || fail "lower counter refused by the hook" "refused, but not by install-check: $(journalctl -u rauc.service --since "$since" --no-pager | tail -4 | tr '\n' ' ')"
+  msg=$(hook_line "$cur")
+  echo "$msg" | grep -q 'is not above the confirmed counter 1' && pass "a bundle with counter 1 (= confirmed) is refused by install-check: ${msg#*: }" || fail "lower counter refused by the hook" "not refused as not above confirmed: '$msg' $(journalctl -u rauc.service --after-cursor "$cur" --no-pager | tail -4 | tr '\n' ' ')"
 fi
 rm -f "$B1"
 
 # The updater's call: the bundle file is sg-update's, 0600, and still open for writing while RAUC reads it.
 [ "$(stat -c '%U %a' "$B2")" = "sg-update 600" ] && pass "the bundle handed to RAUC is sg-update's, 0600" || fail "bundle file" "$(stat -c '%U %a' "$B2")"
 # A bundle whose own counter is not the one the updater judged: refused by install-check before any slot is written.
-since=$(date '+%Y-%m-%d %H:%M:%S')
+cur=$(rauc_cursor)
 if out=$(probe install "$B2" 3 2>&1); then fail "a bundle of counter 2 judged as 3 is refused" "it installed: $out"; else
-  msg=$(journalctl -u rauc.service --since "$since" --no-pager | grep 'spacegoat install-check' | tail -1)
-  [ -n "$msg" ] && pass "a bundle of counter 2 judged as release 3 is refused by install-check: ${msg#*: }" || fail "judged counter refused by the hook" "refused, but not by install-check: $(journalctl -u rauc.service --since "$since" --no-pager | tail -4 | tr '\n' ' ')"
+  msg=$(hook_line "$cur")
+  echo "$msg" | grep -q "the release the updater judged is '3'" && pass "a bundle of counter 2 judged as release 3 is refused by install-check: ${msg#*: }" || fail "judged counter refused by the hook" "not refused as another judged counter: '$msg' $(journalctl -u rauc.service --after-cursor "$cur" --no-pager | tail -4 | tr '\n' ' ')"
 fi
 [ ! -e /run/spacegoat-update/installing ] && pass "the judged counter file is gone after the install" || fail "judged file removed" "$(ls -l /run/spacegoat-update)"
 if out=$(probe install "$B2" 2 2>&1); then
@@ -287,7 +310,7 @@ as_user sg-update sh -c 'printf "switchedTo rootfs.1 2\n" > /data/spacegoat/upda
 echo kept > /data/qemu-test-kept
 sync
 note "restart-asked: sg-update asks logind for the restart"
-diag; sync; probe restart || { fail "sg-update may ask logind for a restart" "refused"; poweroff; }
+complete; diag; sync; probe restart || { fail "sg-update may ask logind for a restart" "refused"; poweroff; }
 sleep 600
 '''
 
@@ -298,7 +321,7 @@ grep -qx 'counter=2' /etc/spacegoat/image && pass "slot B embeds counter 2" || f
 [ "$(stat -c '%U %a' /data/spacegoat/update)" = "sg-update 700" ] && pass "the updater's state directory is still sg-update's" || fail "state dir" "$(stat -c '%U %a' /data/spacegoat/update)"
 [ "$(/usr/lib/spacegoat/qemu-boot-backend get-state B)" = bad ] && pass "slot B is not marked good" || fail "B not good" "$(/usr/lib/spacegoat/qemu-boot-backend get-state B)"
 note "nothing confirms; the trial watchdog is due 240 s after the start (1.5 times the 160 s trial)"
-diag
+complete; diag
 '''
 
 STEP_FALLBACK = r'''
@@ -308,10 +331,10 @@ grep -qx 'counter=1' /etc/spacegoat/image && pass "it is the counter 1 image" ||
 systemctl start spacegoat-update.service
 [ "$(cat /data/spacegoat/update/state)" = "1 - 2" ] && pass "sg-update's start-up rule recorded the failed trial: state '1 - 2'" || fail "failed trial recorded" "state '$(cat /data/spacegoat/update/state)'"
 B2=$(place bundle-2.raucb)
-since=$(date '+%Y-%m-%d %H:%M:%S')
+cur=$(rauc_cursor)
 if out=$(probe install "$B2" 2 2>&1); then fail "the failed counter 2 is refused" "it installed: $out"; else
-  msg=$(journalctl -u rauc.service --since "$since" --no-pager | grep 'spacegoat install-check' | tail -1)
-  [ -n "$msg" ] && pass "bundle-2, the counter that failed, is refused by install-check: ${msg#*: }" || fail "failed counter refused by the hook" "$(journalctl -u rauc.service --since "$since" --no-pager | tail -4 | tr '\n' ' ')"
+  msg=$(hook_line "$cur")
+  echo "$msg" | grep -q 'is not above the counter that failed, 2' && pass "bundle-2, the counter that failed, is refused by install-check: ${msg#*: }" || fail "failed counter refused by the hook" "not refused as the failed counter: '$msg' $(journalctl -u rauc.service --after-cursor "$cur" --no-pager | tail -4 | tr '\n' ' ')"
 fi
 rm -f "$B2"
 B3=$(place bundle-3.raucb)
@@ -321,7 +344,7 @@ else fail "bundle-3 installs" "$out"; fi
 as_user sg-update sh -c 'printf "1 3 2\n" > /data/spacegoat/update/state'
 expect "sg-update makes rootfs.1 the boot target" probe active rootfs.1
 as_user sg-update sh -c 'printf "switchedTo rootfs.1 3\n" > /data/spacegoat/update/marker'
-diag; sync; probe restart || { fail "restart" "refused"; poweroff; }
+complete; diag; sync; probe restart || { fail "restart" "refused"; poweroff; }
 sleep 600
 '''
 
@@ -346,14 +369,18 @@ up=$(cut -d. -f1 /proc/uptime)
 while [ "$up" -lt 300 ]; do sleep 5; up=$(cut -d. -f1 /proc/uptime); done
 line=$(journalctl -u spacegoat-trial-watchdog.service -b --no-pager | grep 'spacegoat-trial-watchdog:' | tail -1)
 echo "$line" | grep -q '(B) is good' && pass "the trial watchdog ran and left the good slot alone: ${line#*spacegoat-trial-watchdog: }" || fail "watchdog leaves good slot" "$line"
-diag; poweroff
+complete; diag; poweroff
 sleep 600
 '''
 
 STEP_GOOD_STAYS = r'''
 [ "$(booted)" = rootfs.1 ] && pass "the good slot B starts again at the next start" || fail "B stays" "$(booted)"
 [ "$(cat /data/qemu-test-kept 2>/dev/null)" = kept ] && pass "the data partition still holds what slot A wrote" || fail "data kept" "missing"
-diag; poweroff
+# The updater's own rollback, through its RAUC binding: the slot that is not running good and the boot target.
+expect "sg-update's rollback call goes through RAUC" probe rollback
+[ "$(probe primary | head -1)" = rootfs.0 ] && pass "after the rollback RAUC names rootfs.0 as the next start" || fail "rollback primary" "$(probe primary 2>&1)"
+[ "$(/usr/lib/spacegoat/qemu-boot-backend get-state A)" = good ] && pass "after the rollback slot A is the good one" || fail "rollback A good" "$(/usr/lib/spacegoat/qemu-boot-backend get-state A)"
+complete; diag; poweroff
 sleep 600
 '''
 
@@ -362,12 +389,14 @@ grep -q 'rauc.slot=B' /proc/cmdline && pass "slot B starts on trial" || fail "sl
 systemctl stop dbus.socket dbus.service
 busctl status >/dev/null 2>&1 && fail "the system bus is down" "busctl still answers" || pass "the system bus is down: neither RAUC nor logind answers"
 note "a trial whose system bus is broken: only the trial watchdog can end it"
+complete
 '''
 
 STEP_NODATA = r'''
 grep -q 'rauc.slot=B' /proc/cmdline && pass "slot B starts on trial" || fail "slot B on trial" "$(cat /proc/cmdline)"
 findmnt -n /data >/dev/null && fail "the data partition is not mounted" "it is" || pass "the data partition is not mounted (data.mount masked)"
 note "a trial without its data partition: only the trial watchdog can end it"
+complete
 '''
 
 STEP_NOTHING = r'''
@@ -403,7 +432,10 @@ def main_starts(disk, pristine):
     st = read_bootstate(disk)
     check("1-first", "the boot path holds B as the trial slot", st["try"] == "B" and st["tried"] == "0", str(st))
 
-    slot, console = start(disk, STEP_TRIAL_UNCONFIRMED, "2-trial")
+    # The trial watchdog alone: the updater's own activation is masked for this start (unpaired, it could not confirm,
+    # and its restart at the end of the trial time would come before the watchdog is due).
+    slot, console = start(disk, STEP_TRIAL_UNCONFIRMED, "2-trial",
+                          extra="systemd.mask=spacegoat-update.timer systemd.mask=spacegoat-update-poll.timer systemd.mask=spacegoat-update.path")
     guest_results("2-trial")
     check("2-trial", "the boot path started B", slot == "B")
     wd = [l for l in console.splitlines() if "spacegoat-trial-watchdog:" in l]
@@ -445,6 +477,8 @@ def main_starts(disk, pristine):
     slot, console = start(disk, STEP_GOOD_STAYS, "5-good")
     check("5-good", "the boot path started B", slot == "B")
     guest_results("5-good")
+    st = read_bootstate(disk)
+    check("5-good", "the boot path holds A as the good slot after the rollback", st["good"] == "A" and st["try"] == "-", str(st))
 
     # A flipped byte in slot A's root, at 1024 (inside the squashfs superblock, the first block the kernel reads).
     root_a, _ = parts(pristine)["root-a"]
