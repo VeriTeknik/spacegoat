@@ -9,6 +9,11 @@
 [Unit]
 Description=SpaceGoat trial watchdog
 Documentation=https://github.com/VeriTeknik/spacegoat
+# Not after sysinit.target, as a timer is by default: that waits for local-fs.target, and so for the data partition and
+# its fsck, which has no time limit. A trial whose data partition hangs is left all the same. Stopped at shutdown.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
 
 [Timer]
 OnBootSec=15min

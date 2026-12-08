@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SpaceGoat updater (spec/update.md): one run does what is due now and ends. Started by spacegoat-update.path when the
-# display writes a hint, and by spacegoat-update.timer (soon after boot, for the start-up rule and the confirming
-# status read within the trial time, then every 15 minutes). systemd runs one at a time.
+# display writes a hint, by spacegoat-update.timer (soon after boot, for the start-up rule and the confirming
+# status read within the trial time) and by spacegoat-update-poll.timer (every 15 minutes). systemd runs one at a time.
 #
 # Needs, from the image (images/common, Task 3): the user and group sg-update (spacegoat-update.sysusers.conf); the
 # directory /data/spacegoat/update, owned by sg-update, mode 0700, made when the data partition is made, never here

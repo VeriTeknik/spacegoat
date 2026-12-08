@@ -34,6 +34,14 @@ relabel 0 ec "$work/relabel-0.pem"
 relabel 32 ec "$work/relabel-32.pem"
 relabel 64 ec "$work/relabel-64.pem"
 relabel 0 ed "$work/relabel-ed.pem"
+# The first published P-256 key again, its point written compressed (and hybrid) in the certificate: the same key.
+for form in compressed hybrid; do
+  printf 'asn1=SEQUENCE:k\n[k]\nv=INTEGER:1\np=FORMAT:HEX,OCTETSTRING:%s\nc=EXPLICIT:0,OID:prime256v1\n' \
+    "$(i=0; while [ "$i" -lt 32 ]; do printf '%02x' "$i"; i=$((i + 1)); done)" > "$work/k.cnf"
+  openssl asn1parse -genconf "$work/k.cnf" -out "$work/k.der" -noout
+  openssl ec -inform DER -in "$work/k.der" -conv_form "$form" -out "$work/k-$form.pem" 2>/dev/null
+  openssl req -new -x509 -key "$work/k-$form.pem" -subj /CN=prod-keyring -days 1 -out "$work/relabel-0-$form.pem" >/dev/null 2>&1
+done
 cat "$work/keyring.pem" "$work/relabel-0.pem" > "$work/mixed.pem"
 cp "$work/keyring.pem" "$work/test-renamed.pem"
 openssl x509 -in "$work/keyring.pem" -outform DER -out "$work/keyring.der"
@@ -88,6 +96,14 @@ run() { # <expect> <what> <arguments...>
     > "$work/out" 2>&1
   judge "$expect" "$what" $? 'production\|published\|certificate'
 }
+# The updater cases carry a valid hook and name their own refusal: a missing hook must not be what refuses them.
+run_why() { # <expect> <what> <words the refusal names> <arguments...>
+  expect=$1 what=$2 words=$3
+  shift 3
+  sh "$build" --check-only --model test-model --counter 1 --version 1.0.0 --bootloader custom --slots /dev/null "$@" \
+    > "$work/out" 2>&1
+  judge "$expect" "$what" $? "$words"
+}
 cert() { # <expect> <what> <file>
   sh "$refuse_keys" --cert "$3" > "$work/out" 2>&1
   judge "$1" "$2" $? 'published\|certificate'
@@ -109,6 +125,10 @@ run refuse 'production with the test signer key as a keyring' \
   --production --keyring "$work/relabel-32.pem" --programs "$work/prog-release"
 run refuse 'production with the third published key' \
   --production --keyring "$work/relabel-64.pem" --programs "$work/prog-release"
+run_why refuse 'production with the test keyring key, its point compressed in the certificate' 'published test key' \
+  --production --keyring "$work/relabel-0-compressed.pem" --programs "$work/prog-release" --overlay "$work/model"
+run_why refuse 'production with the test keyring key, its point in the hybrid form' 'published test key' \
+  --production --keyring "$work/relabel-0-hybrid.pem" --programs "$work/prog-release" --overlay "$work/model"
 run refuse 'production with a published key as Ed25519' \
   --production --keyring "$work/relabel-ed.pem" --programs "$work/prog-release"
 run refuse 'production with a fresh key beside a published one' \
@@ -117,16 +137,24 @@ run refuse 'production with a keyring that holds no PEM certificate (DER)' \
   --production --keyring "$work/keyring.der" --programs "$work/prog-release"
 run refuse 'production with an empty keyring' \
   --production --keyring "$work/empty.pem" --programs "$work/prog-release"
-run refuse 'production with an updater that embeds the test release keys' \
-  --production --keyring "$work/keyring.pem" --programs "$work/prog-test"
-run refuse 'production with an updater that embeds the test keys under production ids' \
-  --production --keyring "$work/keyring.pem" --programs "$work/prog-relabel"
-run refuse 'production with an updater that embeds the published unknown signer' \
-  --production --keyring "$work/keyring.pem" --programs "$work/prog-unknown"
-run refuse 'production with no updater' \
-  --production --keyring "$work/keyring.pem" --programs "$work/prog-none"
-run refuse 'production with no programs at all' \
-  --production --keyring "$work/keyring.pem"
+run_why refuse 'production with an updater that embeds the test release keys' 'embeds the published test release keys' \
+  --production --keyring "$work/keyring.pem" --programs "$work/prog-test" --overlay "$work/model"
+run_why refuse 'production with an updater that embeds the test keys under production ids' 'embeds a published release key' \
+  --production --keyring "$work/keyring.pem" --programs "$work/prog-relabel" --overlay "$work/model"
+run_why refuse 'production with an updater that embeds the published unknown signer' 'embeds a published release key' \
+  --production --keyring "$work/keyring.pem" --programs "$work/prog-unknown" --overlay "$work/model"
+run_why refuse 'production with no updater' 'carries the updater' \
+  --production --keyring "$work/keyring.pem" --programs "$work/prog-none" --overlay "$work/model"
+run_why refuse 'production with no programs at all' 'carries the updater' \
+  --production --keyring "$work/keyring.pem" --overlay "$work/model"
+# The hook the image ends up with: a later overlay that gives a file that is not executable wins over an earlier one.
+mkdir -p "$work/nonexec/usr/lib/spacegoat"
+printf '#!/bin/sh\nexit 2\n' > "$work/nonexec/usr/lib/spacegoat/boot-trial"
+chmod 0644 "$work/nonexec/usr/lib/spacegoat/boot-trial"
+run_why refuse 'production whose last overlay replaces the hook with a file that is not executable' 'boot-trial hook' \
+  --production --keyring "$work/keyring.pem" --programs "$work/prog-release" --overlay "$work/model" --overlay "$work/nonexec"
+run_why pass 'production whose last overlay gives the executable hook' '' \
+  --production --keyring "$work/keyring.pem" --programs "$work/prog-release" --overlay "$work/nonexec" --overlay "$work/model"
 # The counter: up to 2^53 - 1 and no further, as the updater and install-check read it.
 counter() { # <expect> <counter>
   sh "$build" --check-only --model test-model --counter "$2" --version 1.0.0 --bootloader custom --slots /dev/null \
@@ -142,6 +170,7 @@ counter refuse 012
 cert pass   'a fresh bundle signer' "$work/keyring.pem"
 cert refuse 'the test bundle signer' "$work/test/test-signer.pem"
 cert refuse 'the test signer key under another subject' "$work/relabel-32.pem"
+cert refuse 'the test keyring key with a compressed point' "$work/relabel-0-compressed.pem"
 cert refuse 'a signer file with no certificate' "$work/empty.pem"
 # Fail closed: when the published keys cannot be derived, nothing is compared and nothing passes.
 PATH="$work/brokenssl:$PATH" sh "$refuse_keys" --cert "$work/keyring.pem" > "$work/out" 2>&1

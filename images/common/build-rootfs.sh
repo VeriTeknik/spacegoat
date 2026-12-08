@@ -109,8 +109,14 @@ if [ "$production" = 1 ]; then
     die "a production image never embeds a published release key, whatever its id: see above"
   # The trial watchdog asks the model's boot-trial hook; without one it only logs, and a trial that never confirms is
   # never left (images/README.md, "The trial").
+  # The hook the image ends up with: overlays are copied in order, so the last one that has the file decides, and the
+  # copy keeps it executable only when it is (copy_tree's mode X).
   hook=0
-  for o in "$here/rootfs" $overlays; do [ -x "$o/usr/lib/spacegoat/boot-trial" ] && hook=1; done
+  for o in "$here/rootfs" $overlays; do
+    if [ -e "$o/usr/lib/spacegoat/boot-trial" ] || [ -L "$o/usr/lib/spacegoat/boot-trial" ]; then
+      if [ -f "$o/usr/lib/spacegoat/boot-trial" ] && [ ! -L "$o/usr/lib/spacegoat/boot-trial" ] && [ -x "$o/usr/lib/spacegoat/boot-trial" ]; then hook=1; else hook=0; fi
+    fi
+  done
   [ "$hook" = 1 ] || die "a production image needs the model's boot-trial hook (usr/lib/spacegoat/boot-trial in an --overlay): without it the trial watchdog cannot end a trial"
 else
   echo "build-rootfs: a TEST image (not --production): it may trust the test keyring and the test release keys"
@@ -141,7 +147,7 @@ copy_tree() { (cd "$1" && tar --sort=name --owner=0 --group=0 --numeric-owner --
 copy_tree "$here/rootfs" "$stage/overlay"
 for o in $overlays; do copy_tree "$o" "$stage/overlay"; done
 [ -z "$programs" ] || copy_tree "$programs" "$stage/programs"
-for u in spacegoat-update.service spacegoat-update.path spacegoat-update.timer spacegoat-display.service; do
+for u in spacegoat-update.service spacegoat-update.path spacegoat-update.timer spacegoat-update-poll.timer spacegoat-display.service; do
   cp "$repo/boards/linux/deploy/$u" "$stage/units/$u"
 done
 cp "$slots" "$stage/slots"

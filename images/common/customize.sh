@@ -42,7 +42,7 @@ for p in "$sg/programs/"*; do
   install -m 0755 "$p" "/usr/local/bin/$(basename "$p")"
 done
 for u in "$sg/units/"*; do install -m 0644 "$u" "/usr/lib/systemd/system/$(basename "$u")"; done
-if [ -x /usr/local/bin/sg-update ]; then systemctl enable spacegoat-update.timer spacegoat-update.path; fi
+if [ -x /usr/local/bin/sg-update ]; then systemctl enable spacegoat-update.timer spacegoat-update-poll.timer spacegoat-update.path; fi
 if [ -x /usr/local/bin/sg-display ]; then systemctl enable spacegoat-display.service; fi
 
 # One trial time for the updater and its watchdog: the watchdog's first look is at 1.5 times the updater's trial, so

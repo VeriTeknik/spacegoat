@@ -56,9 +56,22 @@ certs() { # <file>: refuses the published keys among its certificates; a file wi
     [ -s "$c" ] || continue
     subject=$(openssl x509 -in "$c" -noout -subject 2>/dev/null) || { echo "refuse-test-keys: a certificate in $1 cannot be read" >&2; exit 1; }
     # A public key that cannot be exported is refused: an empty export would hash to the sha256 of nothing and pass
-    # as "not a published key".
-    if ! openssl x509 -in "$c" -noout -pubkey > "$work/cert-pub.pem" 2>/dev/null || [ ! -s "$work/cert-pub.pem" ] ||
-      ! openssl pkey -pubin -in "$work/cert-pub.pem" -outform DER > "$work/cert-pub.der" 2>/dev/null || [ ! -s "$work/cert-pub.der" ]; then
+    # as "not a published key". An EC key is compared in the uncompressed point form the published references are derived in: the same key with
+    # a compressed (or hybrid) point is the same key, and its encoding must not hide it. A key that is not EC (Ed25519)
+    # has one encoding and is exported as it is.
+    if ! openssl x509 -in "$c" -noout -pubkey > "$work/cert-pub.pem" 2>/dev/null || [ ! -s "$work/cert-pub.pem" ]; then
+      : > "$work/cert-pub.der"
+    elif ! openssl ec -pubin -in "$work/cert-pub.pem" -conv_form uncompressed -outform DER > "$work/cert-pub.der" 2>/dev/null ||
+      [ ! -s "$work/cert-pub.der" ]; then
+      # Only an Ed25519 key may be exported as it is; any other key that cannot be put in the uncompressed form is
+      # refused, never compared in a form that could hide it.
+      if openssl pkey -pubin -in "$work/cert-pub.pem" -noout -text_pub 2>/dev/null | grep -q '^ED25519 Public-Key'; then
+        openssl pkey -pubin -in "$work/cert-pub.pem" -outform DER > "$work/cert-pub.der" 2>/dev/null || : > "$work/cert-pub.der"
+      else
+        : > "$work/cert-pub.der"
+      fi
+    fi
+    if [ ! -s "$work/cert-pub.der" ]; then
       echo "refuse-test-keys: the public key of a certificate in $1 ($subject) cannot be exported; refused" >&2
       exit 1
     fi
