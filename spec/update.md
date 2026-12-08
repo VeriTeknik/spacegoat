@@ -176,14 +176,14 @@ A release on trial does not move `confirmed`, so a failed trial never locks a de
 It then, in this order:
 
 0. writes the mark `confirming <counter>`, with the counter of `trying`, in a write that is whole or absent after a power cut, as the marker of installing step 4;
-1. marks the running image good with its platform, so that the platform no longer returns to the previous image;
+1. marks the running image good with its platform, so that the platform no longer returns to the previous image, and, once the platform call returns success, rewrites the mark as `marked-good <counter>` in the same way; only a call that returned success lets the device go on to step 2;
 2. stores `confirmed` as `trying`, and empties `trying`;
 3. empties `lastFailed` when it is set and less than the new `confirmed`;
 4. removes the `switchedTo` marker and the `confirming` mark.
 
 A power cut after step 1 and before step 2 leaves an image marked good with `trying` still set; the next start finds the image's counter equal to `trying` and confirms again, which is harmless.
-It need not read another status answer for that: a device that finds a `confirming` mark whose counter equals `trying`, and whose platform reads the running image as marked good, goes on from step 2.
-The platform's good state alone is never enough, because some boot paths read a slot that is new on trial as good; and a mark-good call that the platform refused leaves nothing to go on from: the device removes the `confirming` mark, and confirms only after another status answer.
+It need not read another status answer for that. A device that finds `marked-good <counter>` with the counter of `trying` goes on from step 2. One that finds `confirming <counter>` with that counter, within the trial time, makes the call of step 1 again (a status answer was read before the mark was written), and goes on only when the call returns success. When the platform answers that it did not mark the image, the device removes the mark, and makes the call again only after another status answer; when no answer comes at all, it makes the call again within the trial time.
+The platform reading the running image as good is never enough: some boot paths read a slot that is new on trial as good, so only a call that returned success, in this run or recorded as `marked-good`, confirms.
 
 **Rolling back.** A release that does not confirm within the board's trial time is left: its own watchdog starts the device again, and the platform starts the previous image, as it does when the new image cannot start at all.
 A power cut during the trial, after the boot target was switched, is a failed trial too, and this is accepted: a new release must reach the hub service and mark itself good, and a start that does not is a failure.
