@@ -10,7 +10,9 @@ Boots the disk that build.sh made on an aarch64 `virt` machine (TCG is enough) a
   3. Another user cannot install, mark or ask for a restart: refused by the bus policy and by polkit.
   4. A root with one flipped byte is never used: dm-verity stops the start.
   and around them: the trial watchdog leaves a trial that is not marked good, and the previous slot starts; it leaves a
-  good slot alone; the updater's unit starts on a device that is not paired; the data partition survives.
+  good slot alone; the updater's unit starts on a device that is not paired and has its identity on one that is; the
+  update hint is readable by the updater alone; a slot marked good behind the updater's confirming mark is confirmed
+  without a status answer; the data partition survives.
 
 The harness is the board's boot path: before each start it reads the record on `bootstate` (the format of
 rootfs/usr/lib/spacegoat/qemu-boot-backend), picks the slot, and starts that slot's kernel and initrd with its command
@@ -200,10 +202,36 @@ status=$(systemctl show -p ExecMainStatus --value spacegoat-update.service)
 ran=$(systemctl show -p ExecMainStartTimestampMonotonic --value spacegoat-update.service)
 journalctl -u spacegoat-update.service -b --no-pager | tail -12 > /run/qemu-test/update-unit.log
 [ "$started" = 0 ] && [ "$result" = success ] && [ "$status" = 0 ] && [ "${ran:-0}" -gt 0 ] && pass "spacegoat-update.service runs and ends cleanly on an unpaired device" || fail "updater unit unpaired" "start=$started Result=$result ExecMainStatus=$status started-at=$ran: $(tail -4 /run/qemu-test/update-unit.log | tr '\n' ' ')"
-[ -f /data/spacegoat/update/state ] && pass "the updater stored its first state ($(cat /data/spacegoat/update/state))" || {
-  note "the updater stored no state; the step writes the first-start state as sg-update"
-  as_user sg-update sh -c 'printf "1 - -\n" > /data/spacegoat/update/state'
-}
+# The updater's own first state, or a failure: the step never writes it in the updater's place.
+[ "$(cat /data/spacegoat/update/state 2>/dev/null)" = "1 - -" ] && pass "the updater stored its first state (1 - -)" || fail "the updater stored its first state" "state '$(cat /data/spacegoat/update/state 2>&1)'"
+
+# The same unit once the device is paired: the credential files are there, LoadCredential= hands them over and wins
+# over SetCredential='s "-" (the default only when a file cannot be read), so the updater has its identity.
+install -m 0600 -o spacegoat-display -g spacegoat-display /dev/null /var/lib/spacegoat-display/seed
+head -c 32 /dev/urandom > /var/lib/spacegoat-display/seed
+printf '6f1c1f2e-3d4b-4a5c-8d7e-9f0a1b2c3d4e' > /var/lib/spacegoat-display/device_id
+chown spacegoat-display:spacegoat-display /var/lib/spacegoat-display/device_id; chmod 0600 /var/lib/spacegoat-display/device_id
+since=$(date '+%Y-%m-%d %H:%M:%S'); sleep 1
+systemctl start spacegoat-update.service; started=$?
+paired=$(journalctl -u spacegoat-update.service --since "$since" --no-pager)
+echo "$paired" >> /run/qemu-test/update-unit.log
+if [ "$started" = 0 ] && echo "$paired" | grep -q 'sg-update: done' && ! echo "$paired" | grep -q 'no device identity'; then
+  pass "on a paired device the unit hands the updater the real credentials: it has its identity"
+else fail "updater unit paired" "start=$started: $(echo "$paired" | tail -5 | tr '\n' ' ')"; fi
+rm -f /var/lib/spacegoat-display/seed /var/lib/spacegoat-display/device_id
+
+# The update hint: a directory of the group spacegoat-hint that passes the group on, a file the display writes 0640
+# under its unit's umask, read by the updater's unit (its run says a release is hinted) and by no other user.
+[ "$(stat -c '%U %G %a' /run/spacegoat-hint)" = "spacegoat-display spacegoat-hint 2750" ] && pass "/run/spacegoat-hint is the display's, setgid spacegoat-hint, 2750" || fail "hint directory" "$(stat -c '%U %G %a' /run/spacegoat-hint 2>&1)"
+systemctl show -p SupplementaryGroups --value spacegoat-update.service | grep -qw spacegoat-hint && pass "only the updater's unit is given spacegoat-hint" || fail "updater hint group" "$(systemctl show -p SupplementaryGroups --value spacegoat-update.service)"
+systemctl show -p SupplementaryGroups --value spacegoat-display.service | grep -qw spacegoat-hint && fail "the display is not given spacegoat-hint" "it is" || pass "the display's unit is not given spacegoat-hint"
+as_user spacegoat-display sh -c 'umask 077; printf "5\n" > /run/spacegoat-hint/counter.new && chmod 0640 /run/spacegoat-hint/counter.new && mv /run/spacegoat-hint/counter.new /run/spacegoat-hint/counter'
+[ "$(stat -c '%U %G %a' /run/spacegoat-hint/counter)" = "spacegoat-display spacegoat-hint 640" ] && pass "the hint written as the display is 0640, group spacegoat-hint" || fail "hint file" "$(stat -c '%U %G %a' /run/spacegoat-hint/counter 2>&1)"
+as_user nobody cat /run/spacegoat-hint/counter >/dev/null 2>&1 && fail "another user cannot read the hint" "it can" || pass "another user cannot read the hint"
+since=$(date '+%Y-%m-%d %H:%M:%S'); sleep 1
+systemctl start spacegoat-update.service
+journalctl -u spacegoat-update.service --since "$since" --no-pager | grep -q 'a release is hinted' && pass "the updater's unit reads the hint the display wrote" || fail "updater reads the hint" "$(journalctl -u spacegoat-update.service --since "$since" --no-pager | tail -4 | tr '\n' ' ')"
+rm -f /run/spacegoat-hint/counter
 
 # Another user: refused by the bus policy before RAUC opens anything; reading is allowed.
 B2=$(place bundle-2.raucb)
@@ -299,8 +327,20 @@ sleep 600
 STEP_TRIAL_CONFIRMED = r'''
 [ "$(booted)" = rootfs.1 ] && pass "slot B starts on trial again" || fail "slot B" "$(booted)"
 grep -qx 'counter=3' /etc/spacegoat/image && pass "slot B now holds counter 3" || fail "image counter" "$(cat /etc/spacegoat/image)"
+[ "$(probe is-good | head -1)" = 0 ] && pass "RAUC reads the trial slot's boot-status back as not good" || fail "is-good read back (trial)" "$(probe is-good 2>&1)"
+# As sg-update does after a status answer: the confirming mark naming the counter on trial, then the mark good.
+as_user sg-update sh -c 'umask 077; printf "confirming 3\n" > /data/spacegoat/update/confirming'
 expect "sg-update marks the running slot good" probe good
 [ "$(/usr/lib/spacegoat/qemu-boot-backend get-state B)" = good ] && pass "slot B is good" || fail "B good" "$(/usr/lib/spacegoat/qemu-boot-backend get-state B)"
+[ "$(probe is-good | head -1)" = 1 ] && pass "RAUC reads the running slot's boot-status back as good" || fail "is-good read back" "$(probe is-good 2>&1)"
+[ "$(probe primary | head -1)" = rootfs.1 ] && pass "RAUC reads the primary slot back: rootfs.1" || fail "primary read back" "$(probe primary 2>&1)"
+# Marked good behind the confirming mark, `trying` still 3, and no hub to answer (the device is not paired): a run that
+# stopped there is finished from the mark and the slot's good state, without a status answer and without a restart.
+since=$(date '+%Y-%m-%d %H:%M:%S'); sleep 1
+systemctl start spacegoat-update.service
+[ "$(cat /data/spacegoat/update/state)" = "3 - -" ] && pass "sg-update finished the confirmation from the good slot without a status answer: state '3 - -'" || fail "confirm from the good slot" "state '$(cat /data/spacegoat/update/state)' $(journalctl -u spacegoat-update.service --since "$since" --no-pager | tail -4 | tr '\n' ' ')"
+[ ! -e /data/spacegoat/update/marker ] && [ ! -e /data/spacegoat/update/confirming ] && pass "... and removed the switch marker and the confirming mark" || fail "marks removed" "$(ls /data/spacegoat/update)"
+journalctl -u spacegoat-update.service --since "$since" --no-pager | grep -q 'lastResult installed' && pass "... with lastResult installed" || fail "lastResult installed" "$(journalctl -u spacegoat-update.service --since "$since" --no-pager | tail -3 | tr '\n' ' ')"
 up=$(cut -d. -f1 /proc/uptime)
 while [ "$up" -lt 300 ]; do sleep 5; up=$(cut -d. -f1 /proc/uptime); done
 line=$(journalctl -u spacegoat-trial-watchdog.service -b --no-pager | grep 'spacegoat-trial-watchdog:' | tail -1)
