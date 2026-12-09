@@ -184,7 +184,10 @@ fn relay_origin(url: &str, allow_local: bool) -> Result<String, &'static str> {
     match origin.strip_prefix("wss://") {
         Some(authority) => {
             let host_end = authority.rfind(']').map_or(0, |at| at + 1);
-            match authority.get(host_end..).and_then(|rest| rest.rfind(':').and_then(|at| rest.get(at + 1..))) {
+            match authority
+                .get(host_end..)
+                .and_then(|rest| rest.rfind(':').and_then(|at| rest.get(at + 1..)))
+            {
                 None => Ok(origin),
                 Some("443") => Ok(origin.trim_end_matches(":443").to_owned()),
                 Some(_) => Err("must be wss on port 443: name no other port"),

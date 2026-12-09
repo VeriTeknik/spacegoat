@@ -614,13 +614,17 @@ async fn drain_off_before_the_drain_is_done_lets_the_job_end_and_connects_again(
     assert_eq!(running.stop(), 0);
 }
 
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_open_when_the_list_expires_runs_to_its_end_and_no_new_job_is_taken() {
     let relay = FakeRelay::bind().await;
     let pieces: Vec<String> = (0..40).map(|i| json!({"n": i}).to_string()).collect();
     let expires = expires_at(SystemTime::now() + Duration::from_secs(5));
-    let setup = setup(json!({"answer": pieces, "chunkDelayMs": 150}), &relay.url(), NO_PANEL, &expires);
+    let setup = setup(
+        json!({"answer": pieces, "chunkDelayMs": 150}),
+        &relay.url(),
+        NO_PANEL,
+        &expires,
+    );
     let running = Running::start(&setup, |_| {});
     let mut conn = relay.accept().await;
     conn.handshake(&setup.public_key()).await;
@@ -667,7 +671,12 @@ async fn a_job_open_when_the_list_expires_runs_to_its_end_and_no_new_job_is_take
 async fn a_model_process_over_its_budget_mid_job_is_stopped_and_the_job_ends_with_error() {
     let relay = FakeRelay::bind().await;
     let pieces: Vec<String> = (0..100).map(|i| json!({"n": i}).to_string()).collect();
-    let setup = setup(json!({"answer": pieces, "chunkDelayMs": 50}), &relay.url(), NO_PANEL, FAR);
+    let setup = setup(
+        json!({"answer": pieces, "chunkDelayMs": 50}),
+        &relay.url(),
+        NO_PANEL,
+        FAR,
+    );
     let readings = plenty();
     let held = std::sync::Arc::clone(&readings);
     let running = Running::start(&setup, move |options| {
@@ -704,7 +713,12 @@ async fn a_model_process_over_its_budget_mid_job_is_stopped_and_the_job_ends_wit
 async fn a_second_job_or_a_request_without_stream_is_refused_and_a_reused_id_is_bad_frame() {
     let relay = FakeRelay::bind().await;
     let pieces: Vec<String> = (0..20).map(|i| json!({"n": i}).to_string()).collect();
-    let setup = setup(json!({"answer": pieces, "chunkDelayMs": 50}), &relay.url(), NO_PANEL, FAR);
+    let setup = setup(
+        json!({"answer": pieces, "chunkDelayMs": 50}),
+        &relay.url(),
+        NO_PANEL,
+        FAR,
+    );
     let running = Running::start(&setup, |_| {});
     let mut conn = relay.accept().await;
     conn.handshake(&setup.public_key()).await;
@@ -714,7 +728,10 @@ async fn a_second_job_or_a_request_without_stream_is_refused_and_a_reused_id_is_
     let (pieces, close) = conn.job(&job_id(1), no_stream).await;
     assert!(pieces.is_empty());
     assert_eq!(close["status"], "refused");
-    assert!(setup.requests().is_empty(), "a request without stream reached the model");
+    assert!(
+        setup.requests().is_empty(),
+        "a request without stream reached the model"
+    );
 
     conn.send(json!({"t": "job_open", "job": job_id(2), "lease": "lease-2", "req": request()}))
         .await;
@@ -744,7 +761,12 @@ async fn a_second_job_or_a_request_without_stream_is_refused_and_a_reused_id_is_
 async fn after_its_bad_frame_error_the_worker_sends_nothing_more_not_even_the_open_job_s_close() {
     let relay = FakeRelay::bind().await;
     let pieces: Vec<String> = (0..100).map(|i| json!({"n": i}).to_string()).collect();
-    let setup = setup(json!({"answer": pieces, "chunkDelayMs": 50}), &relay.url(), NO_PANEL, FAR);
+    let setup = setup(
+        json!({"answer": pieces, "chunkDelayMs": 50}),
+        &relay.url(),
+        NO_PANEL,
+        FAR,
+    );
     let running = Running::start(&setup, |_| {});
     let mut conn = relay.accept().await;
     conn.handshake(&setup.public_key()).await;

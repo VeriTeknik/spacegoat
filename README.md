@@ -48,7 +48,7 @@ It runs a language model on a computer of the company that paired it and answers
 - It shares the computer's memory, processor and disk with the company's jobs, one job at a time, within a memory budget and a disk quota set in its `config.json`.
 - Unlike a device, it sees content: each prompt and its answer pass through it as plain text.
   They stay in its memory only: it writes neither to disk nor to its log.
-  Its log holds a job's id, its lease id, sizes, durations, token counts and status, and the worker's own words for why something failed.
+  Its log holds at most a job's id, its duration, its token counts and its status, with the worker's own words for why something failed; and connection events.
 - It runs only a model named in a model list signed by a release key, and only a `llama-server` whose digest is built into it.
 
 ### What it connects to
@@ -65,7 +65,8 @@ It holds the key, the worker id, the owner's consent, the two addresses, the mod
 
 ### Pause, drain and leave
 
-- `spacegoat-worker pause` makes the running worker answer every new job with an error and keep its connection; `pause --off` takes jobs again.
+- `spacegoat-worker pause` makes the running worker tell the relay it takes no job and keep its connection; a job that still comes is refused, and none reaches the model.
+  `pause --off` takes jobs again.
 - `spacegoat-worker drain` lets the running job finish, tells the relay to send no more, closes the connection and stops the worker; `drain --off` withdraws it before then.
 - `spacegoat-worker leave` deletes the key, the worker id, the models, the model list and the consent.
   The panel lists the worker until it is revoked there.

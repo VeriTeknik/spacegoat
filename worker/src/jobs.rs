@@ -79,11 +79,7 @@ pub enum JobEvent {
 impl std::fmt::Debug for JobEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Chunk { job, frame } => f
-                .debug_struct("Chunk")
-                .field("job", job)
-                .field("frame", frame)
-                .finish(),
+            Self::Chunk { job, frame } => f.debug_struct("Chunk").field("job", job).field("frame", frame).finish(),
             Self::Done { job, outcome } => f
                 .debug_struct("Done")
                 .field("job", job)
@@ -158,10 +154,7 @@ async fn execute(
             options.insert("include_usage".to_owned(), Value::Bool(true));
         }
         _ => {
-            req.insert(
-                "stream_options".to_owned(),
-                serde_json::json!({"include_usage": true}),
-            );
+            req.insert("stream_options".to_owned(), serde_json::json!({"include_usage": true}));
         }
     }
     let body = match serde_json::to_vec(&Value::Object(req)) {
