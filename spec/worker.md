@@ -275,7 +275,7 @@ A worker connects again after an error, waiting as after a lost connection (sect
 
 ## 6. Liveness
 
-- The relay sends `ping` every 20 seconds; the worker answers each with `pong`.
+- The relay sends `ping` every 20 seconds, the first 20 seconds after it has verified the `hello`, whether or not the worker has sent `ready`; the worker answers each with `pong`.
 - A `ping` that is not answered within 30 seconds closes the connection, and the relay forgets the worker.
 - A worker that has received nothing from the relay for 60 seconds closes the connection.
 - The relay asks the hub service for a connected worker's status every 60 seconds.
