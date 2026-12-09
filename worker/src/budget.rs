@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The memory budget of the model process (design 4.10).
+//! The memory budget of the model process (`spec/worker.md` section 7).
 //!
 //! The budget is an admission check and a watch, not a limit the kernel enforces: on macOS no process can be given a
 //! hard cap on the memory Metal takes. So:

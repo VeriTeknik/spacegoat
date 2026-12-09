@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The model process: `llama-server`, run as a child process and watched (`spec/worker.md` section 8, design 4.10).
+//! The model process: `llama-server`, run as a child process and watched (`spec/worker.md` section 8).
 //!
 //! - **Which binary.** Only `bin/llama-server` in the state directory, never one found on `PATH`, and only when its
 //!   SHA-256 is the one pinned for this platform in `build/llama-server.pin`, which is built into the worker
@@ -35,8 +35,8 @@
 //! - **Once ready** it is asked `GET /health` every 30 s, with 10 s to answer; three misses in a row (a process that
 //!   is alive but no longer answers) count as a crash: readiness is withdrawn, the process is killed and started
 //!   again after the back-off. Several misses are needed so that a server busy with a long answer is not killed
-//!   mid-job. That a real llama-server answers `/health` within that time while it generates is not measured here
-//!   (A3).
+//!   mid-job. That a real llama-server answers `/health` within that time while it generates is not measured here;
+//!   it is to be checked against the release chosen.
 //! - **Memory** (`budget`). Over the budget its readiness is withdrawn and the model is unloaded (the process
 //!   stopped), and it is not started again: the same model in the same budget would only grow there again. While
 //!   its memory cannot be read it is not ready. While the system's free memory is under the floor, no job is
@@ -448,7 +448,7 @@ pub fn server_args(socket: &Path, model: &Path, n_ctx: u64, slots: u8) -> Result
 ///
 /// A job is cancelled by dropping its response, which closes its connection. That llama-server then stops
 /// generating for that slot is what its server is built to do, but is not in the documentation read for this version
-/// and is not tested here: it is to be checked against the release chosen (A3). The whole model is unloaded with
+/// and is not tested here: it is to be checked against the release chosen. The whole model is unloaded with
 /// `Supervisor::stop`.
 pub struct Endpoint {
     socket: PathBuf,
@@ -696,7 +696,8 @@ struct Plan {
     timing: Timing,
 }
 
-/// Runs the model process and watches it. G5 asks `admit` before each job and `status` for `ready`.
+/// Runs the model process and watches it. The relay connection asks `admit` before each job and `status` for
+/// `ready`.
 pub struct Supervisor {
     shared: Arc<Shared>,
     thread: Mutex<Option<JoinHandle<()>>>,

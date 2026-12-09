@@ -104,7 +104,7 @@ const _: () = assert!(
 );
 
 /// The memory budget when `config.json` sets none (`memoryBudgetBytes`): 8 GiB. A model whose `minMemoryBytes` is
-/// over it is never selected. The task that measures memory (G4) may give a smaller one.
+/// over it is never selected. The owner may set a smaller one in `config.json`.
 pub const DEFAULT_MEMORY_BUDGET: u64 = 8 * 1024 * 1024 * 1024;
 /// The disk quota of `models/` when `config.json` sets none (`diskQuotaBytes`): 32 GiB.
 pub const DEFAULT_DISK_QUOTA: u64 = 32 * 1024 * 1024 * 1024;
@@ -386,9 +386,32 @@ impl ModelList {
     }
 }
 
+/// The longest model name: a catalog alias of the hub service.
+pub const MAX_MODEL_NAME: usize = 128;
+
+/// Whether `name` is of a catalog alias's form (`spec/worker.md` section 7): 1 to 128 characters of `A-Z`, `a-z`,
+/// `0-9`, `.`, `_`, `:`, `/` and `-`, the first a letter or a digit, and not 64 hexadecimal digits alone in either
+/// case (the relay names a model to the hub service by this name, never by a file's digest).
+pub fn is_model_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let Some(first) = bytes.first() else {
+        return false;
+    };
+    let bare_digest = bytes.len() == 64 && bytes.iter().all(u8::is_ascii_hexdigit);
+    bytes.len() <= MAX_MODEL_NAME
+        && first.is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-'))
+        && !bare_digest
+}
+
 fn check_model(model: &Model) -> Result<(), &'static str> {
-    if model.name.is_empty() || model.license.is_empty() {
-        return Err("a model has an empty name or licence");
+    if !is_model_name(&model.name) {
+        return Err("a model's name is not a catalog alias of its form");
+    }
+    if model.license.is_empty() {
+        return Err("a model has an empty licence");
     }
     if !is_sha256(&model.sha256) {
         return Err("a model's sha256 is not 64 lowercase hex digits");
@@ -1769,6 +1792,61 @@ mod tests {
             read_answer(envelope(&good("1", "3", expires, MODEL)).as_bytes(), &root),
             Err(Refusal::Signature)
         );
+    }
+
+    #[test]
+    fn a_model_name_is_a_catalog_alias_and_never_a_bare_digest() {
+        let root = test_root();
+        let list = |name: &str| {
+            let model = MODEL.replace(r#""name":"m""#, &format!(r#""name":{}"#, serde_json::json!(name)));
+            envelope(&format!(
+                r#"{{"expires":"2027-01-06T00:00:00.000Z","models":[{model}],"seq":3,"v":1}}"#
+            ))
+        };
+        let digest = "3304a8cdb394305c71bf7822efb85b6806df4b1095d19fc96190f60de8ab1d22";
+        let longest = format!("a{}", "b".repeat(127));
+        let short_digest = digest.get(..63).unwrap_or_default().to_owned();
+        let long_digest = format!("{digest}0");
+        let not_hex = format!("x{}", digest.get(1..).unwrap_or_default());
+        // Of its form: judged by the signature next.
+        for name in [
+            "m",
+            "example-model-8b-q4",
+            "org/model:v1.2_q4",
+            "Q",
+            "7",
+            longest.as_str(),
+            short_digest.as_str(),
+            long_digest.as_str(),
+            not_hex.as_str(),
+        ] {
+            assert_eq!(
+                read_answer(list(name).as_bytes(), &root),
+                Err(Refusal::Signature),
+                "{name:?}"
+            );
+        }
+        let too_long = format!("a{}", "b".repeat(128));
+        let upper_digest = digest.to_ascii_uppercase();
+        for name in [
+            "",
+            digest,
+            upper_digest.as_str(),
+            too_long.as_str(),
+            "-model",
+            ".model",
+            "/model",
+            "model name",
+            "model\n",
+            "mod\u{e8}le",
+            "model@1",
+        ] {
+            assert!(
+                matches!(read_answer(list(name).as_bytes(), &root), Err(Refusal::Form(_))),
+                "{name:?}: {:?}",
+                read_answer(list(name).as_bytes(), &root)
+            );
+        }
     }
 
     #[test]

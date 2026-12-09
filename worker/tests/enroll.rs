@@ -454,6 +454,33 @@ fn a_panel_alternating_401_and_new_code_is_never_asked_twice_in_a_row_without_a_
 }
 
 #[test]
+fn not_admitted_is_asked_again_after_the_poll_and_said_once_with_the_steps_in_order() {
+    let not_admitted = || reply(403, r#"{"error":"not_admitted"}"#);
+    let panel = FakePanel::start(vec![
+        not_admitted(),
+        not_admitted(),
+        not_admitted(),
+        pending(),
+        enrolled_as(WORKER_ID),
+    ]);
+    let (outcome, waits, out) = pair_recorded(&panel);
+    assert_eq!(outcome, Outcome::Enrolled(WORKER_ID.to_owned()), "{out}");
+    let seen = panel.seen();
+    assert_eq!(seen.len(), 5);
+    // The same code throughout: the panel holds none for an unregistered key, and a new one would only confuse.
+    assert!(seen.iter().all(|s| s.code() == seen[0].code()));
+    assert_eq!(printed_codes(&out).len(), 1, "{out}");
+    // Every 10 seconds (the poll), no growing wait.
+    let poll = recorded_timing().poll;
+    assert_eq!(waits, vec![poll, poll, poll, poll]);
+    // Said once, the fingerprint first and the code second.
+    assert_eq!(out.matches("not registered").count(), 1, "{out}");
+    let register = out.find("register this worker's fingerprint").unwrap();
+    let type_code = out.rfind("type the pairing code").unwrap();
+    assert!(register < type_code, "{out}");
+}
+
+#[test]
 fn pending_is_asked_again_after_the_poll_and_busy_answers_back_off_doubling() {
     let panel = FakePanel::start(vec![
         pending(),

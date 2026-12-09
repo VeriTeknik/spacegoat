@@ -10,7 +10,7 @@
 #   one line per platform, in this order: <platform> <64 lowercase hex digits> or -
 # A digest needs a version; a version of "-" needs every digest to be "-".
 #
-# No release has been chosen yet: the owner measures and picks one (task A3) and writes its version and digests here.
+# No release has been chosen yet: the owner measures releases against this worker, picks one and writes its version and digests here.
 # A first digest may be written only:
 # - for a static llama-server (one file holds all it loads), or together with a digest of every other file its
 #   release archive holds (shared libraries it loads from beside itself), which this file does not take yet; and

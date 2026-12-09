@@ -9,12 +9,14 @@
 //! | `202 {"status":"pending",...}` | Asks again after `Timing::poll` (10 s), with the same code |
 //! | `200 {"status":"enrolled","workerId":<lowercase UUID>}` | Returns the id; the caller records it before using it |
 //! | `409 {"error":"new_code_required"}` | Makes a new code and shows it; the first is tried at once, further ones in a row wait as for `503` |
+//! | `403 {"error":"not_admitted"}` | No one has registered this worker's fingerprint in the panel yet: says once that it must be registered there first and the code typed second, keeps the code, and asks again after `Timing::poll` (10 s), without a growing wait |
 //! | `401`, its body not read | Tries once more at once; after a second in a row says its identity is refused and asks again every `Timing::refused` (5 min). It never sets the clock |
 //! | `404`, `429`, `503`, anything else, a body over 512 bytes, or no answer at all | Waits and asks again: 10 s, doubling to 5 min, plus a random addition of at most a quarter |
 //!
 //! Each request carries the same body, with the current timestamp and a new signature. Never two requests in a row
 //! at once: a panel that alternates `401` and `new_code_required` is asked with growing waits, as when busy. The code
-//! lives in memory only: a stopped `enroll` makes a new one when it is run again.
+//! is kept in the state directory (`pair_keeping`, `statedir::PAIRING_CODE_FILE`) until the worker is paired, so a
+//! stopped `enroll` shows the same code when it is run again.
 //!
 //! The client talks to one origin, over TLS with the certificate verified against the compiled-in Mozilla roots,
 //! follows no redirect and takes no proxy from the environment. Plain `http` is refused unless the caller allows it
@@ -171,6 +173,8 @@ pub enum Answer {
     NewCodeRequired,
     /// `401`: the service does not say why.
     Refused,
+    /// `403 {"error":"not_admitted"}`: no one has registered this key's fingerprint in the panel yet.
+    NotAdmitted,
     /// Busy, not offered, or not an answer this worker understands: wait and ask again.
     Unexpected,
 }
@@ -194,6 +198,7 @@ pub fn classify(status: u16, body: &[u8]) -> Answer {
             _ => Answer::Unexpected,
         },
         (409, _, Some("new_code_required")) => Answer::NewCodeRequired,
+        (403, _, Some("not_admitted")) => Answer::NotAdmitted,
         _ => Answer::Unexpected,
     }
 }
@@ -331,8 +336,9 @@ fn show_code(out: &mut dyn Write, code: &str, fingerprint: &str, new: bool) {
     say(
         out,
         &format!(
-            "{lead}pairing code: {code}\nfingerprint: {fingerprint}\nIn the panel, type the pairing code, check that \
-             the fingerprint it shows is the one above, and confirm.\n"
+            "{lead}pairing code: {code}\nfingerprint: {fingerprint}\nIn the panel, first register this worker's \
+             fingerprint (the one above); then type the pairing code there, check that the fingerprint it shows is the \
+             one above, and confirm.\n"
         ),
     );
 }
@@ -427,6 +433,7 @@ fn pair_inner(
     let mut at_once: u32 = 0;
     let mut waiting_said = false;
     let mut unreachable_said = false;
+    let mut not_admitted_said = false;
     loop {
         if stop.load(Ordering::Relaxed) {
             return Outcome::Stopped;
@@ -442,9 +449,28 @@ fn pair_inner(
             Ok(Answer::Pending) => {
                 (failures, refusals, new_codes) = (0, 0, 0);
                 unreachable_said = false;
+                not_admitted_said = false;
                 if !waiting_said {
                     say(out, "waiting for the panel to confirm\n");
                     waiting_said = true;
+                }
+                timing.poll
+            }
+            Ok(Answer::NotAdmitted) => {
+                (failures, refusals, new_codes) = (0, 0, 0);
+                unreachable_said = false;
+                waiting_said = false;
+                if !not_admitted_said {
+                    say(
+                        out,
+                        &format!(
+                            "the panel answered that this worker's fingerprint is not registered yet: in the panel, \
+                             register this worker's fingerprint first, then type the pairing code; asking again every \
+                             {} seconds\n",
+                            timing.poll.as_secs()
+                        ),
+                    );
+                    not_admitted_said = true;
                 }
                 timing.poll
             }
@@ -629,6 +655,11 @@ mod tests {
             Answer::NewCodeRequired
         );
         assert_eq!(classify(401, &[b'x'; 4096]), Answer::Refused);
+        assert_eq!(classify(403, br#"{"error":"not_admitted"}"#), Answer::NotAdmitted);
+        for other in [r#"{"error":"forbidden"}"#, "", r#"{"status":"not_admitted"}"#] {
+            assert_eq!(classify(403, other.as_bytes()), Answer::Unexpected, "{other}");
+        }
+        assert_eq!(classify(409, br#"{"error":"not_admitted"}"#), Answer::Unexpected);
         for (status, body) in [
             (
                 200,

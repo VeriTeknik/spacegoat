@@ -4,7 +4,7 @@
 //! - **Admission.** Asked of the `engine` at once, on a blocking thread (reading the system's free memory can take a
 //!   moment): the owner's marker (`pause`, `drain`), the model list's readiness with the clock of that moment, and
 //!   the model process (`inference::Supervisor::admit`: ready, free memory over the floor). A job not admitted ends
-//!   with `error` and usage 0/0, and the worker's own words for why go to the log.
+//!   `refused`, usage 0/0, and nothing of it reaches the model; the worker's own words for why go to the log.
 //! - **The request.** `req` is sent to the model process (`POST /v1/chat/completions`, over its Unix socket, with the
 //!   key of its current start) as it came, except `model`, which names the model loaded, and
 //!   `stream_options.include_usage`, which is `true` (the contract). The body is in memory only: it is never logged,
@@ -15,7 +15,7 @@
 //!   A stream that ends without `[DONE]`, an answer that is not `200`, silence over `stall`, or a piece that would
 //!   make a frame over 1 MiB, ends the job with `error`. A piece is never split: one line is one JSON value.
 //! - **Cancel.** The task running a job is dropped (`relay`), which drops the response and closes its connection
-//!   at once. That llama-server then stops generating for that slot is not proven here (measurement task A3).
+//!   at once. That llama-server then stops generating for that slot is not proven here; it is to be checked against the release chosen.
 
 use std::sync::Arc;
 use std::time::Duration;

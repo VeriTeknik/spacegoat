@@ -585,16 +585,16 @@ fn leave_while_a_worker_runs_is_refused_with_exit_2_and_deletes_nothing() {
 fn leave_deletes_the_key_the_id_the_models_and_the_consent() {
     let dir = TempDir::new();
     let state = enrolled(&dir);
-    // What G2 and G3 will write: the id the service gave, and downloaded models.
+    // What pairing and the model download write: the id the service gave, and downloaded models.
     std::fs::write(state.join("worker.id"), "00000000-0000-4000-8000-000000000002\n").unwrap();
     std::fs::create_dir_all(state.join("models/partial")).unwrap();
     std::fs::write(state.join("models/a.gguf"), b"model").unwrap();
     std::fs::write(state.join("models/partial/b.gguf.part"), b"half").unwrap();
-    // What G3 writes: the floor, the list held and the last refusal (tests/models.rs writes real ones).
+    // What the model list writes: the floor, the list held and the last refusal (tests/models.rs writes real ones).
     for name in ["model-list.seq", "model-list.json", "model-list.refusal"] {
         std::fs::write(state.join(name), b"x").unwrap();
     }
-    // What G5 writes: a pairing code kept while not paired.
+    // What `enroll` writes: a pairing code kept while not paired.
     std::fs::write(state.join("pairing.code"), "ACDEFGHJ\n").unwrap();
 
     let ran = cli(&["leave", "--state-dir", p(&state), "--yes"], "");

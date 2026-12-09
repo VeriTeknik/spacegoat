@@ -605,7 +605,7 @@ fn tls_connector() -> Result<tokio_rustls::TlsConnector, &'static str> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     // rustls 0.23.48 marks the ring provider deprecated because it has no post-quantum key exchange; the alternative
-    // is aws-lc, which this build keeps out (the ruling: ring, as the pairing client has).
+    // is aws-lc, which this build keeps out: ring, as the pairing client has.
     #[allow(deprecated)]
     let provider = rustls::crypto::ring::default_provider();
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))

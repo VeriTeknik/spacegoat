@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The consent of the computer's owner (design §4.7): before the worker makes its key, it shows what it will see,
+//! The consent of the computer's owner: before the worker makes its key, it shows what it will see,
 //! keep and share, whom it works for and its limits, and makes no key until that text is accepted. The version of the
 //! text accepted, and when, is kept in `consent.json` as `{"version": ..., "acceptedAt": ...}`.
 //!
 //! A new version of the text is a new consent: `run` refuses a state directory whose consent is of another version,
-//! and `enroll` asks again. The text is in English in W1; its Turkish form comes with the localised command line (W2).
+//! and `enroll` asks again. The text is in English only; a Turkish form is to come with a localised command line.
 
 use std::fmt;
 use std::fs::OpenOptions;
@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::fsutil::{open_regular, write_own_file};
 
 /// The version of `TEXT`. Change it with every change of the text, however small.
-pub const VERSION: &str = "w1-2026-12-09";
+pub const VERSION: &str = "2026-12-09.2";
 
 /// What the owner agrees to. `{version}`, `{base_url}` and `{relay}` are filled in by `text`.
 pub const TEXT: &str = "\
@@ -35,13 +35,21 @@ relay at {relay}. It never sends, shows or logs its private key.
 Whom it works for: the company that pairs it in the panel at {base_url}. A member of that
 company confirms the pairing there, after comparing this computer's fingerprint.
 
-Its limits: it makes only outbound connections. The model runs in a child process that
+Where it connects: to three places only, and only outward. The panel at {base_url}, to be
+paired and for its model list; the relay at {relay}, for jobs; and the file host whose
+address the panel gives for a model file, to download that file. The file host is sent
+nothing but the request for the file.
+
+Its limits: no other computer can connect to it. The model runs in a child process that
 listens only on this computer. It downloads only models from a signed list this build
 trusts (VeriTeknik's, in an official build), checks each file against its SHA-256 digest,
 loads none that needs more memory than its budget, and by default runs one job at a time.
 
 Stopping: `pause` stops it taking new jobs, `drain` lets running jobs finish and then stops
-it, and `leave` deletes its key, its id, its models and this consent from this computer.
+it, and `leave` deletes its key, its id, its models, its model list and this consent from
+this computer. `leave` keeps config.json (the addresses and settings its owner gave),
+bin/llama-server (the model program its owner installed) and the lock file; deleting the
+state directory removes those too.
 The company can revoke it in the panel at any time.
 ";
 
@@ -173,6 +181,29 @@ mod tests {
         for no in ["", "n", "no", "yes please", "ye", "y y"] {
             assert!(!is_yes(no), "{no:?}");
         }
+    }
+
+    #[test]
+    fn the_text_names_every_place_it_connects_to_and_what_leave_keeps() {
+        let text = text("https://panel.example", "wss://relay.example");
+        assert!(text.contains("three places only"), "{text}");
+        assert!(text.contains("file host"), "{text}");
+        for kept in ["config.json", "bin/llama-server", "the lock file"] {
+            assert!(text.contains(kept), "{kept}: {text}");
+        }
+        assert!(text.contains("its model list"), "{text}");
+    }
+
+    #[test]
+    fn a_consent_to_an_earlier_text_is_not_current() {
+        for earlier in ["w1-2026-12-09", ""] {
+            let consent = Consent {
+                version: earlier.to_owned(),
+                accepted_at: "2026-12-09T10:00:00.000Z".to_owned(),
+            };
+            assert!(!consent.is_current(), "{earlier}");
+        }
+        assert_ne!(VERSION, "w1-2026-12-09");
     }
 
     #[test]
