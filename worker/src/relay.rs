@@ -29,10 +29,12 @@
 //!   contract has no busy code, and an `error` frame would close the connection. `cancel` drops the request to the
 //!   model process at once and answers `job_close` with status `cancelled`.
 //! - **Drain** (`spacegoat-worker drain`). The worker sends `drain` when it sees the marker, takes no new job, lets
-//!   the open one end, closes the connection and stops; `drain --off` before that withdraws it.
-//! - **What is logged.** A job's id, its lease id, sizes, durations, token counts and status, and the worker's own
-//!   words for why something failed. Never a prompt, an answer, a request body, a relay's error text or a library's
-//!   error message (which can quote what it was given).
+//!   the open one end, closes the connection and stops. `drain --off` before that withdraws it: the relay was told
+//!   `drain` already, so the worker still lets the open job end and closes the connection, but then connects again
+//!   instead of stopping.
+//! - **What is logged** (section 8). A job's id, its duration, its token counts and its status, with the worker's own
+//!   words for why a job ended in `error`; connection events in the worker's own words. Never a prompt, an answer, a
+//!   request body, a lease id, a relay's error text or a library's error message (which can quote what it was given).
 
 use std::io;
 use std::sync::Arc;
@@ -307,8 +309,8 @@ impl ErrorCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BadFrame(pub &'static str);
 
-/// A lease id the worker takes: 1 to 128 characters of `A-Z a-z 0-9 . _ : -`. It is the relay's text and goes into
-/// the log, so it is held to a form that cannot carry anything else.
+/// A lease id the worker takes: 1 to 128 characters of `A-Z a-z 0-9 . _ : -`. It is the relay's text, held to a form
+/// that cannot carry anything else; the worker checks it and does not keep or log it.
 pub fn is_lease_id(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= MAX_LEASE_ID
@@ -665,7 +667,6 @@ fn io_words(error: &io::Error) -> &'static str {
 /// The job open on this connection.
 struct OpenJob {
     id: String,
-    lease: String,
     task: tokio::task::JoinHandle<()>,
     opened: Instant,
 }
@@ -834,7 +835,6 @@ impl Session<'_> {
             Some(Err(_)) => return self.lost("the connection to the relay broke"),
         };
         self.heard = Instant::now();
-        let bytes = text.len();
         let inbound = match parse_inbound(text.as_str()) {
             Ok(inbound) => inbound,
             Err(BadFrame(why)) => return self.bad_frame(why).await,
@@ -845,11 +845,13 @@ impl Session<'_> {
             Inbound::Challenge { .. } => self.bad_frame("a second challenge").await,
             Inbound::Error(code) => self.relay_error(code),
             Inbound::Cancel { job } => self.cancel(&job).await,
-            Inbound::JobOpen { job, lease, req } => self.open(job, lease, req, bytes).await,
+            // The lease id is checked for its form and not kept: the log holds a job's id, duration, token counts
+            // and status only (section 8).
+            Inbound::JobOpen { job, lease: _, req } => self.open(job, req).await,
         }
     }
 
-    async fn open(&mut self, job: String, lease: String, req: Map<String, Value>, bytes: usize) -> Next {
+    async fn open(&mut self, job: String, req: Map<String, Value>) -> Next {
         let refusal = if self.job.as_ref().is_some_and(|open| open.id == job) {
             // The same job twice: only one job_close may answer it.
             return self.bad_frame("a job_open for a job already open").await;
@@ -861,16 +863,12 @@ impl Session<'_> {
             None
         };
         if let Some(why) = refusal {
-            self.context
-                .log
-                .line(format!("job {job} lease {lease}: not taken: {why}"));
+            self.context.log.line(format!("job {job}: error: not taken: {why}"));
             return self
                 .send_or_lost(Outbound::job_close(&job, JobStatus::Error, Usage::default()))
                 .await;
         }
-        self.context
-            .log
-            .line(format!("job {job} lease {lease}: opened, a frame of {bytes} bytes"));
+        self.context.log.line(format!("job {job}: opened"));
         let task = tokio::spawn(jobs::run(
             job.clone(),
             req,
@@ -880,7 +878,6 @@ impl Session<'_> {
         ));
         self.job = Some(OpenJob {
             id: job,
-            lease,
             task,
             opened: Instant::now(),
         });
@@ -896,9 +893,8 @@ impl Session<'_> {
         open.task.abort();
         let _ = open.task.await;
         self.context.log.line(format!(
-            "job {} lease {}: cancelled after {:.3} s",
+            "job {}: cancelled after {:.3} s",
             open.id,
-            open.lease,
             open.opened.elapsed().as_secs_f64()
         ));
         match self
@@ -923,15 +919,12 @@ impl Session<'_> {
                     return Next::Continue;
                 };
                 self.context.log.line(format!(
-                    "job {} lease {}: {} after {:.3} s, prompt {} completion {} tokens, {} pieces of {} bytes{}",
+                    "job {}: {} after {:.3} s, prompt {} completion {} tokens{}",
                     open.id,
-                    open.lease,
                     outcome.status.as_str(),
                     open.opened.elapsed().as_secs_f64(),
                     outcome.usage.prompt,
                     outcome.usage.completion,
-                    outcome.chunks,
-                    outcome.bytes,
                     outcome
                         .why
                         .as_deref()
@@ -956,9 +949,7 @@ impl Session<'_> {
                 self.context.log.line("relay: drained; stopping");
                 Next::End(Ok(Ended::Drained))
             }
-            Some(Drain::Withdraw) if self.job.is_none() => {
-                self.lost("the model is no longer what this connection's ready said")
-            }
+            Some(Drain::Withdraw) if self.job.is_none() => self.lost("this connection was drained"),
             _ => Next::Continue,
         }
     }
@@ -974,10 +965,21 @@ impl Session<'_> {
         let Ok((control, offer)) = tokio::task::spawn_blocking(move || (engine.control(), engine.offer())).await else {
             return Next::Continue;
         };
+        if self.draining == Some(Drain::Owner) && control != Some(Mode::Drain) {
+            // `drain --off` before the drain was done: the relay was told already, so this connection ends after the
+            // open job all the same, and the worker connects again rather than stopping.
+            self.context
+                .log
+                .line("relay: drain withdrawn; connecting again once the open job has ended");
+            self.draining = Some(Drain::Withdraw);
+            return self.after_job().await;
+        }
         if control == Some(Mode::Drain) && self.draining != Some(Drain::Owner) {
             self.context.log.line("relay: drain asked; sending drain");
+            // A connection already draining (a `ready` being withdrawn) has told the relay once.
+            let told = self.draining.is_some();
             self.draining = Some(Drain::Owner);
-            if self.send(Outbound::drain()).await.is_err() {
+            if !told && self.send(Outbound::drain()).await.is_err() {
                 return self.lost("a frame could not be sent to the relay");
             }
             return self.after_job().await;
@@ -1026,9 +1028,8 @@ impl Session<'_> {
         open.task.abort();
         let _ = open.task.await;
         self.context.log.line(format!(
-            "job {} lease {}: error after {:.3} s (the connection ended)",
+            "job {}: error after {:.3} s (the connection ended)",
             open.id,
-            open.lease,
             open.opened.elapsed().as_secs_f64()
         ));
         let _ = self

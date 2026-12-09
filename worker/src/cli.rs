@@ -20,7 +20,8 @@
 //!   relay says the worker is revoked (exit 1). It refuses a worker that is not enrolled, not paired, or whose consent
 //!   is to another text.
 //! - `status`: prints the state as JSON (see `status`); it changes nothing.
-//! - `pause [--off]`, `drain [--off]`: leave (or remove) the marker the running worker reads (`config` module).
+//! - `pause [--off]`, `drain [--off]`: leave (or remove) the marker the running worker reads (`config` module). A
+//!   marker is left only where a key is: with none, no worker is there to ask (exit 1).
 //! - `leave [--yes]`: asks, then deletes the key, the worker id, the downloaded models, the model list and the highest
 //!   `seq` taken, the control marker and the consent. It keeps `config.json` (two addresses, nothing secret) and the lock file. The hub service is not told:
 //!   the panel lists the worker until it is revoked there.
@@ -79,6 +80,8 @@ pub const EXIT_USAGE: u8 = 2;
 
 /// How often `run` looks at the stop flag.
 const STOP_POLL: Duration = Duration::from_millis(100);
+/// The longest `run` waits for the relay connection's blocking tasks when it stops.
+const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(5);
 
 /// What `run` is started with besides the contract's values: tests give their own model process pin, memory readings,
 /// clock and shorter waits. The binary uses `Default`: the embedded pin, the system's memory and clock, the contract's
@@ -515,6 +518,12 @@ fn enroll(request: &EnrollRequest<'_>, stdin: &mut dyn BufRead, stdout: &mut dyn
         Ok(key) => key,
         Err(error) => return could_not_start(stderr, error),
     };
+    // A code kept for other addresses was shown for another panel: it is not sent to this one, where anyone who saw
+    // it could claim the worker.
+    let same_addresses = matches!(Config::read(&state_dir.join(CONFIG_FILE)), Ok(Some(recorded)) if recorded == config);
+    if !same_addresses && let Err(error) = crate::fsutil::remove_own_file(&state_dir.join(PAIRING_CODE_FILE)) {
+        return failed(stderr, format!("{PAIRING_CODE_FILE}: {error}"));
+    }
     if let Err(error) = config.write(&state_dir.join(CONFIG_FILE)) {
         return failed(stderr, error);
     }
@@ -801,7 +810,9 @@ fn run_worker(state_dir: &Path, options: &Options, signals: bool, stderr: &mut d
     });
     // The relay connection is closed; the model process is stopped by the manager on its way out.
     halt.store(true, Ordering::Relaxed);
-    drop(runtime);
+    // A blocking task already started (a host name lookup, an admission reading free memory) is not waited for
+    // longer than this; the model process is stopped by the manager right after.
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
     let _ = manager.join();
     drop(context);
     while let Ok(line) = lines.try_recv() {
@@ -1028,6 +1039,16 @@ fn control(
             Err(error) => return failed(stderr, error),
         }
     } else {
+        // A marker is a request to a worker: with no key here there is none to ask.
+        if std::fs::symlink_metadata(state_dir.join(KEY_FILE)).is_err() {
+            return failed(
+                stderr,
+                format!(
+                    "no worker is enrolled in {} (no key); nothing was asked",
+                    state_dir.display()
+                ),
+            );
+        }
         if let Err(error) = config::write_control(&path, mode) {
             return failed(stderr, error);
         }

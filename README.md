@@ -53,8 +53,8 @@ It runs a language model on a computer of the company that paired it and answers
 
 ### What it connects to
 
-- It makes two kinds of outbound connection: to the panel, over `https`, to be paired and to fetch the model list and the model files; and to the relay, over `wss`, to take jobs.
-  The model files come from a short-lived address the panel gives.
+- It makes outbound connections only, to three places: to the panel, over `https`, to be paired and to ask for the model list and for a model file's download address; to the file host that address names, over `https`, to fetch the model file; and to the relay, over `wss`, to take jobs.
+  The download address is short-lived and is written to no log or file.
 - It listens on nothing itself.
   Its model process (`llama-server`) listens only on a Unix socket in the worker's state directory, with a key made at random at each start.
 

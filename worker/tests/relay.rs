@@ -570,3 +570,43 @@ async fn a_newer_list_that_drops_the_loaded_model_withdraws_ready() {
     );
     assert_eq!(running.stop(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn drain_off_before_the_drain_is_done_lets_the_job_end_and_connects_again() {
+    let relay = FakeRelay::bind().await;
+    let pieces: Vec<String> = (0..10).map(|i| json!({"n": i}).to_string()).collect();
+    let setup = setup(
+        json!({"answer": pieces, "chunkDelayMs": 100}),
+        &relay.url(),
+        NO_PANEL,
+        FAR,
+    );
+    let running = Running::start(&setup, |_| {});
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    conn.ready().await;
+    let job = job_id(1);
+    conn.send(json!({"t": "job_open", "job": job, "lease": "lease-1", "req": request()}))
+        .await;
+    assert_eq!(conn.next().await["t"], "chunk");
+    config::write_control(&setup.state.join(CONTROL_FILE), Mode::Drain).unwrap();
+    let close = loop {
+        let frame = conn.next().await;
+        if frame["t"] == "drain" {
+            // Seen: withdraw it while the job still runs.
+            config::remove_control(&setup.state.join(CONTROL_FILE)).unwrap();
+        }
+        if frame["t"] == "job_close" {
+            break frame;
+        }
+    };
+    assert_eq!(close["status"], "ok");
+    conn.closed(&[]).await;
+    // The worker did not stop: it connects again and is ready.
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    conn.ready().await;
+    assert!(!running.finished());
+    assert!(running.err.text().contains("drain withdrawn"), "{}", running.err.text());
+    assert_eq!(running.stop(), 0);
+}

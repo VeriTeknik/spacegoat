@@ -798,3 +798,19 @@ fn the_binary_prints_its_version() {
     assert!(out.status.success());
     assert!(String::from_utf8(out.stdout).unwrap().starts_with("spacegoat-worker "));
 }
+
+#[test]
+fn pause_and_drain_ask_nothing_where_no_worker_is_enrolled() {
+    let dir = TempDir::new();
+    let state = dir.state();
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for command in ["pause", "drain"] {
+        let ran = cli(&[command, "--state-dir", p(&state)], "");
+        assert_eq!(ran.code, 1, "{}", ran.err);
+        assert!(ran.err.contains("no worker is enrolled"), "{}", ran.err);
+        assert!(!state.join("control.json").exists());
+        // Withdrawing is always allowed: there is nothing to withdraw.
+        assert_eq!(cli(&[command, "--state-dir", p(&state), "--off"], "").code, 0);
+    }
+}
