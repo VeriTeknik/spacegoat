@@ -570,7 +570,7 @@ fn a_file_whose_digest_or_length_does_not_match_is_deleted_and_never_loaded() {
         assert!(!error.to_string().contains(ADDRESS_SECRET));
         // Nothing stays: neither the file nor its temporary.
         assert_eq!(models_listing(&state), Vec::<String>::new(), "{case}");
-        assert_eq!(models.verify_installed(&listed).unwrap(), None, "{case}");
+        assert_eq!(models.verify_installed(&listed, &mut || false).unwrap(), None, "{case}");
         assert_no_file_holds(&state, ADDRESS_SECRET);
     }
 
@@ -583,7 +583,7 @@ fn a_file_whose_digest_or_length_does_not_match_is_deleted_and_never_loaded() {
     catalog.offer(&list_answer, at(0)).unwrap();
     let models = ModelsDir::prepare(&state).unwrap();
     std::fs::write(models.file_of(&listed.sha256).unwrap(), &wrong).unwrap();
-    assert_eq!(models.verify_installed(&listed).unwrap(), None);
+    assert_eq!(models.verify_installed(&listed, &mut || false).unwrap(), None);
     assert!(!models.file_of(&listed.sha256).unwrap().exists());
     let path = client
         .ensure(
@@ -826,7 +826,7 @@ fn addresses_and_answers_the_worker_does_not_take_fetch_nothing() {
     assert!(matches!(error, DownloadError::NotListed), "{error:?}");
     for (status, expected) in [
         (401, FetchError::Refused),
-        (404, FetchError::NotOffered),
+        (404, FetchError::NoList),
         (503, FetchError::Answered(503)),
     ] {
         let panel = Server::start(Box::new(move |_| Reply { status, ..ok(b"{}") }));
@@ -839,6 +839,9 @@ fn addresses_and_answers_the_worker_does_not_take_fetch_nothing() {
             Err(expected)
         );
     }
+    // A list the panel does not offer is told in its own words, not as a model it does not offer.
+    assert!(FetchError::NoList.to_string().contains("model list"));
+    assert!(!FetchError::NoList.to_string().contains("that model"));
     // Plain http to the panel without the test switch.
     assert!(ModelClient::new(&fakes.panel.origin, false, fast()).is_err());
 }

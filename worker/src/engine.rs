@@ -8,12 +8,15 @@
 //!   `admit` also reads the owner's marker (`control.json`), so `pause` and `drain` act on the next job without a
 //!   restart, and asks the model process (`inference::Supervisor::admit`: ready, free memory at the floor or over).
 //! - **`Manager`** runs on a thread of its own, since the model list's client, the download and the model process
-//!   are blocking. It asks the panel for the model list when it starts and about once an hour after that (neither the
-//!   contract nor the design names a cadence; an hour with at most a quarter added at random), sooner after a failure
-//!   (10 s doubling to 5 min). When the model the list and the budget select is not the one loaded, it stops the model
+//!   are blocking. It asks the panel for the model list when it starts and about once an hour after that (the
+//!   contract names no cadence; an hour with at most a quarter added at random), sooner after a failure (10 s
+//!   doubling to 5 min). When the model the list and the budget select is not the one loaded, it stops the model
 //!   process, then fetches and checks the selected model's file (`models::ModelClient::ensure`, a full hash: once per
 //!   load, never per job) and starts the model process for it. A load that fails is tried again after 10 s doubling to
-//!   5 min. Nothing it logs comes from a request or an answer.
+//!   5 min. A model process whose supervisor gave up (its model file went missing or stopped matching its digest, its
+//!   binary no longer matches the pin) is let go and loaded again on the same back-off, so the file is fetched again;
+//!   one that went over its memory budget is not loaded again in this run. Nothing it logs comes from a request or an
+//!   answer.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -326,6 +329,29 @@ impl Manager {
 
     /// Load the selected model when it is not the one loaded; unload what no longer is.
     fn reconcile(&self, next_load: &mut Instant, failures: &mut u32, said: &mut Option<String>) -> Step {
+        // A supervisor that ended for a cause a new one may get past (a model file missing or corrupt, which `ensure`
+        // fetches again; a binary put right) is let go, and loading starts again after the back-off. One that ended
+        // over the memory budget stays: that model is not loaded again in this run. Not while a job is open on it.
+        let ended = lock(&self.engine.loaded)
+            .as_ref()
+            .and_then(|loaded| loaded.supervisor.ended().map(|end| (loaded.model.sha256.clone(), end)));
+        if let Some((sha256, (why, false))) = ended
+            && !self.engine.job_open()
+        {
+            self.engine.unload();
+            let wait = self.timing.retry(*failures);
+            *failures = failures.saturating_add(1);
+            *next_load = Instant::now() + wait;
+            if said.as_deref() != Some(why.as_str()) {
+                self.log.line(format!(
+                    "models: the model process of model {sha256} ended: {why}; loading it again in {:.1} s",
+                    wait.as_secs_f64()
+                ));
+                *said = Some(why.clone());
+            }
+            *lock(&self.engine.problem) = Some(why);
+            return Step::Go;
+        }
         let selected = self.engine.selected();
         let loaded = lock(&self.engine.loaded).as_ref().map(|loaded| loaded.model.clone());
         // A job open on the model runs to its end; the model is unloaded once it is closed. New work is refused

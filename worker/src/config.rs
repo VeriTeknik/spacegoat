@@ -181,6 +181,17 @@ fn origin(url: &str, secure: &str, local: &str, allow_local: bool) -> Result<Str
 /// this very machine, on any port, when `allow_local`.
 fn relay_origin(url: &str, allow_local: bool) -> Result<String, &'static str> {
     let origin = origin(url, "wss", "ws", allow_local)?;
+    // The host name is what the relay's challenge must name (`spec/worker.md` section 4.2): no trailing dot, and a
+    // name a certificate can be for. Refused here, at `enroll`, rather than by `run` once paired.
+    let host = origin.split_once("://").map_or("", |(_, authority)| authority);
+    if !host.starts_with('[') {
+        let host = host.rsplit_once(':').map_or(host, |(name, _)| name);
+        if !is_host_name(host) {
+            return Err(
+                "not a host name: an empty label, a trailing dot, or a label that starts or ends with a hyphen",
+            );
+        }
+    }
     match origin.strip_prefix("wss://") {
         Some(authority) => {
             let host_end = authority.rfind(']').map_or(0, |at| at + 1);
@@ -195,6 +206,20 @@ fn relay_origin(url: &str, allow_local: bool) -> Result<String, &'static str> {
         }
         None => Ok(origin),
     }
+}
+
+/// Whether `host` is a host name of labels joined by single dots: each label 1 to 63 letters, digits and hyphens,
+/// neither starting nor ending with a hyphen, and no dot at either end.
+pub fn is_host_name(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// The host (an IPv6 address without its brackets) and the port, if one is given.
@@ -364,6 +389,33 @@ mod tests {
             Ok("ws://127.0.0.1:9000".to_owned())
         );
         assert!(Config::new("https://panel.example", "wss://relay.example:8443", false).is_err());
+    }
+
+    #[test]
+    fn a_relay_host_name_with_an_empty_label_a_trailing_dot_or_a_hyphen_at_a_label_s_end_is_refused() {
+        for refused in [
+            "wss://relay.example.",
+            "wss://relay..example",
+            "wss://.relay.example",
+            "wss://-relay.example",
+            "wss://relay-.example",
+            "wss://relay.-example",
+            "wss://relay.example-",
+        ] {
+            assert!(relay_origin(refused, false).is_err(), "{refused}");
+            assert!(
+                Config::new("https://panel.example", refused, false).is_err(),
+                "{refused}"
+            );
+        }
+        for taken in [
+            "wss://relay.example",
+            "wss://re-lay.example",
+            "wss://r.e",
+            "wss://192.0.2.1",
+        ] {
+            assert!(relay_origin(taken, false).is_ok(), "{taken}");
+        }
     }
 
     #[test]

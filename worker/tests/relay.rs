@@ -173,6 +173,35 @@ async fn pause_sends_ready_with_no_slots_refuses_jobs_and_keeps_the_connection_u
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_worker_paused_when_it_connects_sends_ready_with_no_slots_and_its_loaded_model() {
+    let relay = FakeRelay::bind().await;
+    let setup = setup(json!({"answer": answer_pieces()}), &relay.url(), NO_PANEL, FAR);
+    config::write_control(&setup.state.join(CONTROL_FILE), Mode::Pause).unwrap();
+    let running = Running::start(&setup, |_| {});
+    let paused = json!({"t": "ready", "model": setup.model.sha256, "slots": 0, "ctx": 4096});
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    // No `ready` with slots has come first on this connection: the paused worker still shows as paused.
+    assert_eq!(conn.next().await, paused);
+    let (pieces, close) = conn.job(&job_id(1), request()).await;
+    assert!(pieces.is_empty());
+    assert_eq!(close["status"], "refused");
+    // Connecting again while paused: the same.
+    drop(conn);
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    assert_eq!(conn.next().await, paused);
+    assert!(setup.requests().is_empty(), "a paused worker sent a job to its model");
+
+    config::remove_control(&setup.state.join(CONTROL_FILE)).unwrap();
+    assert_eq!(conn.ready().await["slots"], 1);
+    let (pieces, close) = conn.job(&job_id(2), request()).await;
+    assert_eq!(pieces.len(), 3);
+    assert_eq!(close["status"], "ok");
+    assert_eq!(running.stop(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn drain_sends_drain_lets_the_open_job_finish_then_closes_and_stops() {
     let relay = FakeRelay::bind().await;
     let pieces: Vec<String> = (0..12)
@@ -706,6 +735,50 @@ async fn a_model_process_over_its_budget_mid_job_is_stopped_and_the_job_ends_wit
         assert_eq!(conn.next().await["slots"], 0);
     }
     assert!(running.err.text().contains("budget"), "{}", running.err.text());
+    // Over its budget the model is not loaded again, even with the memory back down.
+    readings.resident.store(GIB, std::sync::atomic::Ordering::SeqCst);
+    let later = conn.next_within(Duration::from_secs(3)).await;
+    assert!(
+        !matches!(&later, Ok(Some(frame)) if frame["t"] == "ready" && frame["slots"] != 0),
+        "{later:?}"
+    );
+    assert_eq!(running.stop(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_process_that_ends_on_a_missing_model_file_is_loaded_again_once_the_file_is_back() {
+    let relay = FakeRelay::bind().await;
+    let setup = setup(json!({"answer": answer_pieces()}), &relay.url(), NO_PANEL, FAR);
+    let running = Running::start(&setup, |_| {});
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    assert_eq!(conn.ready().await["slots"], 1);
+    // The file goes, and the model process with it: the restart finds no file and the supervisor gives up.
+    let file = setup.state.join("models").join(&setup.model.sha256);
+    let content = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let pid = std::fs::read_to_string(setup.state.join("llama.pid")).unwrap();
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", pid.trim()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    assert_eq!(conn.ready().await["slots"], 0);
+    // Well past the model process's back-off (fast_process: 200 ms), so the supervisor has ended for want of the file.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    std::fs::write(&file, &content).unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    // The manager loads it again (fast_manager: retries within a second), and the worker takes work again.
+    let ready = loop {
+        let frame = conn.next().await;
+        if frame["t"] == "ready" && frame["slots"] != 0 {
+            break frame;
+        }
+    };
+    assert_eq!(ready["model"], setup.model.sha256);
+    let (pieces, close) = conn.job(&job_id(1), request()).await;
+    assert_eq!(pieces.len(), 3);
+    assert_eq!(close["status"], "ok");
     assert_eq!(running.stop(), 0);
 }
 

@@ -1024,8 +1024,9 @@ impl ModelsDir {
     }
 
     /// The file of `model`, checked again: its length and its SHA-256 are the list's. A file that does not match is
-    /// deleted, and `None` is returned, as when there is none. Reads the whole file.
-    pub fn verify_installed(&self, model: &Model) -> io::Result<Option<PathBuf>> {
+    /// deleted, and `None` is returned, as when there is none. Reads the whole file, asking `stop` before each read:
+    /// once it says yes, the check ends with `Interrupted` and the file is left as it is.
+    pub fn verify_installed(&self, model: &Model, stop: &mut dyn FnMut() -> bool) -> io::Result<Option<PathBuf>> {
         let path = self.file_of(&model.sha256)?;
         self.check()?;
         let file = match open_regular(&path, OpenOptions::new().read(true)) {
@@ -1033,7 +1034,7 @@ impl ModelsDir {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let matches = file.metadata()?.len() == model.bytes && digest_of(file)? == model.sha256;
+        let matches = file.metadata()?.len() == model.bytes && digest_of(file, stop)? == model.sha256;
         if matches {
             return Ok(Some(path));
         }
@@ -1157,11 +1158,24 @@ fn is_timeout(error: &io::Error) -> bool {
             .is_some_and(reqwest::Error::is_timeout)
 }
 
-fn digest_of(mut file: std::fs::File) -> io::Result<String> {
+/// The SHA-256 of `file`, read to its end; `Interrupted` as soon as `stop` says yes (asked before each read), so a
+/// stop is not held up by a whole model file.
+fn digest_of(mut file: std::fs::File, stop: &mut dyn FnMut() -> bool) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; CHUNK];
     loop {
-        let n = file.read(&mut buffer)?;
+        if stop() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "stopped while the model file was being checked",
+            ));
+        }
+        let n = match file.read(&mut buffer) {
+            Ok(n) => n,
+            // A signal that came during the read, not a stop: read again.
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
         if n == 0 {
             break;
         }
@@ -1208,8 +1222,11 @@ impl Default for Limits {
 pub enum FetchError {
     /// `401`: the panel does not take this worker's identity (revoked, or a clock far off).
     Refused,
-    /// `404`: no such model for this worker.
+    /// `404` to a download address: no such model for this worker.
     NotOffered,
+    /// `404` to the model list: the panel offers this worker no list (none is served yet, or workers are switched
+    /// off).
+    NoList,
     /// Another status.
     Answered(u16),
     /// No answer, or one that could not be read.
@@ -1225,6 +1242,7 @@ impl fmt::Display for FetchError {
         match self {
             Self::Refused => f.write_str("the panel refused this worker's identity"),
             Self::NotOffered => f.write_str("the panel does not offer that model to this worker"),
+            Self::NoList => f.write_str("the panel offers no model list to this worker (404)"),
             Self::Answered(status) => write!(f, "the panel answered {status}"),
             Self::Unavailable(why) => write!(f, "could not reach the panel ({why})"),
             Self::TooSlow => f.write_str("the panel's answer did not come in time"),
@@ -1333,6 +1351,10 @@ impl ModelClient {
     /// one byte more, which it refuses).
     pub fn fetch_list(&self, key: &SigningKey, worker_id: &str, stop: &AtomicBool) -> Result<Vec<u8>, FetchError> {
         self.signed_get(key, worker_id, LIST_PATH, MAX_LIST_ANSWER, stop)
+            .map_err(|error| match error {
+                FetchError::NotOffered => FetchError::NoList,
+                other => other,
+            })
     }
 
     /// The file of `model`, a model of `list`, ready to load: the one in `models/` when its length and digest are
@@ -1352,8 +1374,13 @@ impl ModelClient {
         if !list.models.contains(model) {
             return Err(DownloadError::NotListed);
         }
-        if let Some(path) = dir.verify_installed(model)? {
-            return Ok(path);
+        match dir.verify_installed(model, &mut || stop.load(Ordering::Relaxed)) {
+            Ok(Some(path)) => return Ok(path),
+            Ok(None) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted && stop.load(Ordering::Relaxed) => {
+                return Err(DownloadError::Stopped);
+            }
+            Err(error) => return Err(error.into()),
         }
         dir.prune(list)?;
         let needed = dir.used_bytes_except(&model.sha256)?.saturating_add(model.bytes);
@@ -1682,7 +1709,7 @@ mod tests {
             min_memory_bytes: 1,
             n_ctx: 1,
         };
-        let refused = models_dir.verify_installed(&escaping);
+        let refused = models_dir.verify_installed(&escaping, &mut || false);
         assert!(
             matches!(&refused, Err(e) if e.kind() == io::ErrorKind::InvalidInput),
             "{refused:?}"
@@ -1691,6 +1718,49 @@ mod tests {
         assert!(models_dir.file_of("../x").is_err());
         assert!(models_dir.file_of(&"A".repeat(64)).is_err());
         assert!(models_dir.file_of(&"a".repeat(64)).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stop_while_a_model_file_is_checked_ends_the_check_and_keeps_the_file() {
+        let dir = std::env::temp_dir().join(format!("spacegoat-worker-unit-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let models = dir.join("models");
+        assert!(
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&models)
+                .is_ok()
+        );
+        let owner = std::fs::metadata(&dir).map(|m| m.uid()).unwrap_or_default();
+        let models_dir = ModelsDir { path: models, owner };
+        let content = vec![5u8; 3 * CHUNK];
+        let model = Model {
+            name: "m".to_owned(),
+            sha256: fsutil::hex(&Sha256::digest(&content)),
+            bytes: content.len() as u64,
+            license: "mit".to_owned(),
+            min_memory_bytes: 1,
+            n_ctx: 1,
+        };
+        let path = models_dir.file_of(&model.sha256).unwrap_or_default();
+        assert!(std::fs::write(&path, &content).is_ok());
+        // Asked between reads: the second read is never made, and the file is not taken for a mismatch.
+        let mut asked = 0;
+        let stopped = models_dir.verify_installed(&model, &mut || {
+            asked += 1;
+            asked > 1
+        });
+        assert!(
+            matches!(&stopped, Err(e) if e.kind() == io::ErrorKind::Interrupted),
+            "{stopped:?}"
+        );
+        assert!(path.exists(), "a check that was stopped deleted the file");
+        assert_eq!(
+            models_dir.verify_installed(&model, &mut || false).ok().flatten(),
+            Some(path)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

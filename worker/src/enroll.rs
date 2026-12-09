@@ -207,6 +207,7 @@ pub fn classify(status: u16, body: &[u8]) -> Answer {
 pub struct Panel {
     client: reqwest::blocking::Client,
     url: String,
+    request_timeout: Duration,
 }
 
 impl Panel {
@@ -223,11 +224,18 @@ impl Panel {
         Ok(Self {
             client,
             url: format!("{base_url}{PATH}"),
+            request_timeout: timing.request_timeout,
         })
     }
 
-    /// Send one request and read its answer. `Err` says, in a few words, why no answer came.
-    pub fn send(&self, request: &Request) -> Result<Answer, &'static str> {
+    /// Send one request and read its answer. `Err` says, in a few words, why no answer came. The whole request, its
+    /// answer read to the end included, takes at most `Timing::request_timeout`; `stop` is looked at before it is sent
+    /// and between reads of the answer.
+    pub fn send(&self, request: &Request, stop: &AtomicBool) -> Result<Answer, &'static str> {
+        if stop.load(Ordering::Relaxed) {
+            return Err("stopped");
+        }
+        let deadline = std::time::Instant::now() + self.request_timeout;
         let response = self
             .client
             .post(&self.url)
@@ -245,10 +253,25 @@ impl Panel {
         }
         let mut body = Vec::with_capacity(MAX_ANSWER + 1);
         // At most one byte past the limit: enough to know it is over.
-        response
-            .take(MAX_ANSWER as u64 + 1)
-            .read_to_end(&mut body)
-            .map_err(|_| "the answer could not be read")?;
+        let mut reader = response.take(MAX_ANSWER as u64 + 1);
+        let mut buffer = [0u8; 256];
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return Err("stopped");
+            }
+            if std::time::Instant::now() > deadline {
+                return Err("no answer in time");
+            }
+            let n = match reader.read(&mut buffer) {
+                Ok(n) => n,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err("the answer could not be read"),
+            };
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(buffer.get(..n).unwrap_or_default());
+        }
         Ok(classify(status, &body))
     }
 }
@@ -441,9 +464,14 @@ fn pair_inner(
         // A clock before 2001 or after 2286 gives no ten-digit timestamp: the service would refuse it, so it is
         // treated as its refusal, without sending.
         let answer = match signing::timestamp_now().and_then(|now| request(key, &code, &now)) {
-            Some(request) => panel.send(&request),
+            Some(request) => panel.send(&request, stop),
             None => Ok(Answer::Refused),
         };
+        // A stop while the request was under way: what it brought is not acted on, except `enrolled`, which is
+        // taken so that the id the panel gave is recorded.
+        if stop.load(Ordering::Relaxed) && !matches!(answer, Ok(Answer::Enrolled(_))) {
+            return Outcome::Stopped;
+        }
         let delay = match answer {
             Ok(Answer::Enrolled(id)) => return Outcome::Enrolled(id),
             Ok(Answer::Pending) => {

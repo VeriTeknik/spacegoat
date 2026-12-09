@@ -709,8 +709,15 @@ fn run_worker(state_dir: &Path, options: &Options, signals: bool, stderr: &mut d
         return could_not_start(stderr, error);
     }
     if signals {
+        // The first signal sets the flag: the relay connection closes, the model process is stopped and the worker
+        // exits 0. A second signal exits at once (status 1), as `enroll` does: the shutdown is registered first, so
+        // it is armed only once the flag is set. A model process running then is left behind; the next `run` or
+        // `leave` finds it by `llama.pid` and its socket and names it instead of starting another.
         for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
-            if let Err(error) = signal_hook::flag::register(signal, Arc::clone(stop)) {
+            let registered =
+                signal_hook::flag::register_conditional_shutdown(signal, i32::from(EXIT_FAILED), Arc::clone(stop))
+                    .and_then(|_| signal_hook::flag::register(signal, Arc::clone(stop)));
+            if let Err(error) = registered {
                 return failed(stderr, format!("cannot handle signals: {error}"));
             }
         }

@@ -24,7 +24,9 @@
 //!   `models::Catalog::readiness` with the clock of that moment). While the worker must take no work but can stay
 //!   connected (paused, a list that expired or no longer names the model, the model not loaded or not ready, over
 //!   the memory budget) it sends `ready` with `slots` 0 and the last `ready`'s model and context, and `ready` with its
-//!   real slots when it can work again; before a first `ready` it sends none (section 5.3).
+//!   real slots when it can work again. Paused when it connects (or connecting again while paused) with its model
+//!   loaded, it sends `ready` with `slots` 0 and that model and context at once; otherwise, before a first `ready`, it
+//!   sends none (section 5.3).
 //! - **Jobs** (`jobs`). One at a time (`slots` 1). A `job_open` the worker cannot take (paused, draining, not
 //!   ready, list expired, low memory, a job already open, `req.stream` not `true`) is answered at once with
 //!   `job_close` and status `refused`, usage 0/0, and nothing of it reaches the model. A job id already used on the
@@ -181,7 +183,11 @@ impl Dial {
                 None => (authority, None),
             }
         };
-        if host.is_empty() || host.ends_with('.') || host.bytes().any(|b| b.is_ascii_uppercase()) {
+        let ipv6 = authority.starts_with('[');
+        if host.is_empty()
+            || host.bytes().any(|b| b.is_ascii_uppercase())
+            || (!ipv6 && !crate::config::is_host_name(host))
+        {
             return Err("the relay's address is malformed");
         }
         let port = match port {
@@ -1062,11 +1068,13 @@ impl Session<'_> {
         if self.draining.is_some() {
             return Next::Continue;
         }
-        // What `ready` should say now: the model's own while it can work and is not paused; otherwise `slots` 0 with
-        // the last `ready`'s model and context, and nothing at all before a first `ready` (section 5.3).
+        // What `ready` should say now: the model's own while it can work and is not paused; paused with the model
+        // loaded, `slots` 0 with that model and context, even before a first `ready` on the connection (so that a worker
+        // paused when it connects shows as paused); otherwise `slots` 0 with the last `ready`'s model and context, and
+        // nothing at all before a first `ready` (section 5.3).
         let (want, why) = match offer {
             Offer::Ready(info) if control != Some(Mode::Pause) => (Some(info), None),
-            Offer::Ready(_) => (self.advertised.as_ref().map(no_slots), Some("paused".to_owned())),
+            Offer::Ready(info) => (Some(no_slots(&info)), Some("paused".to_owned())),
             Offer::NotReady(why) => (self.advertised.as_ref().map(no_slots), Some(why)),
         };
         let Some(want) = want else {

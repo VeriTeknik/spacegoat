@@ -640,8 +640,12 @@ enum Phase {
     Starting(&'static str),
     Ready(Arc<Endpoint>),
     NotReady(String),
-    /// The supervisor gave up (or was stopped), and why; nothing is started again.
-    Ended(String),
+    /// The supervisor gave up (or was stopped), and why; nothing is started again by it. `for_good` when the model
+    /// went over its memory budget: the same model in the same budget would only grow there again.
+    Ended {
+        why: String,
+        for_good: bool,
+    },
 }
 
 struct Inner {
@@ -798,7 +802,18 @@ impl Supervisor {
             Phase::Starting(what) => Status::NotReady {
                 reason: format!("the model process is {what}"),
             },
-            Phase::NotReady(why) | Phase::Ended(why) => Status::NotReady { reason: why.clone() },
+            Phase::NotReady(why) | Phase::Ended { why, .. } => Status::NotReady { reason: why.clone() },
+        }
+    }
+
+    /// Why the supervisor ended, while it has: it starts nothing again by itself. `Some((why, true))` when the model
+    /// went over its memory budget, which no restart helps; `Some((why, false))` for any other end (a model file
+    /// missing or not matching its digest, a binary that does not match its pin, ...), which a new supervisor may
+    /// get past once the cause is gone.
+    pub fn ended(&self) -> Option<(String, bool)> {
+        match &self.shared.lock().phase {
+            Phase::Ended { why, for_good } => Some((why.clone(), *for_good)),
+            _ => None,
         }
     }
 
@@ -877,6 +892,7 @@ enum Outcome {
 fn supervise(shared: &Shared, plan: &Plan, first: VerifiedBinary) {
     let mut failures: u32 = 0;
     let mut binary = Some(first);
+    let mut for_good = false;
     let end = loop {
         if shared.stopping() {
             break "the model process is stopped".to_owned();
@@ -890,7 +906,7 @@ fn supervise(shared: &Shared, plan: &Plan, first: VerifiedBinary) {
             Ok(checked) => checked,
             Err(why) => break why.to_string(),
         };
-        let model_path = match plan.models.verify_installed(&plan.model) {
+        let model_path = match plan.models.verify_installed(&plan.model, &mut || shared.stopping()) {
             Ok(Some(path)) => path,
             Ok(None) => {
                 break NotStartable::ModelNotInstalled {
@@ -898,11 +914,13 @@ fn supervise(shared: &Shared, plan: &Plan, first: VerifiedBinary) {
                 }
                 .to_string();
             }
+            Err(_) if shared.stopping() => break "the model process is stopped".to_owned(),
             Err(error) => break io_error("the model file cannot be checked", &error).to_string(),
         };
         match run_once(shared, plan, &checked, &model_path) {
             Outcome::Stopped => break "the model process is stopped".to_owned(),
             Outcome::OverBudget { resident } => {
+                for_good = true;
                 break format!(
                     "the model process held {resident} bytes, over the memory budget of {}; the model was \
                      unloaded and is not loaded again",
@@ -927,7 +945,7 @@ fn supervise(shared: &Shared, plan: &Plan, first: VerifiedBinary) {
         }
     };
     shared.set_pid(None);
-    shared.set(Phase::Ended(end));
+    shared.set(Phase::Ended { why: end, for_good });
 }
 
 fn run_once(shared: &Shared, plan: &Plan, binary: &VerifiedBinary, model_path: &Path) -> Outcome {

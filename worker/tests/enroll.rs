@@ -694,3 +694,73 @@ fn a_code_kept_for_another_panel_is_never_sent_to_a_new_one() {
     assert!(second.seen().iter().all(|seen| seen.code() != old[0]));
     assert_eq!(std::fs::read_to_string(&code_file).unwrap(), format!("{}\n", new[0]));
 }
+
+/// A panel that sends its answer's headers at once and then its body one byte every 50 ms, for as long as it is read.
+fn slow_panel() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            std::thread::spawn(move || {
+                let mut head = [0u8; 4096];
+                let _ = stream.read(&mut head);
+                let body = "x".repeat(400);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                for byte in body.bytes() {
+                    if stream.write_all(&[byte]).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            });
+        }
+    });
+    url
+}
+
+fn signed_request() -> enroll::Request {
+    let key = SigningKey::from_bytes(&[9; 32]);
+    let now = spacegoat_worker::signing::timestamp_now().unwrap();
+    enroll::request(&key, "ACDEFGHJ", &now).unwrap()
+}
+
+#[test]
+fn one_request_ends_at_its_deadline_or_at_a_stop_whatever_the_panel_still_sends() {
+    let url = slow_panel();
+    // The whole answer must come within the request's time, not only each read.
+    let timing = Timing {
+        request_timeout: Duration::from_secs(1),
+        ..recorded_timing()
+    };
+    let panel = Panel::new(&url, true, &timing).unwrap();
+    let began = Instant::now();
+    assert!(panel.send(&signed_request(), &AtomicBool::new(false)).is_err());
+    assert!(began.elapsed() < Duration::from_secs(4), "{:?}", began.elapsed());
+
+    // A stop while the answer comes ends the request within a read.
+    let timing = Timing {
+        request_timeout: Duration::from_secs(60),
+        ..recorded_timing()
+    };
+    let panel = Panel::new(&url, true, &timing).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let setter = Arc::clone(&stop);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        setter.store(true, Ordering::Relaxed);
+    });
+    let began = Instant::now();
+    assert!(panel.send(&signed_request(), &stop).is_err());
+    assert!(began.elapsed() < Duration::from_secs(3), "{:?}", began.elapsed());
+
+    // Stopped before it starts: nothing is sent.
+    let fake = FakePanel::start(vec![]);
+    let panel = Panel::new(&fake.url, true, &recorded_timing()).unwrap();
+    assert!(panel.send(&signed_request(), &AtomicBool::new(true)).is_err());
+    assert!(fake.seen().is_empty());
+}
