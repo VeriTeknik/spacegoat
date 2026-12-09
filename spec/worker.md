@@ -196,7 +196,7 @@ When it can work again it sends `ready` with its real `slots`, naming the model 
 ```
 
 - `job` is a lowercase UUID, random, that the relay makes for the job and never uses again for another job, on any connection.
-- `lease` is the id of the lease the job runs under.
+- `lease` is the id of the lease the job runs under; the relay sends a lowercase UUID.
   The lease itself is a bearer document of the hub service and the relay, and never reaches a worker; the worker receives only its id, to tell the relay's records of one lease apart.
 - `req` is an OpenAI `chat/completions` request body with `"stream": true`.
   The worker passes it to its model unchanged except that `model` names the model it has loaded and `stream_options.include_usage` is `true`, so that the model reports the job's usage.
@@ -225,13 +225,16 @@ It does not send the `[DONE]` line; the relay writes the end of the stream after
   - `error`: the worker took the job and it failed, including when the worker stopped while it ran (a signal, the model process lost or over its memory budget);
   - `cancelled`: after `cancel`;
   - `refused`: the worker did not take the job (section 5.4): it sent no `chunk` for it and no byte of it reached the model.
-    The relay does not give a refused job to another worker, since every call of one lease goes to the one worker: it answers its caller `503` before the first byte of the answer, so that the caller falls back as it would with no worker ready.
+    The relay does not give a refused job to another worker, since every call of one lease goes to the one worker: it answers its caller `503` (`no_worker`) before the first byte of the answer, so that the caller falls back as it would with no worker ready.
 - `usage` counts the job's tokens as the model reported them: `prompt` and `completion`, non-negative integers no larger than 10,000,000 (the worker sends a larger count as 10,000,000).
   A job for which the model reported none (one that ended before it did, one refused, or a model that reports no usage) has both at 0.
   A `cancelled` job is one of these whenever the model had not reported its usage yet, so the relay counts nothing of it against the lease: a known limit.
   The relay clamps any count over 10,000,000 to that number before it reports the job to the hub service; it does not refuse the frame for it.
 
 Every `job_open` is answered by exactly one `job_close`, after which the worker sends nothing more for that job, unless the connection ends with the worker's own `error` frame (section 5.8).
+
+The relay reports every job to the hub service exactly once.
+A job still open when its connection ends, without its `job_close`, is reported with status `error` when the worker ended it (its own `error` frame, or the connection lost on the worker's side), and with status `cancelled` when the relay ended it (the lease expired, the worker was revoked, its status could not be read for 120 seconds, or the relay is stopping); its usage is the last the model reported in the stream, otherwise 0/0.
 
 ### 5.7 `cancel` and `drain`
 
@@ -322,6 +325,7 @@ A list it does not take changes nothing: the worker keeps the one it holds.
 `ready` names a model by its `sha256`; the relay names it to the hub service by its `name`.
 It maps the one to the other with an entry of the same signed list, which it verifies with the same release key, given in its configuration.
 A relay that cannot obtain the list from the hub service is given a fixed map from `sha256` to `name` in its configuration instead.
+A `ready` whose `model` the relay cannot map to a `name` is not reported to the hub service, which shows the worker as not connected; the relay gives that worker no job, keeps its connection, and logs one warning with the worker's id and the digest.
 The worker stores the highest `seq` it has taken in its state directory and keeps it across restarts, so that a restart does not let an older list in.
 
 From a list it has taken, a worker loads only a model whose `minMemoryBytes` fits its memory budget.
