@@ -592,6 +592,8 @@ fn leave_deletes_the_key_the_id_the_models_and_the_consent() {
     for name in ["model-list.seq", "model-list.json", "model-list.refusal"] {
         std::fs::write(state.join(name), b"x").unwrap();
     }
+    // What G5 writes: a pairing code kept while not paired.
+    std::fs::write(state.join("pairing.code"), "ACDEFGHJ\n").unwrap();
 
     let ran = cli(&["leave", "--state-dir", p(&state), "--yes"], "");
     assert_eq!(ran.code, 0, "{}", ran.err);
@@ -603,6 +605,7 @@ fn leave_deletes_the_key_the_id_the_models_and_the_consent() {
         "model-list.seq",
         "model-list.json",
         "model-list.refusal",
+        "pairing.code",
     ] {
         assert!(
             std::fs::symlink_metadata(state.join(gone)).is_err(),

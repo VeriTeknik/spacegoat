@@ -579,3 +579,63 @@ fn plain_http_is_refused_without_the_test_switch() {
     assert!(panel.seen().is_empty());
     assert!(!state.exists(), "nothing is created");
 }
+
+/// `enroll` against `panel`, stopped once the panel has been asked `asked` times.
+fn enroll_until_asked(state: &Path, panel: &FakePanel, asked: usize) -> Ran {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopper = Arc::clone(&stop);
+    let seen = Arc::clone(&panel.seen);
+    std::thread::spawn(move || {
+        while seen.lock().unwrap().len() < asked {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stopper.store(true, Ordering::Relaxed);
+    });
+    enroll_with(state, &panel.url, options(fast(), stop))
+}
+
+#[test]
+fn the_pairing_code_is_kept_until_paired_so_enroll_again_shows_the_same_one() {
+    let dir = TempDir::new();
+    let state = dir.state();
+    let code_file = state.join("pairing.code");
+
+    let first = FakePanel::start(vec![]);
+    let ran = enroll_until_asked(&state, &first, 2);
+    assert_eq!(ran.code, 1, "{}\n{}", ran.out, ran.err);
+    let shown = printed_codes(&ran.out);
+    assert_eq!(shown.len(), 1, "{}", ran.out);
+    assert_eq!(std::fs::read_to_string(&code_file).unwrap(), format!("{}\n", shown[0]));
+    assert_eq!(
+        std::fs::metadata(&code_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(first.seen().iter().all(|seen| seen.code() == shown[0]));
+
+    // Run again: the same code is shown and sent; a code the panel asks to replace is replaced in the file too.
+    let second = FakePanel::start(vec![pending(), reply(409, r#"{"error":"new_code_required"}"#)]);
+    let ran = enroll_until_asked(&state, &second, 3);
+    assert_eq!(ran.code, 1, "{}\n{}", ran.out, ran.err);
+    let again = printed_codes(&ran.out);
+    assert_eq!(again.len(), 2, "{}", ran.out);
+    assert_eq!(again[0], shown[0]);
+    assert_ne!(again[1], shown[0]);
+    assert_eq!(second.seen()[0].code(), shown[0]);
+    assert_eq!(std::fs::read_to_string(&code_file).unwrap(), format!("{}\n", again[1]));
+
+    // A file that does not hold a code is not taken for one.
+    std::fs::write(&code_file, "not a code\n").unwrap();
+    let third = FakePanel::start(vec![]);
+    let ran = enroll_until_asked(&state, &third, 1);
+    assert_eq!(ran.code, 1);
+    let fresh = printed_codes(&ran.out);
+    assert_ne!(fresh[0], again[1]);
+    assert!(enroll::is_pairing_code(&fresh[0]));
+
+    // Paired: the code is used up and its file deleted.
+    let last = FakePanel::start(vec![enrolled_as(WORKER_ID)]);
+    let ran = enroll(&state, &last, fast());
+    assert_eq!(ran.code, 0, "{}\n{}", ran.out, ran.err);
+    assert_eq!(printed_codes(&ran.out), vec![fresh[0].clone()]);
+    assert!(!code_file.exists());
+}

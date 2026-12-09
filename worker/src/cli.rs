@@ -13,7 +13,8 @@
 //!   Then it pairs with the panel (`enroll` module): it shows a pairing code and the fingerprint, asks the panel until
 //!   a person there confirms, and records the `workerId` it is given (`worker.id`). It holds the state directory's
 //!   lock while it waits. A worker that is paired already is not paired again. SIGTERM or SIGINT stop the waiting
-//!   (exit 1): the key and the consent stay, and `enroll` again pairs the same key under a new code.
+//!   (exit 1): the key, the consent and the pairing code stay (`pairing.code`, deleted once paired), and `enroll`
+//!   again shows the same code.
 //! - `run`: holds the lock, keeps the model list and the model process current (`engine`) and works for the relay
 //!   (`relay`, `jobs`) until SIGTERM or SIGINT (exit 0), until a `drain` asked of it is done (exit 0), or until the
 //!   relay says the worker is revoked (exit 1). It refuses a worker that is not enrolled, not paired, or whose consent
@@ -46,7 +47,7 @@ use crate::keystore::{self, FileKeyStore, KeyStoreError};
 use crate::models;
 use crate::statedir::{
     self, Access, CONFIG_FILE, CONSENT_FILE, CONTROL_FILE, ID_FILE, KEY_FILE, LIST_FILE, LIST_REFUSAL_FILE,
-    LIST_SEQ_FILE, MODELS_DIR, StateDirError,
+    LIST_SEQ_FILE, MODELS_DIR, PAIRING_CODE_FILE, StateDirError,
 };
 use crate::{budget, engine, relay};
 
@@ -571,12 +572,14 @@ fn enroll(request: &EnrollRequest<'_>, stdin: &mut dyn BufRead, stdout: &mut dyn
             format!("the fingerprint could not be shown ({error}); not paired"),
         );
     }
-    let id = match enroll::pair(&panel, &key, &timing, request.stop, stdout) {
+    let code_file = state_dir.join(PAIRING_CODE_FILE);
+    let id = match enroll::pair_keeping(&panel, &key, &timing, request.stop, stdout, &code_file) {
         Outcome::Enrolled(id) => id,
         Outcome::Stopped => {
             return failed(
                 stderr,
-                "stopped: not paired; the key is kept, and `spacegoat-worker enroll` again pairs it under a new code",
+                "stopped: not paired; the key and the pairing code are kept, and `spacegoat-worker enroll` again \
+                 shows the same code while the panel still holds it",
             );
         }
         Outcome::NoRandom => {
@@ -589,6 +592,10 @@ fn enroll(request: &EnrollRequest<'_>, stdin: &mut dyn BufRead, stdout: &mut dyn
             stderr,
             format!("the panel paired this worker as {id}, but its id could not be recorded: {error}"),
         );
+    }
+    // The code is used up.
+    if let Err(error) = crate::fsutil::remove_own_file(&code_file) {
+        let _ = writeln!(stderr, "{PAIRING_CODE_FILE} could not be removed: {error}");
     }
     said(
         stdout,
@@ -1064,7 +1071,7 @@ fn leave(
     }
     // The key first: once it is gone, the worker cannot act as itself, whatever else fails. The consent last: a key
     // never stays behind without it.
-    for name in [KEY_FILE, ID_FILE, CONTROL_FILE] {
+    for name in [KEY_FILE, ID_FILE, CONTROL_FILE, PAIRING_CODE_FILE] {
         if let Err(error) = crate::fsutil::remove_own_file(&state_dir.join(name)) {
             return failed(stderr, format!("{name}: {error}"));
         }

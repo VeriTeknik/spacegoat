@@ -22,6 +22,7 @@
 //! printed: the code, the fingerprint and the worker id are what the person pairing it reads anyway.
 
 use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -341,6 +342,50 @@ pub fn pair(panel: &Panel, key: &SigningKey, timing: &Timing, stop: &AtomicBool,
     pair_with(panel, key, timing, stop, out, &mut |delay| wait(delay, stop))
 }
 
+/// `pair`, keeping the code in `code_file` (`statedir::PAIRING_CODE_FILE`): a code kept there by an earlier `enroll`
+/// is shown and sent again, so the code typed in the panel still names this worker after a restart; a new code (the
+/// first, or one the panel asks for) is written there before it is shown. The file is 0600 and written atomically;
+/// one that cannot be written leaves the code in memory only, and the next `enroll` makes a new one. The caller
+/// deletes it once the worker id is recorded.
+pub fn pair_keeping(
+    panel: &Panel,
+    key: &SigningKey,
+    timing: &Timing,
+    stop: &AtomicBool,
+    out: &mut dyn Write,
+    code_file: &Path,
+) -> Outcome {
+    pair_inner(
+        panel,
+        key,
+        timing,
+        stop,
+        out,
+        &mut |delay| wait(delay, stop),
+        Some(code_file),
+    )
+}
+
+/// The code kept in `code_file`, when it holds one of the right form.
+pub fn kept_code(code_file: &Path) -> Option<String> {
+    let file = crate::fsutil::open_regular(code_file, std::fs::OpenOptions::new().read(true)).ok()?;
+    let mut text = String::new();
+    (&file).take(64).read_to_string(&mut text).ok()?;
+    let code = text.strip_suffix('\n')?;
+    is_pairing_code(code).then(|| code.to_owned())
+}
+
+fn keep_code(code_file: Option<&Path>, code: &str, out: &mut dyn Write) {
+    if let Some(path) = code_file
+        && crate::fsutil::write_own_file(path, format!("{code}\n").as_bytes()).is_err()
+    {
+        say(
+            out,
+            "the pairing code could not be kept in the state directory; `enroll` run again shows a new one\n",
+        );
+    }
+}
+
 /// `pair`, with the waits made by `wait_for`, which says whether the whole wait passed (`false`: stop). Tests pass a
 /// waiter that records the waits asked for instead of sleeping them.
 pub fn pair_with(
@@ -351,9 +396,28 @@ pub fn pair_with(
     out: &mut dyn Write,
     wait_for: &mut dyn FnMut(Duration) -> bool,
 ) -> Outcome {
+    pair_inner(panel, key, timing, stop, out, wait_for, None)
+}
+
+fn pair_inner(
+    panel: &Panel,
+    key: &SigningKey,
+    timing: &Timing,
+    stop: &AtomicBool,
+    out: &mut dyn Write,
+    wait_for: &mut dyn FnMut(Duration) -> bool,
+    code_file: Option<&Path>,
+) -> Outcome {
     let fingerprint = keystore::fingerprint(key);
-    let Some(mut code) = new_pairing_code() else {
-        return Outcome::NoRandom;
+    let mut code = match code_file.and_then(kept_code) {
+        Some(kept) => kept,
+        None => {
+            let Some(fresh) = new_pairing_code() else {
+                return Outcome::NoRandom;
+            };
+            keep_code(code_file, &fresh, out);
+            fresh
+        }
     };
     show_code(out, &code, &fingerprint, false);
     let mut failures: u32 = 0;
@@ -391,6 +455,7 @@ pub fn pair_with(
                     return Outcome::NoRandom;
                 };
                 code = fresh;
+                keep_code(code_file, &code, out);
                 show_code(out, &code, &fingerprint, true);
                 waiting_said = false;
                 // The first new code is tried at once; a run of them waits as for a busy service.

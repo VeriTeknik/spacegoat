@@ -49,9 +49,12 @@ pub const LIST_REFUSAL_FILE: &str = "model-list.refusal";
 /// The id of the model process the running worker started (`inference`), one decimal line: written when it starts,
 /// removed when it is reaped and by `leave`. Found while no worker runs, it names a process a killed worker left.
 pub const MODEL_PID_FILE: &str = "llama.pid";
+/// The pairing code `enroll` shows, one line, kept until the panel confirms (`enroll`): an `enroll` run again shows
+/// the same code while the panel still holds it. Deleted on pairing and by `leave`.
+pub const PAIRING_CODE_FILE: &str = "pairing.code";
 
 /// The regular files the worker keeps, in the order they are checked.
-pub const OWN_FILES: [&str; 10] = [
+pub const OWN_FILES: [&str; 11] = [
     KEY_FILE,
     ID_FILE,
     CONSENT_FILE,
@@ -62,6 +65,7 @@ pub const OWN_FILES: [&str; 10] = [
     LIST_FILE,
     LIST_REFUSAL_FILE,
     MODEL_PID_FILE,
+    PAIRING_CODE_FILE,
 ];
 
 /// The name whose temporary form the owner probe file has.
