@@ -202,6 +202,28 @@ async fn a_worker_paused_when_it_connects_sends_ready_with_no_slots_and_its_load
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_standard_error_that_blocks_holds_up_neither_pong_nor_jobs() {
+    let relay = FakeRelay::bind().await;
+    let setup = setup(json!({"answer": answer_pieces()}), &relay.url(), NO_PANEL, FAR);
+    let running = Running::start(&setup, |_| {});
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    conn.ready().await;
+    // Nobody reads the worker's standard error any more: every write to it waits.
+    running.err.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    for n in 1..=3 {
+        conn.send(json!({"t": "ping"})).await;
+        assert_eq!(conn.next().await["t"], "pong");
+        // Each job logs a line, and the worker still answers.
+        let (pieces, close) = conn.job(&job_id(n), request()).await;
+        assert_eq!(pieces.len(), 3);
+        assert_eq!(close["status"], "ok");
+    }
+    running.err.1.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(running.stop(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn drain_sends_drain_lets_the_open_job_finish_then_closes_and_stops() {
     let relay = FakeRelay::bind().await;
     let pieces: Vec<String> = (0..12)

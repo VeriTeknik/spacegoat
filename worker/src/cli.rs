@@ -799,32 +799,62 @@ fn run_worker(state_dir: &Path, options: &Options, signals: bool, stderr: &mut d
         log,
         stop: Arc::clone(stop),
     };
-    let ended = runtime.block_on(async {
-        let serve = relay::serve(&context);
-        tokio::pin!(serve);
-        loop {
-            tokio::select! {
-                ended = &mut serve => break ended,
-                line = lines.recv() => if let Some(line) = line {
-                    let _ = writeln!(stderr, "{line}");
-                    let _ = stderr.flush();
-                },
-                () = tokio::time::sleep(STOP_POLL) => if stop.load(Ordering::Relaxed) {
-                    halt.store(true, Ordering::Relaxed);
-                },
+    // The relay connection runs on a thread of its own; this thread writes the log to standard error, so that a
+    // standard error that blocks holds up neither `pong` nor a timer (the log drops lines instead, and says how many).
+    let halt_unstarted = Arc::clone(&halt);
+    let ended = std::thread::scope(|scope| {
+        let connection = std::thread::Builder::new()
+            .name("relay".to_owned())
+            .spawn_scoped(scope, move || {
+                let ended = runtime.block_on(async {
+                    let serve = relay::serve(&context);
+                    tokio::pin!(serve);
+                    loop {
+                        tokio::select! {
+                            ended = &mut serve => break ended,
+                            () = tokio::time::sleep(STOP_POLL) => if stop.load(Ordering::Relaxed) {
+                                halt.store(true, Ordering::Relaxed);
+                            },
+                        }
+                    }
+                });
+                // The relay connection is closed; the model process is stopped by the manager on its way out.
+                halt.store(true, Ordering::Relaxed);
+                // A blocking task already started (a host name lookup, an admission reading free memory) is not
+                // waited for longer than this; the model process is stopped by the manager right after.
+                runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
+                let _ = manager.join();
+                // The last `Log`: once it is gone, the writer below has every line and ends.
+                drop(context);
+                ended
+            });
+        let connection = match connection {
+            Ok(connection) => connection,
+            Err(error) => {
+                // The model thread stops on its own, its model process with it.
+                halt_unstarted.store(true, Ordering::Relaxed);
+                return Err(format!("the relay thread cannot be started: {error}"));
             }
+        };
+        while let Some(line) = lines.next_blocking() {
+            let dropped = lines.take_dropped();
+            if dropped > 0 {
+                let _ = writeln!(
+                    stderr,
+                    "log: {dropped} lines were dropped while standard error was not taking them"
+                );
+            }
+            let _ = writeln!(stderr, "{line}");
+            let _ = stderr.flush();
         }
+        connection
+            .join()
+            .map_err(|_| "the relay thread ended unexpectedly".to_owned())
     });
-    // The relay connection is closed; the model process is stopped by the manager on its way out.
-    halt.store(true, Ordering::Relaxed);
-    // A blocking task already started (a host name lookup, an admission reading free memory) is not waited for
-    // longer than this; the model process is stopped by the manager right after.
-    runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
-    let _ = manager.join();
-    drop(context);
-    while let Ok(line) = lines.try_recv() {
-        let _ = writeln!(stderr, "{line}");
-    }
+    let ended = match ended {
+        Ok(ended) => ended,
+        Err(why) => return failed(stderr, why),
+    };
     match ended {
         relay::Ended::Stopped => {
             let _ = writeln!(stderr, "stopped");

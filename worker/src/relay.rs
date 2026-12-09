@@ -473,19 +473,66 @@ impl Outbound {
 // ---------------------------------------------------------------------------------------------------------------
 // The log
 
-/// Where the worker's lines go: one line each, written by the `run` command to its standard error. Only the worker's
-/// own words reach it (see the module).
+/// How many lines wait for the writer at most; past that, a line is dropped and counted.
+pub const LOG_QUEUE: usize = 1024;
+
+/// Where the worker's lines go: one line each, written by the `run` command to its standard error on a thread of its
+/// own (`LogLines`). Only the worker's own words reach it (see the module). Writing a line never waits: when the queue
+/// is full (a standard error that nobody reads blocks its writer), the line is dropped and counted, so that the
+/// relay connection, its `pong` and its timers never wait on the log.
 #[derive(Debug, Clone)]
-pub struct Log(mpsc::UnboundedSender<String>);
+pub struct Log {
+    sender: mpsc::Sender<String>,
+    dropped: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// The other end of a `Log`: the lines, in order, for the thread that writes them.
+#[derive(Debug)]
+pub struct LogLines {
+    receiver: mpsc::Receiver<String>,
+    dropped: Arc<std::sync::atomic::AtomicU64>,
+}
 
 impl Log {
-    pub fn new() -> (Self, mpsc::UnboundedReceiver<String>) {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        (Self(sender), receiver)
+    pub fn new() -> (Self, LogLines) {
+        Self::with_queue(LOG_QUEUE)
+    }
+
+    /// A log whose queue holds `queue` lines (at least one).
+    pub fn with_queue(queue: usize) -> (Self, LogLines) {
+        let (sender, receiver) = mpsc::channel(queue.max(1));
+        let dropped = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        (
+            Self {
+                sender,
+                dropped: Arc::clone(&dropped),
+            },
+            LogLines { receiver, dropped },
+        )
     }
 
     pub fn line(&self, text: impl Into<String>) {
-        let _ = self.0.send(text.into());
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.sender.try_send(text.into()) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl LogLines {
+    /// The next line, waiting for one; `None` once every `Log` is gone and the queue is empty. Not to be called on a
+    /// thread that runs the relay connection's runtime.
+    pub fn next_blocking(&mut self) -> Option<String> {
+        self.receiver.blocking_recv()
+    }
+
+    /// The next line if one waits.
+    pub fn try_next(&mut self) -> Option<String> {
+        self.receiver.try_recv().ok()
+    }
+
+    /// How many lines were dropped since the last call.
+    pub fn take_dropped(&self) -> u64 {
+        self.dropped.swap(0, Ordering::Relaxed)
     }
 }
 
@@ -1132,6 +1179,22 @@ fn no_slots(last: &ReadyInfo) -> ReadyInfo {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_log_drops_and_counts_lines_and_never_waits() {
+        let (log, mut lines) = Log::with_queue(3);
+        for n in 0..8 {
+            log.line(format!("line {n}"));
+        }
+        assert_eq!(lines.take_dropped(), 5);
+        assert_eq!(lines.take_dropped(), 0);
+        let kept: Vec<String> = std::iter::from_fn(|| lines.try_next()).collect();
+        assert_eq!(kept, ["line 0", "line 1", "line 2"]);
+        log.line("after");
+        drop(log);
+        assert_eq!(lines.next_blocking().as_deref(), Some("after"));
+        assert_eq!(lines.next_blocking(), None);
+    }
 
     fn vector_key() -> SigningKey {
         SigningKey::from_bytes(&core::array::from_fn(|i| i as u8))

@@ -331,12 +331,16 @@ pub fn fast_manager() -> ManagerTiming {
     }
 }
 
-/// A buffer a running worker writes its standard error to.
+/// A buffer a running worker writes its standard error to. While `held` is set, a write waits, as a write to a
+/// standard error nobody reads does.
 #[derive(Clone, Default)]
-pub struct Shared(pub Arc<Mutex<Vec<u8>>>);
+pub struct Shared(pub Arc<Mutex<Vec<u8>>>, pub Arc<AtomicBool>);
 
 impl Write for Shared {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        while self.1.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         self.0.lock().unwrap().extend_from_slice(buf);
         Ok(buf.len())
     }
