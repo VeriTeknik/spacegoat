@@ -23,7 +23,7 @@ Neither the relay nor the hub service connects to a worker.
 - The worker makes its own Ed25519 key on first start, from 32 bytes of the system's random generator, after its owner has agreed to what it shares, and never shows, sends or logs the private part.
 - Public key text: `ed25519:` and the 32 public key bytes in base64url without padding (51 characters).
 - Key id: `worker-key-1`.
-  It is a label: the service stores it and decides nothing by it, since the public key identifies the worker.
+  It is a label: the service stores it and decides nothing by it, since the public key identifies the worker; the relay checks only that it has the key id form of protocol.md section 3.
 - The fingerprint and the pairing code are made exactly as for a display device ([`device.md`](device.md), sections 1 and 2), and the person pairing it compares them the same way.
 
 A key is one credential across products.
@@ -247,6 +247,7 @@ Its usage is the last the model reported in the stream, otherwise 0/0.
 - `cancel`: `{"t":"cancel","job":"<uuid>"}`.
   The worker stops the job, sends no further `chunk` for it and answers with `job_close` and status `cancelled`.
   The relay cancels a job when its caller goes away, when the lease has expired, and when it sees that the worker was revoked.
+  After a `cancel` the relay waits at most 5 seconds for the `job_close`; without it, it treats the job as ended `cancelled` with the last usage it saw.
   Ending a job at the end of its lease is the relay's duty: the worker knows no lease's end and bounds a job only by its model's silence (a model that writes nothing for 5 minutes ends the job with `error`).
 - `drain`: `{"t":"drain"}`.
   The worker takes no new job; the relay sends it none, and the jobs that are open run to their end.
