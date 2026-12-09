@@ -34,8 +34,50 @@ The device software is published so that anyone can read what it collects, what 
 | `hub/profiles/` | The planned shape of a per-hardware profile (interface, display, key store, radios); nothing reads profiles yet | AGPL-3.0 |
 | `core/` | Portable C core of a display device: key, request signature, pairing code and fingerprint, the enrollment and status state machines, the screen flow every board follows, and cards. Plain C99 with host tests | AGPL-3.0 (Monocypher under its own licence) |
 | `boards/` | Thin per-board layers for microcontroller devices (display, input, sound, storage, network). Not started | AGPL-3.0 |
+| `worker/` | The worker, in Rust: runs a language model on a company's own computer for that company (see [Worker](#worker)) | AGPL-3.0 |
 | `spec/` | The wire contract and shared test vectors, so that other hardware can implement it without copying this code | Apache-2.0 |
 | `docs/` | Design notes | AGPL-3.0 |
+
+## Worker
+
+The worker (`worker/`) is a separate program, not a SpaceGoat device, and the promises above are about devices, not about it.
+It runs a language model on a computer of the company that paired it and answers that company's requests to the model, which the relay hands it ([`spec/worker.md`](spec/worker.md)).
+
+### What it shares and what it sees
+
+- It shares the computer's memory, processor and disk with the company's jobs, one job at a time, within a memory budget and a disk quota set in its `config.json`.
+- Unlike a device, it sees content: each prompt and its answer pass through it as plain text.
+  They stay in its memory only: it writes neither to disk nor to its log.
+  Its log holds a job's id, its lease id, sizes, durations, token counts and status, and the worker's own words for why something failed.
+- It runs only a model named in a model list signed by a release key, and only a `llama-server` whose digest is built into it.
+
+### What it connects to
+
+- It makes two kinds of outbound connection: to the panel, over `https`, to be paired and to fetch the model list and the model files; and to the relay, over `wss`, to take jobs.
+  The model files come from a short-lived address the panel gives.
+- It listens on nothing itself.
+  Its model process (`llama-server`) listens only on a Unix socket in the worker's state directory, with a key made at random at each start.
+
+### Its files
+
+Everything is in its state directory, readable by its owner only: `~/Library/Application Support/spacegoat-worker` on macOS, `$XDG_STATE_HOME/spacegoat-worker` or `~/.local/state/spacegoat-worker` elsewhere, or the directory given with `--state-dir`.
+It holds the key, the worker id, the owner's consent, the two addresses, the model list, the model files, the pairing code until it is paired, and the model process's socket while it runs.
+
+### Pause, drain and leave
+
+- `spacegoat-worker pause` makes the running worker answer every new job with an error and keep its connection; `pause --off` takes jobs again.
+- `spacegoat-worker drain` lets the running job finish, tells the relay to send no more, closes the connection and stops the worker; `drain --off` withdraws it before then.
+- `spacegoat-worker leave` deletes the key, the worker id, the models, the model list and the consent.
+  The panel lists the worker until it is revoked there.
+- A worker the relay says is revoked stops with exit status 1.
+
+### Known limits
+
+- The memory budget is checked, not enforced: on macOS no hard memory limit can be set for one process, and the memory a GPU uses may not show in what the worker reads.
+- A model process left running by a worker that was killed outright is found only while it answers on its socket; one that has not bound its socket yet, or whose socket was removed by hand, goes unnoticed.
+- A cancelled job's request to the model process is dropped at once; that a real `llama-server` then stops generating has not been measured yet.
+- This build embeds a placeholder model list key (a published test key it does not trust): until the release key is embedded, it takes a model list only with a `trustedListKey` in its `config.json`.
+  No `llama-server` release is pinned yet either, so this build never starts a model process.
 
 ### Supporting different devices
 
