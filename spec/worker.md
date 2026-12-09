@@ -212,7 +212,9 @@ It does so when its owner paused it or asked it to drain, when its model list ha
 
 `sse` is the value of one `data:` line of the model's event stream: the text after `data: `, without the line feed.
 The worker sends the lines in the order the model wrote them, one frame each.
-It does not send the `[DONE]` line; the relay writes the end of the stream after `job_close`, with the usage of that frame.
+It does not send the `[DONE]` line.
+The relay passes the lines to its caller unchanged; after a `job_close` with status `ok` it ends the answer with one piece carrying the usage of that frame and then `[DONE]`, adding either only when the stream did not already hold it.
+A job that ends otherwise after its first piece ends the caller's stream with one error event and no `[DONE]`.
 
 ### 5.6 `job_close`
 
@@ -233,8 +235,12 @@ It does not send the `[DONE]` line; the relay writes the end of the stream after
 
 Every `job_open` is answered by exactly one `job_close`, after which the worker sends nothing more for that job, unless the connection ends with the worker's own `error` frame (section 5.8).
 
-The relay reports every job to the hub service exactly once.
-A job still open when its connection ends, without its `job_close`, is reported with status `error` when the worker ended it (its own `error` frame, or the connection lost on the worker's side), and with status `cancelled` when the relay ended it (the lease expired, the worker was revoked, its status could not be read for 120 seconds, or the relay is stopping); its usage is the last the model reported in the stream, otherwise 0/0.
+The relay reports every job to the hub service at most once; exactly once unless the relay stops before it has delivered the report.
+A job still open when its connection ends, without its `job_close`, is reported by the cause:
+- `error` for a cause on the worker's side: its own `error` frame, the connection dropping, a `ping` not answered, a frame the relay refuses with `bad_frame` or `bad_hello`;
+- `cancelled` for a cause on the relay's side: the lease's end, a `revoked` answer, an answer that the hub service does not know the worker, 120 seconds without a readable status, the relay stopping.
+
+Its usage is the last the model reported in the stream, otherwise 0/0.
 
 ### 5.7 `cancel` and `drain`
 
@@ -245,6 +251,7 @@ A job still open when its connection ends, without its `job_close`, is reported 
 - `drain`: `{"t":"drain"}`.
   The worker takes no new job; the relay sends it none, and the jobs that are open run to their end.
   A worker sends `drain` first, then lets its open jobs end, then closes the connection once it has no open job.
+  Until the connection closes the relay reports the worker to the hub service as taking no work (`slots` 0, shown as paused), and when it closes, as gone.
 
 A job open when the worker's model list expires, or when a newer list no longer selects the model, runs to its end; the worker takes no new job (`ready` with `slots` 0) and unloads the model once the job is closed.
 A model process over its memory budget is stopped at once, and its open jobs end with `error`.
@@ -274,7 +281,8 @@ A worker connects again after an error, waiting as after a lost connection (sect
   - When the hub service answers that the worker is revoked, the relay cancels its open jobs, sends `error` `revoked` and closes the connection; the worker stops for good.
     Only this answer produces `revoked`.
   - When the hub service answers that it does not know the worker (or no longer offers workers), the relay cancels its open jobs, sends `error` `shutdown` and closes the connection; the worker connects again as after a lost connection, and its next connect request is refused with `401` (section 4.1).
-  - A status the relay cannot read (the query fails, takes longer than its limit, is refused or limited, or returns an answer the relay does not understand) is asked again at the next 60 seconds.
+  - A status the relay cannot read (the query fails, takes longer than its limit, is refused or limited, or returns an answer the relay does not understand) is asked again at the next 60 seconds, but never before the time a `Retry-After` of the answer names, even when that is later.
+    Until the 120 seconds below are reached the relay keeps giving the worker jobs on the status it last read.
     When the relay has had no successful read of a worker's status for 120 seconds, it treats the worker as not active: it cancels its open jobs, sends `error` `shutdown` and closes the connection, and the worker connects again as after a lost connection.
     While the relay cannot read the hub service at all it takes no new connection (section 4.1).
   Revoking a worker therefore stops its new and running jobs within 60 seconds when the hub service can be reached, and within 120 seconds when it cannot; never later.
@@ -323,9 +331,9 @@ A list with a `name` out of its form is not taken.
 A list it does not take changes nothing: the worker keeps the one it holds.
 
 `ready` names a model by its `sha256`; the relay names it to the hub service by its `name`.
-It maps the one to the other with an entry of the same signed list, which it verifies with the same release key, given in its configuration.
-A relay that cannot obtain the list from the hub service is given a fixed map from `sha256` to `name` in its configuration instead.
+The hub service does not serve the list to the relay in this version: the relay is given the map from `sha256` to `name` in its configuration.
 A `ready` whose `model` the relay cannot map to a `name` is not reported to the hub service, which shows the worker as not connected; the relay gives that worker no job, keeps its connection, and logs one warning with the worker's id and the digest.
+When such a `ready` follows one that could be mapped, the relay reports the worker as gone and gives it no job until a `ready` it can map arrives.
 The worker stores the highest `seq` it has taken in its state directory and keeps it across restarts, so that a restart does not let an older list in.
 
 From a list it has taken, a worker loads only a model whose `minMemoryBytes` fits its memory budget.
