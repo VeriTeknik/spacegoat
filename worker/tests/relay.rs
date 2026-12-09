@@ -53,6 +53,7 @@ async fn a_job_runs_end_to_end_after_a_signed_connect_a_hello_and_ready() {
     assert_eq!(requests.len(), 1);
     let mut expected = request();
     expected["model"] = json!("fake-model");
+    expected["stream_options"] = json!({"include_usage": true});
     assert_eq!(requests[0]["body"], expected);
     assert!(requests[0]["authorization"].as_str().unwrap().starts_with("Bearer "));
 
@@ -139,20 +140,24 @@ async fn cancel_drops_the_request_at_once_and_answers_cancelled() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn pause_answers_a_new_job_with_error_and_keeps_the_connection_until_withdrawn() {
+async fn pause_sends_ready_with_no_slots_refuses_jobs_and_keeps_the_connection_until_withdrawn() {
     let relay = FakeRelay::bind().await;
     let setup = setup(json!({"answer": answer_pieces()}), &relay.url(), NO_PANEL, FAR);
     let running = Running::start(&setup, |_| {});
     let mut conn = relay.accept().await;
     conn.handshake(&setup.public_key()).await;
     conn.ready().await;
-    // Read by the running worker without a restart.
+    // Read by the running worker without a restart; on the wire, `ready` with `slots` 0.
     config::write_control(&setup.state.join(CONTROL_FILE), Mode::Pause).unwrap();
+    assert_eq!(
+        conn.next().await,
+        json!({"t": "ready", "model": setup.model.sha256, "slots": 0, "ctx": 4096})
+    );
     let (pieces, close) = conn.job(&job_id(1), request()).await;
     assert!(pieces.is_empty());
     assert_eq!(
         close,
-        json!({"t": "job_close", "job": job_id(1), "status": "error", "usage": {"prompt": 0, "completion": 0}})
+        json!({"t": "job_close", "job": job_id(1), "status": "refused", "usage": {"prompt": 0, "completion": 0}})
     );
     assert!(setup.requests().is_empty(), "a paused worker sent a job to its model");
     conn.send(json!({"t": "ping"})).await;
@@ -160,6 +165,7 @@ async fn pause_answers_a_new_job_with_error_and_keeps_the_connection_until_withd
     assert!(running.err.text().contains("paused"), "{}", running.err.text());
 
     config::remove_control(&setup.state.join(CONTROL_FILE)).unwrap();
+    assert_eq!(conn.ready().await["slots"], 1);
     let (pieces, close) = conn.job(&job_id(2), request()).await;
     assert_eq!(pieces.len(), 3);
     assert_eq!(close["status"], "ok");
@@ -209,7 +215,7 @@ async fn drain_sends_drain_lets_the_open_job_finish_then_closes_and_stops() {
                 assert_eq!(refused["job"], job_id(2), "{refused}");
             } else {
                 assert_eq!(refused["job"], job_id(2), "{refused}");
-                assert_eq!(refused["status"], "error");
+                assert_eq!(refused["status"], "refused");
             }
         }
     };
@@ -225,7 +231,7 @@ async fn drain_sends_drain_lets_the_open_job_finish_then_closes_and_stops() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_expired_list_means_no_ready_and_jobs_answered_with_error() {
+async fn an_expired_list_means_ready_with_no_slots_and_jobs_refused() {
     let relay = FakeRelay::bind().await;
     // Expires 6 s from now: ready while it holds, withdrawn when it lapses.
     let expires = expires_at(SystemTime::now() + Duration::from_secs(6));
@@ -235,19 +241,16 @@ async fn an_expired_list_means_no_ready_and_jobs_answered_with_error() {
     let mut conn = relay.accept().await;
     conn.handshake(&setup.public_key()).await;
     conn.ready().await;
-    // When it expires: `drain`, the connection closed, and a new one with no `ready`.
-    let drain = conn.next_within(Duration::from_secs(12)).await.unwrap().unwrap();
-    assert_eq!(drain["t"], "drain", "{drain}");
-    conn.closed(&[]).await;
-    let mut conn = relay.accept().await;
-    conn.handshake(&setup.public_key()).await;
-    assert!(
-        conn.next_within(Duration::from_secs(2)).await.is_err(),
-        "a frame came, a ready from an expired list?"
+    // When it expires: `ready` with `slots` 0 on the same connection, no drain.
+    let withdrawn = conn.next_within(Duration::from_secs(12)).await.unwrap().unwrap();
+    assert_eq!(
+        withdrawn,
+        json!({"t": "ready", "model": setup.model.sha256, "slots": 0, "ctx": 4096})
     );
+    assert!(conn.next_within(Duration::from_secs(1)).await.is_err());
     let (pieces, close) = conn.job(&job_id(1), request()).await;
     assert!(pieces.is_empty());
-    assert_eq!(close["status"], "error");
+    assert_eq!(close["status"], "refused");
     assert_eq!(close["usage"], json!({"prompt": 0, "completion": 0}));
     assert!(running.err.text().contains("expired"), "{}", running.err.text());
     // `status` says why.
@@ -271,7 +274,7 @@ async fn a_worker_started_on_an_expired_list_never_sends_ready() {
     assert!(conn.next_within(Duration::from_secs(2)).await.is_err());
     let (pieces, close) = conn.job(&job_id(1), request()).await;
     assert!(pieces.is_empty());
-    assert_eq!(close["status"], "error");
+    assert_eq!(close["status"], "refused");
     // The model was never loaded.
     assert!(
         !std::fs::read_dir(&setup.records)
@@ -551,17 +554,17 @@ async fn a_newer_list_that_drops_the_loaded_model_withdraws_ready() {
     conn.ready().await;
     assert!(conn.next_within(Duration::from_secs(1)).await.is_err());
     assert!(panel.asked.load(std::sync::atomic::Ordering::SeqCst) >= 2);
-    // A newer list with only a model over the memory budget: nothing fits, ready is withdrawn.
+    // A newer list with only a model over the memory budget: nothing fits, ready is withdrawn with `slots` 0.
     let mut big = setup.model.clone();
     big.sha256 = "ab".repeat(32);
     big.min_memory_bytes = 1024 * GIB;
     *panel.answer.lock().unwrap() = signed_list(2, FAR, vec![big]);
-    let drain = conn.next().await;
-    assert_eq!(drain["t"], "drain", "{drain}");
-    conn.closed(&[]).await;
-    let mut conn = relay.accept().await;
-    conn.handshake(&setup.public_key()).await;
+    let withdrawn = conn.next().await;
+    assert_eq!(withdrawn["t"], "ready", "{withdrawn}");
+    assert_eq!(withdrawn["slots"], 0);
     assert!(conn.next_within(Duration::from_secs(2)).await.is_err());
+    let (_, close) = conn.job(&job_id(1), request()).await;
+    assert_eq!(close["status"], "refused");
     assert_eq!(setup.status()["listSeq"], 2);
     assert!(
         running.err.text().contains("model list 2 taken"),
@@ -608,5 +611,181 @@ async fn drain_off_before_the_drain_is_done_lets_the_job_end_and_connects_again(
     conn.ready().await;
     assert!(!running.finished());
     assert!(running.err.text().contains("drain withdrawn"), "{}", running.err.text());
+    assert_eq!(running.stop(), 0);
+}
+
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_open_when_the_list_expires_runs_to_its_end_and_no_new_job_is_taken() {
+    let relay = FakeRelay::bind().await;
+    let pieces: Vec<String> = (0..40).map(|i| json!({"n": i}).to_string()).collect();
+    let expires = expires_at(SystemTime::now() + Duration::from_secs(5));
+    let setup = setup(json!({"answer": pieces, "chunkDelayMs": 150}), &relay.url(), NO_PANEL, &expires);
+    let running = Running::start(&setup, |_| {});
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    conn.ready().await;
+    // 40 pieces 150 ms apart: about 6 s, across the expiry.
+    let job = job_id(1);
+    conn.send(json!({"t": "job_open", "job": job, "lease": "lease-1", "req": request()}))
+        .await;
+    let mut chunks = 0;
+    let mut withdrawn = false;
+    let close = loop {
+        let frame = conn.next().await;
+        match frame["t"].as_str() {
+            Some("chunk") => chunks += 1,
+            Some("ready") => {
+                assert_eq!(frame["slots"], 0, "{frame}");
+                withdrawn = true;
+                // A job offered now is refused, while the open one goes on.
+                conn.send(json!({"t": "job_open", "job": job_id(2), "lease": "lease-2", "req": request()}))
+                    .await;
+            }
+            Some("job_close") if frame["job"] == job_id(2) => assert_eq!(frame["status"], "refused"),
+            Some("job_close") => break frame,
+            _ => panic!("{frame}"),
+        }
+    };
+    assert!(withdrawn, "no ready with slots 0 while the job ran past the expiry");
+    assert_eq!(close["job"], job);
+    assert_eq!(close["status"], "ok", "{close}");
+    assert_eq!(chunks, 40);
+    assert!(!setup.closed(0), "the model process lost its client mid-job");
+    // Once the job is closed the model is unloaded, and no job is taken.
+    eventually_async(Duration::from_secs(5), "the model was not unloaded", || {
+        running.err.text().contains("unloaded")
+    })
+    .await;
+    let (_, close) = conn.job(&job_id(3), request()).await;
+    assert_eq!(close["status"], "refused");
+    assert_eq!(setup.requests().len(), 1);
+    assert_eq!(running.stop(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_process_over_its_budget_mid_job_is_stopped_and_the_job_ends_with_error() {
+    let relay = FakeRelay::bind().await;
+    let pieces: Vec<String> = (0..100).map(|i| json!({"n": i}).to_string()).collect();
+    let setup = setup(json!({"answer": pieces, "chunkDelayMs": 50}), &relay.url(), NO_PANEL, FAR);
+    let readings = plenty();
+    let held = std::sync::Arc::clone(&readings);
+    let running = Running::start(&setup, move |options| {
+        options.run.memory = Some(held as std::sync::Arc<dyn spacegoat_worker::budget::MemoryReader>);
+    });
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    conn.ready().await;
+    let job = job_id(1);
+    conn.send(json!({"t": "job_open", "job": job, "lease": "lease-1", "req": request()}))
+        .await;
+    assert_eq!(conn.next().await["t"], "chunk");
+    // Over the default 8 GiB budget.
+    readings.resident.store(16 * GIB, std::sync::atomic::Ordering::SeqCst);
+    let mut withdrawn = false;
+    let close = loop {
+        let frame = conn.next().await;
+        match frame["t"].as_str() {
+            Some("chunk") => {}
+            Some("ready") => withdrawn = frame["slots"] == 0,
+            Some("job_close") => break frame,
+            _ => panic!("{frame}"),
+        }
+    };
+    assert_eq!(close["status"], "error", "{close}");
+    if !withdrawn {
+        assert_eq!(conn.next().await["slots"], 0);
+    }
+    assert!(running.err.text().contains("budget"), "{}", running.err.text());
+    assert_eq!(running.stop(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_job_or_a_request_without_stream_is_refused_and_a_reused_id_is_bad_frame() {
+    let relay = FakeRelay::bind().await;
+    let pieces: Vec<String> = (0..20).map(|i| json!({"n": i}).to_string()).collect();
+    let setup = setup(json!({"answer": pieces, "chunkDelayMs": 50}), &relay.url(), NO_PANEL, FAR);
+    let running = Running::start(&setup, |_| {});
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    conn.ready().await;
+    let mut no_stream = request();
+    no_stream["stream"] = json!(false);
+    let (pieces, close) = conn.job(&job_id(1), no_stream).await;
+    assert!(pieces.is_empty());
+    assert_eq!(close["status"], "refused");
+    assert!(setup.requests().is_empty(), "a request without stream reached the model");
+
+    conn.send(json!({"t": "job_open", "job": job_id(2), "lease": "lease-2", "req": request()}))
+        .await;
+    assert_eq!(conn.next().await["t"], "chunk");
+    conn.send(json!({"t": "job_open", "job": job_id(3), "lease": "lease-3", "req": request()}))
+        .await;
+    let close = loop {
+        let frame = conn.next().await;
+        if frame["t"] == "job_close" {
+            break frame;
+        }
+    };
+    assert_eq!(close["job"], job_id(3));
+    assert_eq!(close["status"], "refused");
+    let (_, close) = conn.collect(&job_id(2)).await;
+    assert_eq!(close["status"], "ok");
+
+    // An id already used on this connection, even one refused: bad_frame, and the connection closes.
+    conn.send(json!({"t": "job_open", "job": job_id(1), "lease": "lease-4", "req": request()}))
+        .await;
+    assert_eq!(conn.next().await, json!({"t": "error", "code": "bad_frame"}));
+    conn.closed(&[]).await;
+    assert_eq!(running.stop(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_its_bad_frame_error_the_worker_sends_nothing_more_not_even_the_open_job_s_close() {
+    let relay = FakeRelay::bind().await;
+    let pieces: Vec<String> = (0..100).map(|i| json!({"n": i}).to_string()).collect();
+    let setup = setup(json!({"answer": pieces, "chunkDelayMs": 50}), &relay.url(), NO_PANEL, FAR);
+    let running = Running::start(&setup, |_| {});
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    conn.ready().await;
+    conn.send(json!({"t": "job_open", "job": job_id(1), "lease": "lease-1", "req": request()}))
+        .await;
+    assert_eq!(conn.next().await["t"], "chunk");
+    conn.send(json!({"t": "nonsense"})).await;
+    let mut after_error = Vec::new();
+    let mut errored = false;
+    while let Some(frame) = conn.next_within(WAIT).await.unwrap() {
+        if errored {
+            after_error.push(frame);
+        } else if frame["t"] == "error" {
+            assert_eq!(frame["code"], "bad_frame");
+            errored = true;
+        }
+    }
+    assert!(errored);
+    assert!(after_error.is_empty(), "{after_error:?}");
+    // The job was stopped: the model process sees its client go away.
+    eventually_async(Duration::from_secs(5), "the job was not stopped", || setup.closed(0)).await;
+    assert_eq!(running.stop(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_challenge_within_its_wait_closes_the_connection_and_the_worker_connects_again() {
+    let relay = FakeRelay::bind().await;
+    let setup = setup(json!({}), &relay.url(), NO_PANEL, FAR);
+    // fast_relay(): the challenge is waited for 500 ms.
+    let running = Running::start(&setup, |_| {});
+    let mut conn = relay.accept().await;
+    let upgraded = Instant::now();
+    conn.closed(&[]).await;
+    let waited = upgraded.elapsed();
+    assert!(
+        waited >= Duration::from_millis(500) && waited < Duration::from_secs(3),
+        "{waited:?}"
+    );
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    assert!(running.err.text().contains("no challenge"), "{}", running.err.text());
     assert_eq!(running.stop(), 0);
 }

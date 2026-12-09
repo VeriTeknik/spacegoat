@@ -2,8 +2,8 @@
 //! The relay connection (`spec/worker.md` sections 4 to 6): the signed connect request, the challenge and `hello`,
 //! the frames and their limits, liveness, and connecting again.
 //!
-//! - **Where it connects.** Only to the relay of `config.json`, over `wss` on the port it names (443 when it names
-//!   none), with the server certificate verified against the compiled-in Mozilla roots (rustls with the ring
+//! - **Where it connects.** Only to the relay of `config.json`, over `wss` on port 443 (an address naming another
+//!   port is refused), with the server certificate verified against the compiled-in Mozilla roots (rustls with the ring
 //!   provider, chosen here). Plain `ws` is refused here, whatever `config.json` holds, unless the caller allows it
 //!   for 127.0.0.1 and [::1] (`cli::Options::allow_loopback_http`, tests only). A redirect is never followed: any
 //!   answer but `101` to the upgrade is a failed attempt.
@@ -15,19 +15,22 @@
 //!   one function (`Outbound`) that measures it: none is over 1 MiB. A piece of an answer that would be is not split
 //!   (one `data:` line is one JSON value and one frame): its job is closed with `error` (`jobs`).
 //! - **Liveness.** `ping` is answered with `pong`. Sixty seconds without any message from the relay closes the
-//!   connection. A connection is attempted again after 10 s, doubling to 5 min, with at most a quarter added at
-//!   random; the wait starts from 10 s again after a connection that stayed up for a minute. `duplicate`, `shutdown`
+//!   connection; the challenge must come within 10 s of the upgrade. Every timer counts monotonic time (`Instant`): on
+//!   a computer that slept, the time it was awake. A connection is attempted again after 10 s, doubling to 5 min,
+//!   with at most a quarter added at random; the wait starts from 10 s again after a connection that stayed up for a minute. `duplicate`, `shutdown`
 //!   and any other error code are a lost connection; `revoked` stops the worker for good. A `401` on the upgrade is
 //!   tried again every 5 minutes, and said once: the worker cannot tell a revoked worker from a wrong clock.
 //! - **`ready`.** Sent after `hello` once the model is ready (`engine::Engine::offer`, which asks
-//!   `models::Catalog::readiness` with the clock of that moment), and not while the owner has paused the worker. No
-//!   frame withdraws a `ready`, so when the model stops being ready (a list that expired or no longer names it, the
-//!   memory budget, the model process ending) or another one is loaded, the worker sends `drain`, lets the open job
-//!   end, closes the connection and connects again, sending no `ready` until it is ready again.
+//!   `models::Catalog::readiness` with the clock of that moment). While the worker must take no work but can stay
+//!   connected (paused, a list that expired or no longer names the model, the model not loaded or not ready, over
+//!   the memory budget) it sends `ready` with `slots` 0 and the last `ready`'s model and context, and `ready` with its
+//!   real slots when it can work again; before a first `ready` it sends none (section 5.3).
 //! - **Jobs** (`jobs`). One at a time (`slots` 1). A `job_open` the worker cannot take (paused, draining, not
-//!   ready, low memory, a job already open) is answered at once with `job_close` and status `error`, usage 0/0: the
-//!   contract has no busy code, and an `error` frame would close the connection. `cancel` drops the request to the
-//!   model process at once and answers `job_close` with status `cancelled`.
+//!   ready, list expired, low memory, a job already open, `req.stream` not `true`) is answered at once with
+//!   `job_close` and status `refused`, usage 0/0, and nothing of it reaches the model. A job id already used on the
+//!   connection is `bad_frame`. `cancel` drops the request to the model process at once and answers `job_close` with
+//!   status `cancelled`. A job that was taken and failed, or that the worker stopped, ends with `error`. After the
+//!   worker sends an `error` frame it sends nothing more, not even the open job's `job_close`.
 //! - **Drain** (`spacegoat-worker drain`). The worker sends `drain` when it sees the marker, takes no new job, lets
 //!   the open one end, closes the connection and stops. `drain --off` before that withdraws it: the relay was told
 //!   `drain` already, so the worker still lets the open job end and closes the connection, but then connects again
@@ -85,6 +88,8 @@ pub struct Timing {
     pub refused_wait: Duration,
     /// Silence from the relay that closes the connection (contract: 60 s).
     pub silence: Duration,
+    /// How long the worker waits for the challenge after the upgrade (contract: 10 s).
+    pub challenge_wait: Duration,
     /// How long a connection must stay up for the wait to start from `reconnect_base` again (this worker: 60 s).
     pub stable: Duration,
     /// Connecting, TLS and the upgrade together (this worker: 30 s).
@@ -105,6 +110,7 @@ impl Timing {
             reconnect_cap: Duration::from_secs(5 * 60),
             refused_wait: Duration::from_secs(5 * 60),
             silence: Duration::from_secs(60),
+            challenge_wait: Duration::from_secs(10),
             stable: Duration::from_secs(60),
             connect_timeout: Duration::from_secs(30),
             send_timeout: Duration::from_secs(30),
@@ -185,6 +191,9 @@ impl Dial {
                 _ => return Err("the relay's address is malformed"),
             },
         };
+        if secure && port != 443 {
+            return Err("the relay's address must not name a port: wss is on port 443 only");
+        }
         if !secure {
             if !allow_loopback {
                 return Err("the relay's address must be wss (plain ws is for tests on this machine only)");
@@ -252,7 +261,7 @@ pub fn answer_challenge(key: &SigningKey, worker_id: &str, dialled: &str, relay:
 // Frames
 
 /// A frame from the relay, read and checked (section 5).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Inbound {
     Challenge {
         nonce: String,
@@ -270,6 +279,23 @@ pub enum Inbound {
     /// The relay's error code when it is one of the contract's; `None` for any other (never shown: it is the relay's
     /// text).
     Error(Option<ErrorCode>),
+}
+
+/// Never shows `req`: it holds a prompt.
+impl std::fmt::Debug for Inbound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Challenge { .. } => f.write_str("Challenge"),
+            Self::JobOpen { job, .. } => f
+                .debug_struct("JobOpen")
+                .field("job", job)
+                .field("req", &"<withheld>")
+                .finish_non_exhaustive(),
+            Self::Cancel { job } => f.debug_struct("Cancel").field("job", job).finish(),
+            Self::Ping => f.write_str("Ping"),
+            Self::Error(code) => f.debug_tuple("Error").field(code).finish(),
+        }
+    }
 }
 
 /// The error codes of section 5.8.
@@ -372,8 +398,15 @@ pub fn parse_inbound(text: &str) -> Result<Inbound, BadFrame> {
 }
 
 /// A frame to send, measured: never over `MAX_FRAME`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Outbound(String);
+
+/// Shows the frame's size only: a `chunk` holds a piece of an answer.
+impl std::fmt::Debug for Outbound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Outbound({} bytes)", self.0.len())
+    }
+}
 
 /// A frame that would be over `MAX_FRAME`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -684,18 +717,50 @@ struct Session<'a> {
     heard: Instant,
     job: Option<OpenJob>,
     events: mpsc::Sender<JobEvent>,
-    /// The `ready` sent on this connection.
-    ready: Option<ReadyInfo>,
-    /// `drain` was sent: the owner's drain, or a `ready` being withdrawn.
+    /// The last `ready` sent on this connection (with `slots` 0 while no work is taken).
+    advertised: Option<ReadyInfo>,
+    /// `drain` was sent.
     draining: Option<Drain>,
+    /// The job ids used on this connection, the latest `USED_IDS_KEPT`: none is taken twice.
+    used: UsedIds,
+    /// An `error` frame was sent: nothing more goes on this connection (section 5.8).
+    errored: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Drain {
     /// The owner asked for it: the worker stops once the open job ended.
     Owner,
-    /// The model stopped being what `ready` said: the worker connects again.
-    Withdraw,
+    /// The owner withdrew it (`drain --off`) after the relay was told: the worker connects again once the open job
+    /// ended.
+    Withdrawn,
+}
+
+/// How many job ids of a connection are remembered (the contract: at least 1024).
+pub const USED_IDS_KEPT: usize = 1024;
+
+/// The latest job ids used on a connection.
+#[derive(Debug, Default)]
+pub struct UsedIds {
+    order: std::collections::VecDeque<String>,
+    set: std::collections::HashSet<String>,
+}
+
+impl UsedIds {
+    /// Record `id`; `false` when it was already used (among the latest `USED_IDS_KEPT`).
+    pub fn first_use(&mut self, id: &str) -> bool {
+        if self.set.contains(id) {
+            return false;
+        }
+        if self.order.len() >= USED_IDS_KEPT
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.set.remove(&oldest);
+        }
+        self.order.push_back(id.to_owned());
+        self.set.insert(id.to_owned());
+        true
+    }
 }
 
 async fn session(context: &Context, socket: Socket) -> Result<Ended, Lost> {
@@ -708,8 +773,10 @@ async fn session(context: &Context, socket: Socket) -> Result<Ended, Lost> {
         heard: now,
         job: None,
         events,
-        ready: None,
+        advertised: None,
         draining: None,
+        used: UsedIds::default(),
+        errored: false,
     };
     if let Next::End(end) = session.challenge().await {
         return end;
@@ -768,13 +835,15 @@ impl Session<'_> {
             .log
             .line(format!("relay: a frame was not understood ({why}); closing"));
         let _ = self.send(Outbound::bad_frame()).await;
+        // Nothing more after an `error` frame, not even the open job's `job_close` (section 5.8).
+        self.errored = true;
         self.lost("a frame from the relay was not understood")
     }
 
     /// The challenge, answered with `hello`, or the end of the connection.
     async fn challenge(&mut self) -> Next {
         let waited = tokio::select! {
-            waited = tokio::time::timeout(self.context.timing.silence, self.socket.next()) => waited,
+            waited = tokio::time::timeout(self.context.timing.challenge_wait, self.socket.next()) => waited,
             () = stopped(&self.context.stop) => return Next::End(Ok(Ended::Stopped)),
         };
         let first = match waited {
@@ -852,23 +921,28 @@ impl Session<'_> {
     }
 
     async fn open(&mut self, job: String, req: Map<String, Value>) -> Next {
-        let refusal = if self.job.as_ref().is_some_and(|open| open.id == job) {
-            // The same job twice: only one job_close may answer it.
-            return self.bad_frame("a job_open for a job already open").await;
-        } else if self.job.is_some() {
+        if !self.used.first_use(&job) {
+            // An id is never used twice on a connection (section 5.1).
+            return self.bad_frame("a job_open for a job id already used").await;
+        }
+        let refusal = if self.job.is_some() {
             Some("a job is already open (slots 1)")
         } else if self.draining.is_some() {
             Some("the worker is draining")
+        } else if req.get("stream") != Some(&Value::Bool(true)) {
+            Some("the request does not ask for a stream")
         } else {
             None
         };
         if let Some(why) = refusal {
-            self.context.log.line(format!("job {job}: error: not taken: {why}"));
+            self.context.log.line(format!("job {job}: refused: {why}"));
             return self
-                .send_or_lost(Outbound::job_close(&job, JobStatus::Error, Usage::default()))
+                .send_or_lost(Outbound::job_close(&job, JobStatus::Refused, Usage::default()))
                 .await;
         }
         self.context.log.line(format!("job {job}: opened"));
+        // Until its job_close, the model it runs on is not unloaded for a list that expired or no longer names it.
+        self.context.engine.set_job_open(true);
         let task = tokio::spawn(jobs::run(
             job.clone(),
             req,
@@ -892,6 +966,7 @@ impl Session<'_> {
         // Dropping the task drops the request to the model process at once, which closes its connection.
         open.task.abort();
         let _ = open.task.await;
+        self.context.engine.set_job_open(false);
         self.context.log.line(format!(
             "job {}: cancelled after {:.3} s",
             open.id,
@@ -918,6 +993,7 @@ impl Session<'_> {
                 let Some(open) = self.job.take_if(|open| open.id == job) else {
                     return Next::Continue;
                 };
+                self.context.engine.set_job_open(false);
                 self.context.log.line(format!(
                     "job {}: {} after {:.3} s, prompt {} completion {} tokens{}",
                     open.id,
@@ -949,7 +1025,7 @@ impl Session<'_> {
                 self.context.log.line("relay: drained; stopping");
                 Next::End(Ok(Ended::Drained))
             }
-            Some(Drain::Withdraw) if self.job.is_none() => self.lost("this connection was drained"),
+            Some(Drain::Withdrawn) if self.job.is_none() => self.lost("this connection was drained"),
             _ => Next::Continue,
         }
     }
@@ -971,12 +1047,11 @@ impl Session<'_> {
             self.context
                 .log
                 .line("relay: drain withdrawn; connecting again once the open job has ended");
-            self.draining = Some(Drain::Withdraw);
+            self.draining = Some(Drain::Withdrawn);
             return self.after_job().await;
         }
         if control == Some(Mode::Drain) && self.draining != Some(Drain::Owner) {
             self.context.log.line("relay: drain asked; sending drain");
-            // A connection already draining (a `ready` being withdrawn) has told the relay once.
             let told = self.draining.is_some();
             self.draining = Some(Drain::Owner);
             if !told && self.send(Outbound::drain()).await.is_err() {
@@ -987,36 +1062,32 @@ impl Session<'_> {
         if self.draining.is_some() {
             return Next::Continue;
         }
-        match (offer, &self.ready) {
-            (Offer::Ready(info), None) => {
-                if control == Some(Mode::Pause) {
-                    return Next::Continue;
-                }
-                self.context.log.line(format!(
-                    "relay: ready: model {} slots {} ctx {}",
-                    info.model, info.slots, info.ctx
-                ));
-                let frame = Outbound::ready(&info);
-                self.ready = Some(info);
-                self.send_or_lost(frame).await
-            }
-            (Offer::Ready(info), Some(sent)) if info == *sent => Next::Continue,
-            (offer, Some(_)) => {
-                let why = match offer {
-                    Offer::Ready(_) => "another model is loaded".to_owned(),
-                    Offer::NotReady(why) => why,
-                };
-                self.context.log.line(format!(
-                    "relay: no longer ready ({why}); sending drain and connecting again"
-                ));
-                self.draining = Some(Drain::Withdraw);
-                if self.send(Outbound::drain()).await.is_err() {
-                    return self.lost("a frame could not be sent to the relay");
-                }
-                self.after_job().await
-            }
-            (Offer::NotReady(_), None) => Next::Continue,
+        // What `ready` should say now: the model's own while it can work and is not paused; otherwise `slots` 0 with
+        // the last `ready`'s model and context, and nothing at all before a first `ready` (section 5.3).
+        let (want, why) = match offer {
+            Offer::Ready(info) if control != Some(Mode::Pause) => (Some(info), None),
+            Offer::Ready(_) => (self.advertised.as_ref().map(no_slots), Some("paused".to_owned())),
+            Offer::NotReady(why) => (self.advertised.as_ref().map(no_slots), Some(why)),
+        };
+        let Some(want) = want else {
+            return Next::Continue;
+        };
+        if self.advertised.as_ref() == Some(&want) {
+            return Next::Continue;
         }
+        match why {
+            Some(why) => self
+                .context
+                .log
+                .line(format!("relay: ready with slots 0: taking no work ({why})")),
+            None => self.context.log.line(format!(
+                "relay: ready: model {} slots {} ctx {}",
+                want.model, want.slots, want.ctx
+            )),
+        }
+        let frame = Outbound::ready(&want);
+        self.advertised = Some(want);
+        self.send_or_lost(frame).await
     }
 
     /// The connection is ending with a job open: the job is stopped, and `job_close` with `error` is sent if the
@@ -1027,14 +1098,25 @@ impl Session<'_> {
         };
         open.task.abort();
         let _ = open.task.await;
+        self.context.engine.set_job_open(false);
         self.context.log.line(format!(
             "job {}: error after {:.3} s (the connection ended)",
             open.id,
             open.opened.elapsed().as_secs_f64()
         ));
-        let _ = self
-            .send(Outbound::job_close(&open.id, JobStatus::Error, Usage::default()))
-            .await;
+        if !self.errored {
+            let _ = self
+                .send(Outbound::job_close(&open.id, JobStatus::Error, Usage::default()))
+                .await;
+        }
+    }
+}
+
+/// `ready` with `slots` 0: the model and context of `last`, and no work taken.
+fn no_slots(last: &ReadyInfo) -> ReadyInfo {
+    ReadyInfo {
+        slots: 0,
+        ..last.clone()
     }
 }
 
@@ -1143,7 +1225,10 @@ mod tests {
                 "wss://relay.example/v1/worker/connect".to_owned()
             ))
         );
-        assert_eq!(Dial::of("wss://relay.example:8443", false).map(|d| d.port), Ok(8443));
+        assert_eq!(Dial::of("wss://relay.example:443", false).map(|d| d.port), Ok(443));
+        // Port 443 only (section 4.1); other ports only for plain ws on this machine under the test switch.
+        assert!(Dial::of("wss://relay.example:8443", true).is_err());
+        assert_eq!(Dial::of("ws://127.0.0.1:9000", true).map(|d| d.port), Ok(9000));
         assert!(Dial::of("ws://127.0.0.1:9000", false).is_err());
         assert_eq!(
             Dial::of("ws://[::1]:9000", true).map(|d| (d.host.clone(), d.url())),
@@ -1234,6 +1319,38 @@ mod tests {
             .as_str(),
             format!(r#"{{"job":"{job}","status":"ok","t":"job_close","usage":{{"completion":4,"prompt":3}}}}"#)
         );
+    }
+
+    #[test]
+    fn debug_never_shows_a_prompt_or_an_answer() {
+        let job = "00000000-0000-4000-8000-0000000000aa";
+        let inbound = parse_inbound(&format!(
+            r#"{{"t":"job_open","job":"{job}","lease":"l","req":{{"messages":[{{"content":"promptmarker"}}]}}}}"#
+        ))
+        .unwrap();
+        let shown = format!("{inbound:?} {inbound:#?}");
+        assert!(!shown.contains("promptmarker") && shown.contains(job), "{shown}");
+        let chunk = Outbound::chunk(job, "answermarker").unwrap();
+        let event = JobEvent::Chunk {
+            job: job.to_owned(),
+            frame: chunk.clone(),
+        };
+        let shown = format!("{chunk:?} {event:?} {event:#?}");
+        assert!(!shown.contains("answermarker") && shown.contains(job), "{shown}");
+    }
+
+    #[test]
+    fn a_job_id_is_used_once_among_the_latest_1024() {
+        let mut used = UsedIds::default();
+        assert!(used.first_use("a"));
+        assert!(!used.first_use("a"));
+        for n in 0..USED_IDS_KEPT - 1 {
+            assert!(used.first_use(&n.to_string()));
+        }
+        assert!(!used.first_use("a"));
+        assert!(used.first_use("one more"));
+        // Now `a` is older than the latest 1024.
+        assert!(used.first_use("a"));
     }
 
     #[test]

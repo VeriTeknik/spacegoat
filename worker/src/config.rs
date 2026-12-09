@@ -101,7 +101,7 @@ impl Config {
     pub fn new(base_url: &str, relay: &str, allow_loopback: bool) -> Result<Self, String> {
         Ok(Self {
             base_url: origin(base_url, "https", "http", allow_loopback).map_err(|why| format!("--base-url: {why}"))?,
-            relay: origin(relay, "wss", "ws", allow_loopback).map_err(|why| format!("--relay: {why}"))?,
+            relay: relay_origin(relay, allow_loopback).map_err(|why| format!("--relay: {why}"))?,
         })
     }
 
@@ -175,6 +175,23 @@ fn origin(url: &str, secure: &str, local: &str, allow_local: bool) -> Result<Str
         Some(port) => format!("{scheme}://{name}:{port}"),
         None => format!("{scheme}://{name}"),
     })
+}
+
+/// The relay's origin: `wss` on port 443 only, so it names no port (`spec/worker.md` section 4.1); plain `ws` to
+/// this very machine, on any port, when `allow_local`.
+fn relay_origin(url: &str, allow_local: bool) -> Result<String, &'static str> {
+    let origin = origin(url, "wss", "ws", allow_local)?;
+    match origin.strip_prefix("wss://") {
+        Some(authority) => {
+            let host_end = authority.rfind(']').map_or(0, |at| at + 1);
+            match authority.get(host_end..).and_then(|rest| rest.rfind(':').and_then(|at| rest.get(at + 1..))) {
+                None => Ok(origin),
+                Some("443") => Ok(origin.trim_end_matches(":443").to_owned()),
+                Some(_) => Err("must be wss on port 443: name no other port"),
+            }
+        }
+        None => Ok(origin),
+    }
 }
 
 /// The host (an IPv6 address without its brackets) and the port, if one is given.
@@ -321,6 +338,29 @@ mod tests {
         ] {
             assert!(origin(refused, "https", "http", true).is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn the_relay_is_wss_on_port_443_only() {
+        assert_eq!(
+            relay_origin("wss://relay.example", false),
+            Ok("wss://relay.example".to_owned())
+        );
+        assert_eq!(
+            relay_origin("wss://relay.example:443", false),
+            Ok("wss://relay.example".to_owned())
+        );
+        assert!(relay_origin("wss://relay.example:8443", false).is_err());
+        assert!(relay_origin("wss://[2001:db8::1]:8443", false).is_err());
+        assert_eq!(
+            relay_origin("wss://[2001:db8::1]", false),
+            Ok("wss://[2001:db8::1]".to_owned())
+        );
+        assert_eq!(
+            relay_origin("ws://127.0.0.1:9000", true),
+            Ok("ws://127.0.0.1:9000".to_owned())
+        );
+        assert!(Config::new("https://panel.example", "wss://relay.example:8443", false).is_err());
     }
 
     #[test]

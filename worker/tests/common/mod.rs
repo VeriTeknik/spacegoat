@@ -70,7 +70,8 @@ pub fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// An example cargo built for this test run, found from this test's own path.
+/// An example cargo built for this test run, found from this test's own path. `cargo test --test <one>` does not
+/// rebuild examples: after changing one, or the library an example runs, run `cargo build --examples` first.
 pub fn example(name: &str) -> PathBuf {
     let test = std::env::current_exe().unwrap();
     test.ancestors()
@@ -302,6 +303,7 @@ pub fn fast_relay() -> relay::Timing {
         reconnect_base: Duration::from_millis(300),
         reconnect_cap: Duration::from_millis(1200),
         refused_wait: Duration::from_millis(1500),
+        challenge_wait: Duration::from_millis(500),
         tick: Duration::from_millis(50),
         ..relay::Timing::contract()
     }

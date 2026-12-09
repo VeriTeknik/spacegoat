@@ -6,11 +6,12 @@
 //!   the model process (`inference::Supervisor::admit`: ready, free memory over the floor). A job not admitted ends
 //!   with `error` and usage 0/0, and the worker's own words for why go to the log.
 //! - **The request.** `req` is sent to the model process (`POST /v1/chat/completions`, over its Unix socket, with the
-//!   key of its current start) as it came, except `model`, which names the model loaded (the contract). The body is
-//!   in memory only: it is never logged, written or put into an error.
+//!   key of its current start) as it came, except `model`, which names the model loaded, and
+//!   `stream_options.include_usage`, which is `true` (the contract). The body is in memory only: it is never logged,
+//!   written or put into an error. A job not admitted ends `refused`: nothing of it reached the model.
 //! - **The answer.** Each `data:` line of the event stream becomes one `chunk` whose `sse` is the text after `data:`
 //!   and its one space. `[DONE]` is not sent: it ends the job with `ok`. The usage is the last `usage` object a piece
-//!   carried (`prompt_tokens`, `completion_tokens`), 0/0 when none did: the request is not changed to ask for it.
+//!   carried (`prompt_tokens`, `completion_tokens`), 0/0 when none did.
 //!   A stream that ends without `[DONE]`, an answer that is not `200`, silence over `stall`, or a piece that would
 //!   make a frame over 1 MiB, ends the job with `error`. A piece is never split: one line is one JSON value.
 //! - **Cancel.** The task running a job is dropped (`relay`), which drops the response and closes its connection
@@ -34,6 +35,8 @@ pub enum JobStatus {
     Ok,
     Error,
     Cancelled,
+    /// Not taken: no piece was sent and nothing reached the model (section 5.6).
+    Refused,
 }
 
 impl JobStatus {
@@ -42,6 +45,7 @@ impl JobStatus {
             Self::Ok => "ok",
             Self::Error => "error",
             Self::Cancelled => "cancelled",
+            Self::Refused => "refused",
         }
     }
 }
@@ -66,10 +70,27 @@ pub struct JobOutcome {
 }
 
 /// What a job's task tells the connection.
-#[derive(Debug)]
 pub enum JobEvent {
     Chunk { job: String, frame: Outbound },
     Done { job: String, outcome: JobOutcome },
+}
+
+/// Never shows a piece of the answer.
+impl std::fmt::Debug for JobEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Chunk { job, frame } => f
+                .debug_struct("Chunk")
+                .field("job", job)
+                .field("frame", frame)
+                .finish(),
+            Self::Done { job, outcome } => f
+                .debug_struct("Done")
+                .field("job", job)
+                .field("outcome", outcome)
+                .finish(),
+        }
+    }
 }
 
 /// Run one job and report its pieces and its end on `events`.
@@ -100,6 +121,17 @@ impl Progress {
             why: Some(why.into()),
         }
     }
+
+    /// Not taken: nothing was sent to the model, and no piece to the relay.
+    fn refused(why: impl Into<String>) -> JobOutcome {
+        JobOutcome {
+            status: JobStatus::Refused,
+            usage: Usage::default(),
+            chunks: 0,
+            bytes: 0,
+            why: Some(why.into()),
+        }
+    }
 }
 
 async fn execute(
@@ -116,10 +148,22 @@ async fn execute(
     };
     let admitted = match tokio::task::spawn_blocking(move || engine.admit()).await {
         Ok(Ok(admitted)) => admitted,
-        Ok(Err(why)) => return progress.error(format!("not taken: {why}")),
-        Err(_) => return progress.error("not taken: the admission check failed"),
+        Ok(Err(why)) => return Progress::refused(why),
+        Err(_) => return Progress::refused("the admission check failed"),
     };
     req.insert("model".to_owned(), Value::String(admitted.model_name.clone()));
+    // So that the model reports the job's usage (section 5.4); any other stream option is kept.
+    match req.get_mut("stream_options") {
+        Some(Value::Object(options)) => {
+            options.insert("include_usage".to_owned(), Value::Bool(true));
+        }
+        _ => {
+            req.insert(
+                "stream_options".to_owned(),
+                serde_json::json!({"include_usage": true}),
+            );
+        }
+    }
     let body = match serde_json::to_vec(&Value::Object(req)) {
         Ok(body) => body,
         Err(_) => return progress.error("the request could not be written"),

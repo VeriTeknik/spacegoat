@@ -433,6 +433,8 @@ fn addresses_that_are_not_an_https_panel_and_a_wss_relay_are_refused_with_exit_2
         (BASE_URL, "ws://relay.example"),
         (BASE_URL, "https://relay.example"),
         (BASE_URL, "wss://relay.example/v1/worker/connect"),
+        // wss on port 443 only (spec/worker.md section 4.1).
+        (BASE_URL, "wss://relay.example:8443"),
     ] {
         let dir = TempDir::new();
         let state = dir.state();

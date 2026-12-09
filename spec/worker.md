@@ -15,7 +15,7 @@ Unlike a display device, it sees the content of what it is asked: a prompt and i
   It learns a worker's public key and status from the hub service; it keeps no prompt and no answer.
 - The **hub service** pairs a worker with a company, answers the relay about a worker's key and status, and serves the signed model list.
 
-A worker only ever makes outbound connections.
+A worker only ever makes outbound connections, and to three places only: the hub service (to be paired, and for the model list and a model file's address), the relay (for jobs), and the file host whose address the hub service gives for a model file (section 7).
 Neither the relay nor the hub service connects to a worker.
 
 ## 2. Identity
@@ -72,6 +72,7 @@ X-VT-Signature: <protocol.md section 5>
 ```
 
 The request is a WebSocket upgrade, over TLS on port 443 (`wss://<relay>/v1/worker/connect`), with the server certificate verified.
+The relay is configured as a host name only: a relay address that names another port is refused by the worker.
 No query string and no body: the signed message ends in the SHA-256 of the empty body, `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
 The timestamp must be within 300 seconds of the relay's clock.
 A worker talks to the one relay it is configured with and never follows a redirect.
@@ -98,7 +99,7 @@ The signature is Ed25519 with the worker key over the UTF-8 bytes of:
 
 - `nonce` is 32 bytes from the relay's random generator, fresh for each connection, in base64url without padding: exactly 43 characters of `A-Z`, `a-z`, `0-9`, `-` and `_`, in canonical spelling (the unused low bits are zero).
   It is signed as the text received, not as the 32 bytes it decodes to.
-- `relay` is the relay's host name: lowercase, no port, no trailing dot.
+- `relay` is the relay's host name alone: lowercase, no port, no trailing dot.
 - `workerId` is the worker's id as in its principal: a lowercase UUID, without `worker:`.
 - The three lines are joined by single line feeds, and nothing follows the nonce: no line feed at the end.
 - `sig` is the 64 signature bytes in base64url without padding.
@@ -114,6 +115,7 @@ The signature is Ed25519 with the worker key over the UTF-8 bytes of:
 
 ### 4.4 What the worker checks
 
+The worker waits at most 10 seconds after the upgrade for the challenge; without one, it closes the connection and connects again as after a lost connection (section 6).
 The worker signs a challenge only when:
 
 - `relay` is exactly the host name it connected to, in the form of section 4.2;
@@ -137,6 +139,8 @@ The first check keeps one relay from passing on another's challenge; the form ch
 - A frame that is not JSON, has no `t`, or has a `t` its receiver does not know, makes the receiver send `error` `bad_frame` and close the connection.
 - So does a frame that is not valid from its sender at that point (a worker sending `job_open` or `cancel`, a second `hello`, a `ready` before `hello`), and a frame with a field missing or out of its form (`slots` of 9, a `job_close` without `usage`).
 - A `chunk`, `job_close` or `cancel` that names a job the receiver does not hold open (one that was cancelled or closed meanwhile) is ignored.
+- A job id is never used twice on one connection.
+  A `job_open` whose `job` was already used on the connection is `bad_frame`; the worker remembers at least the last 1024 ids of a connection to check it.
 
 ### 5.2 The frames
 
@@ -161,11 +165,17 @@ The first check keeps one relay from passing on another's challenge; the form ch
 ```
 
 - `model` is the SHA-256 of the model file loaded, 64 lowercase hex digits; it is the `sha256` of an entry of the model list (section 7).
-- `slots` is how many jobs the worker runs at once, from 1 to 8.
+- `slots` is how many jobs the worker takes at once, from 0 to 8.
 - `ctx` is the context size of each slot in tokens, a positive integer.
 
 A worker sends `ready` after `hello`, once its model is loaded, and again whenever one of the three changes.
 The relay hands a worker no job before its first `ready`, and never more open jobs than its `slots`.
+
+`slots` 0 means the worker stays connected and takes no job.
+A worker sends it when it must stop taking work but can stay connected: its owner paused it, its model list expired or no longer selects the model, its model is not loaded or not ready, or its model process is over its memory budget.
+It then repeats the `model` and `ctx` of its last `ready` on the connection, and is sent only after one.
+When it can work again it sends `ready` with its real `slots`, naming the model loaded then.
+`slots` 0 is not `drain`: a worker that drains is leaving and will close the connection.
 
 ### 5.4 `job_open`
 
@@ -177,9 +187,10 @@ The relay hands a worker no job before its first `ready`, and never more open jo
 - `lease` is the id of the lease the job runs under.
   The lease itself is a bearer document of the hub service and the relay, and never reaches a worker; the worker receives only its id, to tell the relay's records of one lease apart.
 - `req` is an OpenAI `chat/completions` request body with `"stream": true`.
-  The worker passes it to its model unchanged except that `model` names the model it has loaded.
+  The worker passes it to its model unchanged except that `model` names the model it has loaded and `stream_options.include_usage` is `true`, so that the model reports the job's usage.
 
-A worker that cannot take a job (no free slot, the model is unloaded, it is draining) answers it at once with `job_close` and status `error`.
+A worker that cannot take a job answers it at once with `job_close` and status `refused`, and sends nothing of it to its model.
+It does so when its owner paused it or asked it to drain, when its model list has expired or is missing, when the system's free memory is under its floor, when its model process is not ready, when a job is already open in every slot, and when `req` does not have `"stream": true`.
 
 ### 5.5 `chunk`
 
@@ -197,9 +208,14 @@ It does not send the `[DONE]` line; the relay writes the end of the stream after
 {"t":"job_close","job":"<uuid>","status":"ok","usage":{"prompt":1830,"completion":212}}
 ```
 
-- `status` is `ok` (the model finished), `error` (it did not), or `cancelled` (after `cancel`).
+- `status` is one of:
+  - `ok`: the model finished;
+  - `error`: the worker took the job and it failed, including when the worker stopped while it ran (a signal, the model process lost or over its memory budget);
+  - `cancelled`: after `cancel`;
+  - `refused`: the worker did not take the job (section 5.4): it sent no `chunk` for it and no byte of it reached the model.
+    The relay may give a refused job to another worker, or answer its caller as it would with no worker ready.
 - `usage` counts the job's tokens as the model reported them: `prompt` and `completion`, non-negative integers.
-  A job that ended before the model reported any has both at 0.
+  A job for which the model reported none (one that ended before it did, one refused, or a model that reports no usage) has both at 0.
 
 Every `job_open` is answered by exactly one `job_close`, after which the worker sends nothing more for that job.
 
@@ -210,11 +226,15 @@ Every `job_open` is answered by exactly one `job_close`, after which the worker 
   The relay cancels a job when its caller goes away, when the lease has expired, and when it sees that the worker was revoked.
 - `drain`: `{"t":"drain"}`.
   The worker takes no new job; the relay sends it none, and the jobs that are open run to their end.
-  A worker that drains closes the connection once it has no open job.
+  A worker sends `drain` first, then lets its open jobs end, then closes the connection once it has no open job.
+
+A job open when the worker's model list expires, or when a newer list no longer selects the model, runs to its end; the worker takes no new job (`ready` with `slots` 0) and unloads the model once the job is closed.
+A model process over its memory budget is stopped at once, and its open jobs end with `error`.
 
 ### 5.8 `error`
 
-`{"t":"error","code":"<code>"}`, after which the sender closes the connection.
+`{"t":"error","code":"<code>"}`, after which the sender sends nothing more on the connection and closes it.
+A worker that sends `error` with a job open stops that job without sending its `job_close`.
 
 | `code` | Sent by | Meaning |
 |---|---|---|
@@ -238,6 +258,7 @@ A worker connects again after an error, waiting as after a lost connection (sect
   `revoked` is sent only when the hub service answers that the worker is not active.
   Revoking a worker therefore stops its new and running jobs within 60 seconds, whether or not the hub service can be reached.
 - A worker connects again after a lost connection: 10 seconds, doubling to 5 minutes, with a random addition of at most a quarter.
+- Every timer of this document counts monotonic time: on a computer that slept, the time it was awake.
 - The relay keeps its connected workers in memory only.
   When it starts again, open jobs are lost and the workers connect again.
 
@@ -299,9 +320,10 @@ The hub service answers that request, when it gives the address, with `200` and:
 
 - A prompt and its answer stay in the worker's memory only.
   A worker writes neither to disk nor to a log.
-- A worker logs at most a job's id, its duration, its token counts and its status.
+- A worker logs at most a job's id, its duration, its token counts and its status, and events of its connections; never a lease id, a size or any content.
 - The model runs in a child process (`llama-server`) that listens only on 127.0.0.1 or on a Unix socket, and requires a key the worker makes at random each time it starts it.
   It is the only thing on the worker's computer that the worker makes listen.
+- The worker connects out to the three places of section 1 only: the hub service, the relay and the file host of section 7.
 - The relay keeps no prompt and no answer, and logs neither; it reports to the hub service only the job's metadata (job, lease, worker, model, token counts, duration, status).
 
 ## 9. Vectors

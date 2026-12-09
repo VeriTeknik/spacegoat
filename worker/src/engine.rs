@@ -75,6 +75,9 @@ pub struct Engine {
     loaded: Mutex<Option<Loaded>>,
     /// Why the selected model is not loaded, while it is not.
     problem: Mutex<Option<String>>,
+    /// A job is open on the model loaded: a list that expired or no longer names the model does not unload it until
+    /// the job is closed (`spec/worker.md` section 5.7).
+    job_open: AtomicBool,
     clock: Clock,
 }
 
@@ -91,6 +94,7 @@ impl Engine {
             catalog: catalog.map(Mutex::new),
             loaded: Mutex::new(None),
             problem: Mutex::new(None),
+            job_open: AtomicBool::new(false),
             clock,
         }
     }
@@ -152,6 +156,15 @@ impl Engine {
             endpoint,
             model_name: model.name,
         })
+    }
+
+    /// Set by the relay connection when it opens a job, cleared when the job is closed.
+    pub fn set_job_open(&self, open: bool) {
+        self.job_open.store(open, Ordering::SeqCst);
+    }
+
+    pub fn job_open(&self) -> bool {
+        self.job_open.load(Ordering::SeqCst)
     }
 
     /// The model process's id while one runs.
@@ -315,6 +328,12 @@ impl Manager {
     fn reconcile(&self, next_load: &mut Instant, failures: &mut u32, said: &mut Option<String>) -> Step {
         let selected = self.engine.selected();
         let loaded = lock(&self.engine.loaded).as_ref().map(|loaded| loaded.model.clone());
+        // A job open on the model runs to its end; the model is unloaded once it is closed. New work is refused
+        // meanwhile, since `offer` and `admit` ask the list themselves. The memory budget is not this: the model
+        // process stops itself at once over its budget.
+        if loaded.is_some() && loaded.as_ref() != selected.as_ref().ok() && self.engine.job_open() {
+            return Step::Go;
+        }
         if loaded.is_some() && loaded.as_ref() != selected.as_ref().ok() {
             if let Some(model) = self.engine.unload() {
                 self.log.line(format!(
