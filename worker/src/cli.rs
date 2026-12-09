@@ -38,6 +38,7 @@ use std::time::Duration;
 use crate::config::{self, Config, Mode};
 use crate::consent;
 use crate::enroll::{self, Outcome, Pairing};
+use crate::inference;
 use crate::keystore::{self, FileKeyStore, KeyStoreError};
 use crate::models;
 use crate::statedir::{
@@ -692,7 +693,8 @@ fn status(
     let enrolled = key.is_some() && consent.as_ref().is_some_and(consent::Consent::is_current);
     let text = |value: Option<String>| value.map_or(serde_json::Value::Null, serde_json::Value::String);
     // serde_json's map orders its keys; the order here is fixed by hand.
-    let fields: [(&str, serde_json::Value); 16] = [
+    let model_process = inference::binary_status(state_dir);
+    let fields: [(&str, serde_json::Value); 17] = [
         ("enrolled", enrolled.into()),
         ("workerId", text(worker_id)),
         ("keyId", text(key.as_ref().map(|_| keystore::KEY_ID.to_owned()))),
@@ -712,6 +714,9 @@ fn status(
         ("model", text(models.model)),
         ("modelReason", text(models.model_reason)),
         ("listRefused", text(models.list_refused)),
+        // Why the model process would not be started (no release pinned for this platform, no binary, another
+        // binary), or null when the pinned binary is in place.
+        ("modelProcess", text(model_process)),
     ];
     let body: Vec<String> = fields
         .iter()

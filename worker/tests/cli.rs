@@ -18,6 +18,7 @@ use serde_json::Value;
 use spacegoat_worker::cli::{self, Options};
 use spacegoat_worker::consent;
 use spacegoat_worker::enroll::Pairing;
+use spacegoat_worker::inference;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_spacegoat-worker");
 const BASE_URL: &str = "https://panel.example";
@@ -721,7 +722,8 @@ fn status_prints_the_state_in_a_fixed_order() {
             "listExpires",
             "model",
             "modelReason",
-            "listRefused"
+            "listRefused",
+            "modelProcess"
         ]
     );
     let value: Value = serde_json::from_str(&ran.out).unwrap();
@@ -734,6 +736,15 @@ fn status_prints_the_state_in_a_fixed_order() {
     assert_eq!(value["listKey"], Value::Null);
     assert_eq!(value["model"], Value::Null);
     assert!(value["modelReason"].as_str().unwrap().contains("trustedListKey"));
+    // No model process is started without a llama-server pinned for this platform and installed in `bin/`; it
+    // says which.
+    let platform = inference::current_platform();
+    let expected = match inference::Pin::embedded().unwrap().digest_for(&platform) {
+        None => format!("no llama-server release is pinned for {platform} in this build"),
+        Some(_) => "is not there; the pinned llama-server release must be installed there".to_owned(),
+    };
+    let said = value["modelProcess"].as_str().unwrap();
+    assert!(said.contains(&expected), "{said}");
 }
 
 #[test]
