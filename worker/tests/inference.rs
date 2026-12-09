@@ -601,11 +601,15 @@ fn a_state_directory_too_deep_for_a_socket_is_refused_in_plain_words() {
 
 #[test]
 fn the_back_off_starts_from_its_base_again_once_a_process_was_ready_long_enough() {
-    // Each start is ready at once and lives 150 ms, longer than `stable` here: every crash follows a stable run, so
-    // every wait is the base (200 ms), never 400 or 800.
-    let setup = setup(serde_json::json!({ "exitAfterMs": 150 }));
+    // Each start is ready at once and lives 400 ms, well over `stable` here: every crash follows a stable run, so
+    // every wait is the base (1 s, at most a quarter added), never the doubled 2 s. The base is long next to the
+    // time a start itself takes on a busy machine (spawning, the first health answer, seeing the exit): a doubled
+    // wait stays told apart from one base wait with that time added.
+    let setup = setup(serde_json::json!({ "exitAfterMs": 400 }));
     let timing = Timing {
         stable: Duration::from_millis(60),
+        backoff_base: Duration::from_secs(1),
+        backoff_cap: Duration::from_secs(4),
         ..fast()
     };
     let supervisor = Supervisor::start(
@@ -618,7 +622,7 @@ fn the_back_off_starts_from_its_base_again_once_a_process_was_ready_long_enough(
         timing,
     )
     .unwrap();
-    assert!(wait_for(Duration::from_secs(10), || starts(&setup.records).len() >= 4));
+    assert!(wait_for(Duration::from_secs(20), || starts(&setup.records).len() >= 4));
     supervisor.stop();
     let at: Vec<u64> = starts(&setup.records)
         .iter()
@@ -626,9 +630,9 @@ fn the_back_off_starts_from_its_base_again_once_a_process_was_ready_long_enough(
         .collect();
     for index in 0..3 {
         let gap = at[index + 1] - at[index];
-        assert!(gap >= 150 + 200, "gap {index} was {gap} ms");
-        // Under 150 + 400: a back-off that had doubled even once would be over this.
-        assert!(gap < 150 + 400, "gap {index} was {gap} ms");
+        assert!(gap >= 400 + 1000, "gap {index} was {gap} ms");
+        // Under 400 + 2000: a back-off that had doubled even once would be over this.
+        assert!(gap < 400 + 2000, "gap {index} was {gap} ms");
     }
 }
 
