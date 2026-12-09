@@ -28,6 +28,7 @@ Neither the relay nor the hub service connects to a worker.
 
 A key is one credential across products.
 A key that was revoked as lost or stolen, whether as a display device or as a worker, cannot be paired as either.
+A key that is active as a display device is refused as a worker with the same `401` as any other refusal (section 3), and a key active as a worker is refused as a display device the same way.
 
 Two principals are used in signed requests:
 
@@ -54,7 +55,10 @@ Its rules, its answers and what the worker does with each are those of the displ
 
 - the path is `/api/ops/workers/enroll` and the principal is `worker-enroll`;
 - the `enrolled` answer is `200 {"status":"enrolled","workerId":"<uuid>"}`; the worker stores the id before it uses it;
+- `403 {"error":"not_admitted"}` means that no member of a company has registered this key's fingerprint in the panel yet: the request opens nothing and holds no code. Registering the fingerprint comes first, typing the pairing code second. The worker says this once, keeps its code, and asks again every 10 seconds, as while `pending`, without a growing wait (a display device waits as for `503` here; device.md section 3);
 - a worker never sets the clock of the computer it runs on: on a `401` it tries once more, and after a second `401` in a row it says it is refused and asks again every 5 minutes; a wrong clock is for its owner to set.
+
+A `401` is the same for a wrong clock, a malformed request, a key reported lost or stolen in either product and a key that is active as a display device (section 2); the worker cannot tell them apart.
 
 The principal `device-enroll` is refused on this path, and `worker-enroll` on the display device's.
 A worker's pending requests and its key registrations are kept apart from those of display devices: the one cannot use up the other's limits.
@@ -77,9 +81,11 @@ No query string and no body: the signed message ends in the SHA-256 of the empty
 The timestamp must be within 300 seconds of the relay's clock.
 A worker talks to the one relay it is configured with and never follows a redirect.
 
-The relay checks the signature against the key the hub service has on record for that id, and asks the hub service whether the worker is active.
-A request that fails any check is refused with `401` before the upgrade, and the relay does not say why.
+The relay reads the worker's key and status from the hub service, checks the signature against that key, and takes the connection only when the hub service answers that the worker is active.
+A request that fails any check, a worker the hub service does not know and a worker it lists as revoked are refused with `401` before the upgrade, and the relay does not say why.
+A relay that cannot read the worker's status (no answer, an answer it does not understand, or the hub service refusing or limiting the relay) takes no new connection: it answers `503` before the upgrade.
 A worker that gets `401` here tries again every 5 minutes and says it is refused; it cannot tell a revoked worker from a wrong clock, and does not guess.
+Any other answer than `101` and `401` (a `503` included) is a lost connection: the worker connects again as section 6 says.
 
 ### 4.2 Challenge
 
@@ -139,8 +145,9 @@ The first check keeps one relay from passing on another's challenge; the form ch
 - A frame that is not JSON, has no `t`, or has a `t` its receiver does not know, makes the receiver send `error` `bad_frame` and close the connection.
 - So does a frame that is not valid from its sender at that point (a worker sending `job_open` or `cancel`, a second `hello`, a `ready` before `hello`), and a frame with a field missing or out of its form (`slots` of 9, a `job_close` without `usage`).
 - A `chunk`, `job_close` or `cancel` that names a job the receiver does not hold open (one that was cancelled or closed meanwhile) is ignored.
-- A job id is never used twice on one connection.
-  A `job_open` whose `job` was already used on the connection is `bad_frame`; the worker remembers at least the last 1024 ids of a connection to check it.
+- A job id is a lowercase UUID that the relay makes at random for each job and never uses again, on that connection or any other (section 5.4).
+  A `job_open` or `cancel` whose `job` is not a lowercase UUID is `bad_frame`.
+  A worker can check reuse only on its own connection: a `job_open` whose `job` was already used on the connection is `bad_frame`, and the worker remembers at least the last 1024 ids of a connection to check it.
 
 ### 5.2 The frames
 
@@ -170,10 +177,13 @@ The first check keeps one relay from passing on another's challenge; the form ch
 
 A worker sends `ready` after `hello`, once its model is loaded, and again whenever one of the three changes.
 The relay hands a worker no job before its first `ready`, and never more open jobs than its `slots`.
+While a connected worker has sent no `ready`, the relay reports nothing about it to the hub service, which shows it as not connected.
 
 `slots` 0 means the worker stays connected and takes no job.
 A worker sends it when it must stop taking work but can stay connected: its owner paused it, its model list expired or no longer selects the model, its model is not loaded or not ready, or its model process is over its memory budget.
-It then repeats the `model` and `ctx` of its last `ready` on the connection, and is sent only after one.
+It then repeats the `model` and `ctx` of its last `ready` on the connection.
+A worker that is paused when it connects, or connects again while paused, sends `ready` with `slots` 0 and the `model` and `ctx` of the model it has loaded, so that it shows as paused rather than as not connected; with no model loaded it sends no `ready`.
+In every other case `ready` with `slots` 0 is sent only after a `ready` on the connection.
 When it can work again it sends `ready` with its real `slots`, naming the model loaded then.
 `slots` 0 is not `drain`: a worker that drains is leaving and will close the connection.
 
@@ -183,7 +193,7 @@ When it can work again it sends `ready` with its real `slots`, naming the model 
 {"t":"job_open","job":"<uuid>","lease":"<lease id>","req":{"model":"...","messages":[...],"stream":true}}
 ```
 
-- `job` is a UUID the relay makes for the job; it is unique on the connection.
+- `job` is a lowercase UUID, random, that the relay makes for the job and never uses again for another job, on any connection.
 - `lease` is the id of the lease the job runs under.
   The lease itself is a bearer document of the hub service and the relay, and never reaches a worker; the worker receives only its id, to tell the relay's records of one lease apart.
 - `req` is an OpenAI `chat/completions` request body with `"stream": true`.
@@ -213,17 +223,20 @@ It does not send the `[DONE]` line; the relay writes the end of the stream after
   - `error`: the worker took the job and it failed, including when the worker stopped while it ran (a signal, the model process lost or over its memory budget);
   - `cancelled`: after `cancel`;
   - `refused`: the worker did not take the job (section 5.4): it sent no `chunk` for it and no byte of it reached the model.
-    The relay may give a refused job to another worker, or answer its caller as it would with no worker ready.
-- `usage` counts the job's tokens as the model reported them: `prompt` and `completion`, non-negative integers.
+    The relay does not give a refused job to another worker, since every call of one lease goes to the one worker: it answers its caller `503` before the first byte of the answer, so that the caller falls back as it would with no worker ready.
+- `usage` counts the job's tokens as the model reported them: `prompt` and `completion`, non-negative integers no larger than 10,000,000.
   A job for which the model reported none (one that ended before it did, one refused, or a model that reports no usage) has both at 0.
+  A `cancelled` job is one of these whenever the model had not reported its usage yet, so the relay counts nothing of it against the lease: a known limit.
+  The relay clamps a count over 10,000,000 to that number before it reports the job to the hub service.
 
-Every `job_open` is answered by exactly one `job_close`, after which the worker sends nothing more for that job.
+Every `job_open` is answered by exactly one `job_close`, after which the worker sends nothing more for that job, unless the connection ends with the worker's own `error` frame (section 5.8).
 
 ### 5.7 `cancel` and `drain`
 
 - `cancel`: `{"t":"cancel","job":"<uuid>"}`.
   The worker stops the job, sends no further `chunk` for it and answers with `job_close` and status `cancelled`.
   The relay cancels a job when its caller goes away, when the lease has expired, and when it sees that the worker was revoked.
+  Ending a job at the end of its lease is the relay's duty: the worker knows no lease's end and bounds a job only by its model's silence (a model that writes nothing for 5 minutes ends the job with `error`).
 - `drain`: `{"t":"drain"}`.
   The worker takes no new job; the relay sends it none, and the jobs that are open run to their end.
   A worker sends `drain` first, then lets its open jobs end, then closes the connection once it has no open job.
@@ -234,18 +247,18 @@ A model process over its memory budget is stopped at once, and its open jobs end
 ### 5.8 `error`
 
 `{"t":"error","code":"<code>"}`, after which the sender sends nothing more on the connection and closes it.
-A worker that sends `error` with a job open stops that job without sending its `job_close`.
+A worker that sends `error` with a job open stops that job without sending its `job_close`; the relay reports each job that was open on that connection to the hub service with status `error`.
 
 | `code` | Sent by | Meaning |
 |---|---|---|
 | `bad_frame` | either | A frame of section 5.1 that is not understood |
 | `bad_hello` | relay | The `hello` was missing, late, or did not verify |
 | `duplicate` | relay | The worker already has a connection (section 4.3) |
-| `revoked` | relay | The hub service no longer lists the worker as active |
-| `shutdown` | relay | The relay is stopping, or could not read the worker's status (section 6) |
+| `revoked` | relay | The hub service answered that the worker is revoked (section 6) |
+| `shutdown` | relay | The relay is stopping, has had no successful read of the worker's status for 120 seconds, or the hub service no longer knows the worker (section 6) |
 
 A receiver treats a code it does not know as an error without a reason.
-A worker connects again after an error, waiting as after a lost connection (section 6), except after `revoked`: then it stops and says so.
+A worker connects again after an error, waiting as after a lost connection (section 6), except after `revoked`: then it stops for good and says so.
 
 ## 6. Liveness
 
@@ -253,10 +266,13 @@ A worker connects again after an error, waiting as after a lost connection (sect
 - A `ping` that is not answered within 30 seconds closes the connection, and the relay forgets the worker.
 - A worker that has received nothing from the relay for 60 seconds closes the connection.
 - The relay asks the hub service for a connected worker's status every 60 seconds.
-  When the worker is no longer active, the relay cancels its open jobs, sends `error` `revoked` and closes the connection.
-  A status the relay cannot read (the query fails, takes longer than its limit, or returns an answer the relay does not understand) counts as not active, but it is not a revocation: the relay cancels the worker's open jobs, sends `error` `shutdown` and closes the connection, and the worker connects again as after a lost connection.
-  `revoked` is sent only when the hub service answers that the worker is not active.
-  Revoking a worker therefore stops its new and running jobs within 60 seconds, whether or not the hub service can be reached.
+  - When the hub service answers that the worker is revoked, the relay cancels its open jobs, sends `error` `revoked` and closes the connection; the worker stops for good.
+    Only this answer produces `revoked`.
+  - When the hub service answers that it does not know the worker (or no longer offers workers), the relay cancels its open jobs, sends `error` `shutdown` and closes the connection; the worker connects again as after a lost connection, and its next connect request is refused with `401` (section 4.1).
+  - A status the relay cannot read (the query fails, takes longer than its limit, is refused or limited, or returns an answer the relay does not understand) is asked again at the next 60 seconds.
+    When the relay has had no successful read of a worker's status for 120 seconds, it treats the worker as not active: it cancels its open jobs, sends `error` `shutdown` and closes the connection, and the worker connects again as after a lost connection.
+    While the relay cannot read the hub service at all it takes no new connection (section 4.1).
+  Revoking a worker therefore stops its new and running jobs within 60 seconds when the hub service can be reached, and within 120 seconds when it cannot; never later.
 - A worker connects again after a lost connection: 10 seconds, doubling to 5 minutes, with a random addition of at most a quarter.
 - Every timer of this document counts monotonic time: on a computer that slept, the time it was awake.
 - The relay keeps its connected workers in memory only.
@@ -277,7 +293,7 @@ A worker asks for it with `GET /api/ops/workers/models`, signed as `worker:<id>`
 | `seq` | A positive integer; a newer list has a larger one |
 | `expires` | Exactly `YYYY-MM-DDTHH:MM:SS.fffZ`, UTC |
 | `models` | An array of models, in the order the list gives them; the order is part of what is signed |
-| `name` | The model's name |
+| `name` | The model's catalog alias, the name the hub service knows it by: 1 to 128 characters of `A-Z`, `a-z`, `0-9`, `.`, `_`, `:`, `/` and `-`, the first a letter or a digit, and never 64 hexadecimal digits alone (in either case) |
 | `sha256` | The SHA-256 of the model file, 64 lowercase hex digits |
 | `bytes` | The size of the file in bytes |
 | `license` | The model's licence |
@@ -298,7 +314,12 @@ A worker takes a list only when:
 - `expires` is later than its clock;
 - `seq` is not lower than that of the list it holds already.
 
+A list with a `name` out of its form is not taken.
 A list it does not take changes nothing: the worker keeps the one it holds.
+
+`ready` names a model by its `sha256`; the relay names it to the hub service by its `name`.
+It maps the one to the other with an entry of the same signed list, which it verifies with the same release key, given in its configuration.
+A relay that cannot obtain the list from the hub service is given a fixed map from `sha256` to `name` in its configuration instead.
 The worker stores the highest `seq` it has taken in its state directory and keeps it across restarts, so that a restart does not let an older list in.
 
 From a list it has taken, a worker loads only a model whose `minMemoryBytes` fits its memory budget.
@@ -324,7 +345,7 @@ The hub service answers that request, when it gives the address, with `200` and:
 - The model runs in a child process (`llama-server`) that listens only on 127.0.0.1 or on a Unix socket, and requires a key the worker makes at random each time it starts it.
   It is the only thing on the worker's computer that the worker makes listen.
 - The worker connects out to the three places of section 1 only: the hub service, the relay and the file host of section 7.
-- The relay keeps no prompt and no answer, and logs neither; it reports to the hub service only the job's metadata (job, lease, worker, model, token counts, duration, status).
+- The relay keeps no prompt and no answer, and logs neither; it reports to the hub service only the job's metadata (job, lease, worker, the model's `name`, token counts, duration, status).
 
 ## 9. Vectors
 

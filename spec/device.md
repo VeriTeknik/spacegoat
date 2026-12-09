@@ -56,6 +56,7 @@ X-VT-Signature: <protocol.md section 5, signed with the device key>
 | `200 {"status":"enrolled","deviceId":"<uuid>"}` | The key is paired | Stores the id, forgets the code |
 | `409 {"error":"new_code_required"}` | Another request holds this code | Makes a new code. The first is tried at once; further ones wait as for 503 |
 | `401`, whatever its body | Not accepted. The service does not say why | Sets its clock again and tries once; after a second 401 in a row it says it is refused and asks again every 5 minutes. The body is not read, so its length does not matter (as for the status and views answers, 7.2 and 7.7) |
+| `403 {"error":"not_admitted"}` | No member of a company has registered this key's fingerprint in the panel yet. The request opens nothing and holds no code; it is not a refusal of the key, which is taken once the fingerprint is registered | Keeps showing the code and the fingerprint (the member reads the fingerprint from the screen to register it) and asks again, as for 503 |
 | `404` | The service does not offer pairing | Waits and asks again, as for 503 |
 | `429`, `503` | Busy | Waits and asks again: 10 seconds, doubling to 5 minutes, with a random addition of at most a quarter |
 | anything else, or a body over 512 bytes with any other status | Unexpected | As for 503 |
@@ -63,7 +64,7 @@ X-VT-Signature: <protocol.md section 5, signed with the device key>
 A pending request expires after 15 minutes.
 The device does not change its code then: its next request starts the request again under the same code.
 
-A 401 is the same for a wrong clock, a malformed request and a key the service will not pair again (one reported lost or stolen).
+A 401 is the same for a wrong clock, a malformed request, a key the service will not pair again (one reported lost or stolen, as a display device or as a worker) and a key that is active as a worker ([`worker.md`](worker.md), section 2).
 A device cannot tell these apart and must not guess on its screen.
 
 Vectors: [`vectors/device-signing.json`](vectors/device-signing.json) holds the signed message and the signature of this request (`machineDeviceEnroll`), of the status request of a paired device (`machineDeviceStatus`), of its views request in Turkish (`machineDeviceViews`, section 7.7) and of a request with a query string that only exercises the principal grammar (`machineDevice`; the status endpoint refuses a query string), made with the published test key of `signing.json`.
