@@ -723,7 +723,8 @@ fn status_prints_the_state_in_a_fixed_order() {
             "model",
             "modelReason",
             "listRefused",
-            "modelProcess"
+            "modelProcess",
+            "modelProcessLeft"
         ]
     );
     let value: Value = serde_json::from_str(&ran.out).unwrap();
@@ -745,6 +746,7 @@ fn status_prints_the_state_in_a_fixed_order() {
     };
     let said = value["modelProcess"].as_str().unwrap();
     assert!(said.contains(&expected), "{said}");
+    assert_eq!(value["modelProcessLeft"], Value::Null);
 }
 
 #[test]

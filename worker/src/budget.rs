@@ -16,7 +16,8 @@
 //! by systemd), which an unprivileged process cannot count on, and moving a process into it needs no `unsafe` but a
 //! writable `cgroup.procs` of the common parent. Left for when the worker runs as a systemd unit.
 
-use std::io;
+use std::io::{self, Read};
+use std::time::{Duration, Instant};
 
 use crate::models::Model;
 
@@ -93,18 +94,48 @@ fn unsupported() -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, "memory is read only on Linux and macOS")
 }
 
+/// How long `ps` or `vm_stat` may take. A program that hangs must not hang the supervisor (which then could not be
+/// stopped) or a job's admission: past this the reading is an error, which counts as unreadable (fail closed).
+pub const PROGRAM_DEADLINE: Duration = Duration::from_secs(2);
+
 /// Run a system program by its absolute path, with an empty environment and no input, and give its output.
 fn run(program: &str, args: &[&str]) -> io::Result<String> {
-    let out = std::process::Command::new(program)
+    run_within(program, args, PROGRAM_DEADLINE)
+}
+
+/// `run`, ended (killed and reaped) when it takes longer than `deadline`. Its output is read after it exits: `ps -o
+/// rss=` and `vm_stat` print far less than a pipe holds, so it never waits on a full pipe.
+pub fn run_within(program: &str, args: &[&str], deadline: Duration) -> io::Result<String> {
+    let mut child = std::process::Command::new(program)
         .args(args)
         .env_clear()
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(format!("{program} ended with {}", out.status)));
+        .spawn()?;
+    let until = Instant::now() + deadline;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{program} did not finish in {} ms", deadline.as_millis()),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let mut out = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        stdout.read_to_end(&mut out)?;
     }
-    String::from_utf8(out.stdout).map_err(|_| unreadable(program))
+    if !status.success() {
+        return Err(io::Error::other(format!("{program} ended with {status}")));
+    }
+    String::from_utf8(out).map_err(|_| unreadable(program))
 }
 
 fn unreadable(what: &str) -> io::Error {
@@ -260,6 +291,16 @@ mod tests {
         let not_a_number = text.replace("10.", "ten.");
         assert!(parse_vm_stat_free(&not_a_number).is_err());
         assert!(parse_vm_stat_free("").is_err());
+    }
+
+    #[test]
+    fn a_program_that_hangs_is_ended_at_its_deadline() {
+        let started = Instant::now();
+        let error = run_within("/bin/sleep", &["5"], Duration::from_millis(200)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert_eq!(run_within("/bin/echo", &["12"], PROGRAM_DEADLINE).unwrap(), "12\n");
+        assert!(run_within("/bin/sh", &["-c", "exit 3"], PROGRAM_DEADLINE).is_err());
     }
 
     #[test]

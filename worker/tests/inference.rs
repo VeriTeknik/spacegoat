@@ -18,10 +18,10 @@ use sha2::{Digest, Sha256};
 use spacegoat_worker::budget::{Budget, MemoryReader, SystemMemory};
 use spacegoat_worker::inference::{
     BIN_DIR, NotAdmitted, NotStartable, PLATFORMS, Pin, SERVER_FILE, SOCKET_FILE, Status, Supervisor, Timing,
-    current_platform,
+    current_platform, verify_binary,
 };
 use spacegoat_worker::models::Model;
-use spacegoat_worker::statedir::MODELS_DIR;
+use spacegoat_worker::statedir::{MODEL_PID_FILE, MODELS_DIR};
 
 /// A private directory (0700) under the system temporary directory, removed on drop. Its name is short: the model
 /// process's socket lives in it, and a socket's path has a length limit (about 104 bytes on macOS).
@@ -225,6 +225,15 @@ fn alive(pid: u64) -> bool {
 fn worker(args: &[&str]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_spacegoat-worker"))
         .args(args)
+        .output()
+        .unwrap()
+}
+
+/// Run the worker's binary in `dir`.
+fn worker_in(dir: &Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_spacegoat-worker"))
+        .args(args)
+        .current_dir(dir)
         .output()
         .unwrap()
 }
@@ -586,4 +595,201 @@ fn a_state_directory_too_deep_for_a_socket_is_refused_in_plain_words() {
     assert!(matches!(refused, NotStartable::SocketPathTooLong { .. }), "{refused:?}");
     assert!(refused.to_string().contains("shorter path"), "{refused}");
     assert!(starts(&setup.records).is_empty());
+}
+
+#[test]
+fn the_back_off_starts_from_its_base_again_once_a_process_was_ready_long_enough() {
+    // Each start is ready at once and lives 150 ms, longer than `stable` here: every crash follows a stable run, so
+    // every wait is the base (200 ms), never 400 or 800.
+    let setup = setup(serde_json::json!({ "exitAfterMs": 150 }));
+    let timing = Timing {
+        stable: Duration::from_millis(60),
+        ..fast()
+    };
+    let supervisor = Supervisor::start(
+        &setup.state,
+        &setup.pin,
+        setup.model.clone(),
+        1,
+        budget(8 * GIB, 0),
+        readings(10, 10 * GIB),
+        timing,
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(10), || starts(&setup.records).len() >= 4));
+    supervisor.stop();
+    let at: Vec<u64> = starts(&setup.records)
+        .iter()
+        .map(|s| s["atMs"].as_u64().unwrap())
+        .collect();
+    for index in 0..3 {
+        let gap = at[index + 1] - at[index];
+        assert!(gap >= 150 + 200, "gap {index} was {gap} ms");
+        // Under 150 + 400: a back-off that had doubled even once would be over this.
+        assert!(gap < 150 + 400, "gap {index} was {gap} ms");
+    }
+}
+
+#[test]
+fn a_model_process_left_running_is_named_and_never_started_beside() {
+    let setup = setup(serde_json::json!({}));
+    let socket = setup.state.join(SOCKET_FILE);
+    let pid_file = setup.state.join(MODEL_PID_FILE);
+    let run = |setup: &Setup| {
+        Supervisor::start(
+            &setup.state,
+            &setup.pin,
+            setup.model.clone(),
+            1,
+            budget(8 * GIB, 0),
+            readings(10, 10 * GIB),
+            fast(),
+        )
+    };
+
+    // Something answers on the socket, and llama.pid names it: refused, named, nothing removed or started.
+    let left = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    std::fs::write(&pid_file, b"12345\n").unwrap();
+    let refused = run(&setup).expect_err("refused");
+    assert_eq!(refused, NotStartable::LeftRunning { pid: Some(12345) });
+    assert!(refused.to_string().contains("kill 12345"), "{refused}");
+    assert!(std::os::unix::net::UnixStream::connect(&socket).is_ok());
+    assert!(pid_file.is_file());
+
+    // `status`, with no worker running, names it; `leave` deletes nothing and names it.
+    let shown = worker(&["status", "--state-dir", setup.state.to_str().unwrap()]);
+    let value: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert!(
+        value["modelProcessLeft"].as_str().unwrap().contains("process 12345"),
+        "{value}"
+    );
+    let left_out = worker(&["leave", "--state-dir", setup.state.to_str().unwrap(), "--yes"]);
+    assert!(!left_out.status.success());
+    let said = String::from_utf8_lossy(&left_out.stderr);
+    assert!(said.contains("nothing was deleted") && said.contains("12345"), "{said}");
+    assert!(setup.state.join(MODELS_DIR).join(&setup.model.sha256).is_file());
+    assert!(std::os::unix::net::UnixStream::connect(&socket).is_ok());
+
+    // Without llama.pid it is still refused, and says it cannot name it.
+    std::fs::remove_file(&pid_file).unwrap();
+    let refused = run(&setup).expect_err("refused");
+    assert_eq!(refused, NotStartable::LeftRunning { pid: None });
+
+    // Once it is gone, the socket left is stale: removed with a stale llama.pid, and the model starts. llama.pid
+    // then names the worker's own process while it runs, and is removed when it is reaped.
+    drop(left);
+    std::fs::write(&pid_file, b"12345\n").unwrap();
+    let supervisor = run(&setup).unwrap();
+    assert!(
+        wait_for(Duration::from_secs(5), || is_ready(&supervisor)),
+        "{}",
+        reason(&supervisor)
+    );
+    let child = starts(&setup.records)[0]["pid"].as_u64().unwrap();
+    assert_eq!(std::fs::read_to_string(&pid_file).unwrap(), format!("{child}\n"));
+    assert_eq!(
+        std::fs::metadata(&pid_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    supervisor.stop();
+    assert!(std::fs::symlink_metadata(&pid_file).is_err());
+    assert!(std::fs::symlink_metadata(&socket).is_err());
+}
+
+#[test]
+fn a_process_that_takes_the_socket_between_starts_stops_the_restarts() {
+    let setup = setup(serde_json::json!({ "exitAfterMs": 150 }));
+    let supervisor = start(&setup, budget(8 * GIB, 0), readings(10, 10 * GIB));
+    assert!(
+        wait_for(Duration::from_secs(5), || reason(&supervisor)
+            .contains("starting it again in")),
+        "{}",
+        reason(&supervisor)
+    );
+    let socket = setup.state.join(SOCKET_FILE);
+    let other = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || reason(&supervisor)
+            .contains("left by a worker that was killed")),
+        "{}",
+        reason(&supervisor)
+    );
+    let count = starts(&setup.records).len();
+    std::thread::sleep(fast().backoff_cap);
+    assert_eq!(starts(&setup.records).len(), count);
+    supervisor.stop();
+    // The other process's socket is never unlinked, not even when the supervisor ends.
+    assert!(std::os::unix::net::UnixStream::connect(&socket).is_ok());
+    drop(other);
+}
+
+#[test]
+fn something_else_at_the_socket_s_name_or_a_linked_bin_is_refused_at_start() {
+    let setup = setup(serde_json::json!({}));
+    let run = |setup: &Setup| {
+        Supervisor::start(
+            &setup.state,
+            &setup.pin,
+            setup.model.clone(),
+            1,
+            budget(8 * GIB, 0),
+            readings(10, 10 * GIB),
+            fast(),
+        )
+    };
+    let socket = setup.state.join(SOCKET_FILE);
+    std::fs::write(&socket, b"x").unwrap();
+    let refused = run(&setup).expect_err("refused");
+    assert!(matches!(refused, NotStartable::SocketNameTaken { .. }), "{refused:?}");
+    assert!(refused.to_string().contains("is not a socket"), "{refused}");
+    assert!(socket.is_file());
+    std::fs::remove_file(&socket).unwrap();
+
+    // `bin/` a link to a directory that holds the right binary.
+    let bin = setup.state.join(BIN_DIR);
+    let elsewhere = setup.state.join("bin-real");
+    std::fs::rename(&bin, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &bin).unwrap();
+    let refused = run(&setup).expect_err("refused");
+    assert!(
+        refused.to_string().contains("is a link or not a directory"),
+        "{refused}"
+    );
+    assert!(starts(&setup.records).is_empty());
+}
+
+#[test]
+fn a_relative_state_directory_is_refused_by_the_supervisor_and_made_absolute_by_the_cli() {
+    let setup = setup(serde_json::json!({}));
+    let relative = Path::new("s");
+    let refused = Supervisor::start(
+        relative,
+        &setup.pin,
+        setup.model.clone(),
+        1,
+        budget(8 * GIB, 0),
+        readings(10, 10 * GIB),
+        fast(),
+    )
+    .expect_err("refused");
+    assert_eq!(
+        refused,
+        NotStartable::RelativeStateDir {
+            path: relative.to_path_buf()
+        }
+    );
+    assert!(matches!(
+        verify_binary(relative, &setup.pin),
+        Err(NotStartable::RelativeStateDir { .. })
+    ));
+
+    // The command line takes a relative --state-dir as from where it is run: a leftover socket in it is found and
+    // removed by `leave`.
+    let parent = setup.state.parent().unwrap();
+    drop(std::os::unix::net::UnixListener::bind(setup.state.join(SOCKET_FILE)).unwrap());
+    let shown = worker_in(parent, &["status", "--state-dir", "s"]);
+    assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
+    let left = worker_in(parent, &["leave", "--state-dir", "s", "--yes"]);
+    assert!(left.status.success(), "{}", String::from_utf8_lossy(&left.stderr));
+    assert!(std::fs::symlink_metadata(setup.state.join(SOCKET_FILE)).is_err());
 }

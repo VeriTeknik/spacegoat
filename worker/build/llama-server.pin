@@ -11,6 +11,11 @@
 # A digest needs a version; a version of "-" needs every digest to be "-".
 #
 # No release has been chosen yet: the owner measures and picks one (task A3) and writes its version and digests here.
+# A first digest may be written only:
+# - for a static llama-server (one file holds all it loads), or together with a digest of every other file its
+#   release archive holds (shared libraries it loads from beside itself), which this file does not take yet; and
+# - after the options the worker starts it with (src/inference.rs, server_args) are checked again against that
+#   release tag's own documentation, among them --host with a path ending in .sock.
 format 1
 version -
 linux-aarch64 -

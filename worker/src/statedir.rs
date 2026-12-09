@@ -46,8 +46,12 @@ pub const LIST_FILE: &str = "model-list.json";
 /// Why the last model list offered was not taken, in plain words, for `status` (`models`).
 pub const LIST_REFUSAL_FILE: &str = "model-list.refusal";
 
+/// The id of the model process the running worker started (`inference`), one decimal line: written when it starts,
+/// removed when it is reaped and by `leave`. Found while no worker runs, it names a process a killed worker left.
+pub const MODEL_PID_FILE: &str = "llama.pid";
+
 /// The regular files the worker keeps, in the order they are checked.
-pub const OWN_FILES: [&str; 9] = [
+pub const OWN_FILES: [&str; 10] = [
     KEY_FILE,
     ID_FILE,
     CONSENT_FILE,
@@ -57,6 +61,7 @@ pub const OWN_FILES: [&str; 9] = [
     LIST_SEQ_FILE,
     LIST_FILE,
     LIST_REFUSAL_FILE,
+    MODEL_PID_FILE,
 ];
 
 /// The name whose temporary form the owner probe file has.

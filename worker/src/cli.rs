@@ -310,6 +310,9 @@ fn parse(args: impl IntoIterator<Item = OsString>, default_state_dir: Option<Pat
         Some(dir) => PathBuf::from(dir),
         None => default_state_dir.ok_or("--state-dir is required: HOME is not set")?,
     };
+    // Made absolute once, here, so every command and everything derived from it (the model process's binary, socket
+    // and model, which it is started with in another working directory) means the same file.
+    let state_dir = std::path::absolute(&state_dir).map_err(|e| format!("--state-dir {}: {e}", state_dir.display()))?;
     Ok(match command.as_str() {
         "enroll" => Command::Enroll {
             state_dir,
@@ -694,7 +697,13 @@ fn status(
     let text = |value: Option<String>| value.map_or(serde_json::Value::Null, serde_json::Value::String);
     // serde_json's map orders its keys; the order here is fixed by hand.
     let model_process = inference::binary_status(state_dir);
-    let fields: [(&str, serde_json::Value); 17] = [
+    // The running worker's own model process answers on the socket; only without one is an answer a leftover.
+    let model_process_left = if running {
+        None
+    } else {
+        inference::left_running_status(state_dir)
+    };
+    let fields: [(&str, serde_json::Value); 18] = [
         ("enrolled", enrolled.into()),
         ("workerId", text(worker_id)),
         ("keyId", text(key.as_ref().map(|_| keystore::KEY_ID.to_owned()))),
@@ -717,6 +726,8 @@ fn status(
         // Why the model process would not be started (no release pinned for this platform, no binary, another
         // binary), or null when the pinned binary is in place.
         ("modelProcess", text(model_process)),
+        // A model process a killed worker left running, with its id when `llama.pid` names it; null when none.
+        ("modelProcessLeft", text(model_process_left)),
     ];
     let body: Vec<String> = fields
         .iter()
@@ -855,6 +866,11 @@ fn leave(
     {
         return failed(stderr, "not confirmed; nothing was deleted");
     }
+    // Before anything is deleted: what a worker that died left of its model process. No worker runs (the lock is
+    // held), but its model process may still: then nothing is deleted and the owner is told which process to stop.
+    if let Err(error) = inference::remove_leftover_socket(state_dir) {
+        return failed(stderr, format!("nothing was deleted: {error}"));
+    }
     // The key first: once it is gone, the worker cannot act as itself, whatever else fails. The consent last: a key
     // never stays behind without it.
     for name in [KEY_FILE, ID_FILE, CONTROL_FILE] {
@@ -864,10 +880,6 @@ fn leave(
     }
     if let Err(error) = remove_models(&state_dir.join(MODELS_DIR)) {
         return failed(stderr, format!("{MODELS_DIR}: {error}"));
-    }
-    // A model process socket a worker that died left (none runs: the lock is held).
-    if let Err(error) = inference::remove_leftover_socket(state_dir) {
-        return failed(stderr, error.to_string());
     }
     // The model list and the highest seq taken: a worker enrolled again here starts with no list, as a new one does.
     for name in [LIST_FILE, LIST_SEQ_FILE, LIST_REFUSAL_FILE] {
@@ -915,6 +927,23 @@ mod tests {
 
     fn parsed(args: &[&str]) -> Result<Command, String> {
         parse(args.iter().map(OsString::from), Some(PathBuf::from("/home/x/state")))
+    }
+
+    #[test]
+    fn a_relative_state_directory_is_made_absolute_once() {
+        let here = std::env::current_dir().unwrap_or_default();
+        assert_eq!(
+            parsed(&["status", "--state-dir", "rel/s"]),
+            Ok(Command::Status {
+                state_dir: here.join("rel/s")
+            })
+        );
+        assert_eq!(
+            parse(["run"].map(OsString::from), Some(PathBuf::from("home/state"))),
+            Ok(Command::Run {
+                state_dir: here.join("home/state")
+            })
+        );
     }
 
     #[test]

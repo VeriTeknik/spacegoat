@@ -19,10 +19,15 @@
 //! - **Its output.** llama-server can log prompts at some levels: it is started with `--log-disable` and its
 //!   standard input, output and error go nowhere.
 //! - **Its life.** It runs while the `Supervisor` that started it lives, and is killed when the supervisor is
-//!   stopped or dropped. It is not put in a process group of its own, so a signal to the worker's group (a terminal's
-//!   Ctrl-C, launchd or systemd stopping the job) reaches it as well. A worker killed outright (`SIGKILL`, or a panic
-//!   with `panic = "abort"`) runs no `Drop` and leaves it running: Linux's parent-death signal needs `unsafe`
-//!   (`pre_exec`), and so does killing a whole process group. When it exits on its own, it is started again after a
+//!   stopped or dropped. It stays in the worker's process group (`CommandExt::process_group` would be safe, but a
+//!   group of its own would hide it from what stops the worker's group: a terminal's Ctrl-C, launchd killing the job's
+//!   group, systemd killing its cgroup; and llama-server starts no processes of its own that a group would collect).
+//!   A worker killed outright (`SIGKILL`, an out-of-memory kill, or a panic with `panic = "abort"`) runs no `Drop`
+//!   and leaves it running: Linux's parent-death signal needs `unsafe` (`pre_exec`). Such a process is not started
+//!   beside: its id is kept in `llama.pid` while it runs, and a start (and `leave`) that finds something still
+//!   answering on the socket stops and names that id for the owner to stop, rather than unlinking the socket and
+//!   loading the model a second time. The worker never kills a process it did not start in this run: a recorded id
+//!   may belong to another process by now. When it exits on its own, it is started again after a
 //!   back-off of 10 s doubling to 5 min, with at most a quarter added at random, as the relay connection is; the
 //!   back-off starts from 10 s again once a process has been ready for 5 min.
 //! - **Memory** (`budget`). Over the budget its readiness is withdrawn and the model is unloaded (the process
@@ -45,8 +50,9 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::budget::{Budget, MemoryReader};
-use crate::fsutil::{hex, open_regular};
+use crate::fsutil::{hex, open_regular, remove_own_file, write_own_file};
 use crate::models::{Model, ModelsDir, is_sha256};
+use crate::statedir::MODEL_PID_FILE;
 
 /// The directory of the state directory that holds the model process's binary.
 pub const BIN_DIR: &str = "bin";
@@ -203,6 +209,10 @@ pub enum NotStartable {
     SocketPathTooLong { length: usize },
     /// Something that is not a socket holds the socket's name.
     SocketNameTaken { path: PathBuf },
+    /// The state directory's path is not absolute: the process is started in another working directory.
+    RelativeStateDir { path: PathBuf },
+    /// Something still answers on the socket: a model process a killed worker left; its id when `llama.pid` has it.
+    LeftRunning { pid: Option<u32> },
     /// The model file is missing or did not match its digest (and was deleted).
     ModelNotInstalled { sha256: String },
     /// A file operation failed.
@@ -245,6 +255,21 @@ impl std::fmt::Display for NotStartable {
                 "{} is there and is not a socket; look at it and remove it by hand",
                 path.display()
             ),
+            Self::RelativeStateDir { path } => write!(
+                f,
+                "the state directory {} is not an absolute path, so the model process is never started",
+                path.display()
+            ),
+            Self::LeftRunning { pid: Some(pid) } => write!(
+                f,
+                "a model process left by a worker that was killed is still running (process {pid}, from \
+                 {MODEL_PID_FILE}); stop it (`kill {pid}`) before the worker starts another"
+            ),
+            Self::LeftRunning { pid: None } => write!(
+                f,
+                "a model process left by a worker that was killed is still answering on {SOCKET_FILE}, and \
+                 {MODEL_PID_FILE} does not name it; stop it before the worker starts another"
+            ),
             Self::ModelNotInstalled { sha256 } => write!(
                 f,
                 "the file of model {sha256} is missing or did not match its digest (it was deleted); it must be \
@@ -279,6 +304,11 @@ impl VerifiedBinary {
 
 /// Check `bin/llama-server` of `state_dir` against `pin` for this platform.
 pub fn verify_binary(state_dir: &Path, pin: &Pin) -> Result<VerifiedBinary, NotStartable> {
+    if !state_dir.is_absolute() {
+        return Err(NotStartable::RelativeStateDir {
+            path: state_dir.to_path_buf(),
+        });
+    }
     let platform = current_platform();
     let Some(pinned) = pin.digest_for(&platform) else {
         return Err(NotStartable::NotPinned { platform });
@@ -662,6 +692,11 @@ impl Supervisor {
         reader: Arc<dyn MemoryReader>,
         timing: Timing,
     ) -> Result<Self, NotStartable> {
+        if !state_dir.is_absolute() {
+            return Err(NotStartable::RelativeStateDir {
+                path: state_dir.to_path_buf(),
+            });
+        }
         let socket = state_dir.join(SOCKET_FILE);
         let length = socket.as_os_str().len();
         if length > MAX_SOCKET_PATH {
@@ -675,6 +710,8 @@ impl Supervisor {
             });
         }
         let binary = verify_binary(state_dir, pin)?;
+        // Said at once rather than on the thread: a process left running, or something else at the socket's name.
+        check_socket_name(state_dir)?;
         let models = ModelsDir::prepare(state_dir).map_err(|e| io_error("the models directory", &e))?;
         let shared = Arc::new(Shared {
             inner: Mutex::new(Inner {
@@ -853,11 +890,10 @@ fn supervise(shared: &Shared, plan: &Plan, first: VerifiedBinary) {
     };
     shared.set_pid(None);
     shared.set(Phase::Ended(end));
-    let _ = remove_socket(&plan.socket);
 }
 
 fn run_once(shared: &Shared, plan: &Plan, binary: &VerifiedBinary, model_path: &Path) -> Outcome {
-    if let Err(why) = remove_socket(&plan.socket) {
+    if let Err(why) = remove_stale_socket(&plan.state_dir) {
         return Outcome::Ended(why);
     }
     let key = match new_key() {
@@ -890,6 +926,13 @@ fn run_once(shared: &Shared, plan: &Plan, binary: &VerifiedBinary, model_path: &
     };
     let pid = child.id();
     shared.set_pid(Some(pid));
+    if let Err(error) = write_own_file(&plan.state_dir.join(MODEL_PID_FILE), format!("{pid}\n").as_bytes()) {
+        // Without the record a process left by a crash of this worker could not be named: do not run one.
+        stop_child(&mut child);
+        shared.set_pid(None);
+        let _ = remove_socket(&plan.socket);
+        return Outcome::Ended(io_error(&format!("{MODEL_PID_FILE} cannot be written"), &error));
+    }
     shared.set(Phase::Starting("loading the model"));
     let endpoint = Arc::new(Endpoint {
         socket: plan.socket.clone(),
@@ -950,6 +993,7 @@ fn run_once(shared: &Shared, plan: &Plan, binary: &VerifiedBinary, model_path: &
     stop_child(&mut child);
     shared.set_pid(None);
     let _ = remove_socket(&plan.socket);
+    let _ = remove_own_file(&plan.state_dir.join(MODEL_PID_FILE));
     outcome
 }
 
@@ -960,10 +1004,57 @@ fn stop_child(child: &mut Child) {
     let _ = child.wait();
 }
 
-/// Remove a model process socket a worker that died left in `state_dir` (for `leave`). Anything else at that name is
-/// refused, never removed.
+/// Remove what a worker that died left of its model process in `state_dir`: the socket, when nothing answers on it
+/// any more, and `llama.pid` (for `leave`, and before every start). A process still answering is `LeftRunning`, and
+/// nothing is removed; anything but a socket at the socket's name is refused, never removed.
 pub fn remove_leftover_socket(state_dir: &Path) -> Result<(), NotStartable> {
-    remove_socket(&state_dir.join(SOCKET_FILE))
+    remove_stale_socket(state_dir)
+}
+
+fn remove_stale_socket(state_dir: &Path) -> Result<(), NotStartable> {
+    check_socket_name(state_dir)?;
+    remove_socket(&state_dir.join(SOCKET_FILE))?;
+    remove_own_file(&state_dir.join(MODEL_PID_FILE))
+        .map(|_| ())
+        .map_err(|e| io_error(&format!("{MODEL_PID_FILE} cannot be removed"), &e))
+}
+
+/// That nothing still answers on the socket and that nothing but a socket holds its name. A socket nothing listens
+/// on (connecting is refused) is a leftover, to be removed.
+fn check_socket_name(state_dir: &Path) -> Result<(), NotStartable> {
+    let path = state_dir.join(SOCKET_FILE);
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error(&format!("{} cannot be read", path.display()), &error)),
+        Ok(meta) if !meta.file_type().is_socket() => Err(NotStartable::SocketNameTaken { path }),
+        Ok(_) => match UnixStream::connect(&path) {
+            Ok(_) => Err(NotStartable::LeftRunning {
+                pid: recorded_pid(state_dir),
+            }),
+            Err(_) => Ok(()),
+        },
+    }
+}
+
+/// The id `llama.pid` holds, when it holds one decimal number and is a regular file.
+pub fn recorded_pid(state_dir: &Path) -> Option<u32> {
+    let file = open_regular(&state_dir.join(MODEL_PID_FILE), OpenOptions::new().read(true)).ok()?;
+    let mut text = String::new();
+    (&file).take(32).read_to_string(&mut text).ok()?;
+    let digits = text.strip_suffix('\n')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// What `status` says of a model process a killed worker left: `None` when nothing answers on the socket. Call only
+/// when no worker runs (the running worker's own process answers there).
+pub fn left_running_status(state_dir: &Path) -> Option<String> {
+    check_socket_name(state_dir).err().and_then(|why| match why {
+        NotStartable::LeftRunning { .. } => Some(why.to_string()),
+        _ => None,
+    })
 }
 
 /// Remove a socket left at the socket's name. Anything else there is refused, never removed.
