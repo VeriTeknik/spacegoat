@@ -230,7 +230,8 @@ async fn an_expired_list_means_no_ready_and_jobs_answered_with_error() {
     // Expires 6 s from now: ready while it holds, withdrawn when it lapses.
     let expires = expires_at(SystemTime::now() + Duration::from_secs(6));
     let setup = setup(json!({"answer": answer_pieces()}), &relay.url(), NO_PANEL, &expires);
-    let running = Running::start(&setup, |_| {});
+    // The manager looks at the list once a minute here: the relay's own readiness check must catch the expiry.
+    let running = Running::start(&setup, |options| options.run.manager.tick = Duration::from_secs(60));
     let mut conn = relay.accept().await;
     conn.handshake(&setup.public_key()).await;
     conn.ready().await;

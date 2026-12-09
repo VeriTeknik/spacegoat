@@ -795,3 +795,23 @@ fn a_relative_state_directory_is_refused_by_the_supervisor_and_made_absolute_by_
     assert!(left.status.success(), "{}", String::from_utf8_lossy(&left.stderr));
     assert!(std::fs::symlink_metadata(setup.state.join(SOCKET_FILE)).is_err());
 }
+
+#[test]
+fn a_ready_process_that_stops_answering_is_found_and_started_again() {
+    // `/health` hangs 600 ms after each start: three misses in a row (every 200 ms, 300 ms each) end it.
+    let setup = setup(serde_json::json!({"healthHangAfterMs": 600}));
+    let supervisor = start(&setup, budget(8 * GIB, 0), readings(10, 10 * GIB));
+    assert!(wait_for(Duration::from_secs(5), || is_ready(&supervisor)));
+    let first = supervisor.child_pid().unwrap();
+    assert!(
+        wait_for(Duration::from_secs(10), || reason(&supervisor)
+            .contains("stopped answering")),
+        "{}",
+        reason(&supervisor)
+    );
+    assert!(wait_for(Duration::from_secs(10), || starts(&setup.records).len() >= 2));
+    assert!(wait_for(Duration::from_secs(5), || supervisor
+        .child_pid()
+        .is_some_and(|pid| pid != first)));
+    supervisor.stop();
+}
