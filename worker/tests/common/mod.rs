@@ -664,3 +664,75 @@ pub fn files_under(dir: &Path) -> Vec<PathBuf> {
     }
     found
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The worker as its own process
+
+/// `examples/test-worker` running `run` on a setup's state directory, its output collected.
+pub struct Process {
+    pub child: std::process::Child,
+    pub out: Shared,
+    pub err: Shared,
+    readers: Vec<JoinHandle<()>>,
+}
+
+impl Process {
+    pub fn start(setup: &Setup) -> Self {
+        use std::io::Read;
+        let mut child = std::process::Command::new(example("test-worker"))
+            .args(["run", "--state-dir", setup.state.to_str().unwrap()])
+            .env("SGW_TEST_PIN", &setup.pin_file)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (out, err) = (Shared::default(), Shared::default());
+        let mut readers = Vec::new();
+        for (mut pipe, mut sink) in [
+            (
+                Box::new(child.stdout.take().unwrap()) as Box<dyn Read + Send>,
+                out.clone(),
+            ),
+            (
+                Box::new(child.stderr.take().unwrap()) as Box<dyn Read + Send>,
+                err.clone(),
+            ),
+        ] {
+            readers.push(std::thread::spawn(move || {
+                let _ = std::io::copy(&mut pipe, &mut sink);
+            }));
+        }
+        Self {
+            child,
+            out,
+            err,
+            readers,
+        }
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// SIGTERM, then its exit code, with all its output read.
+    pub fn stop(mut self) -> i32 {
+        let sent = std::process::Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let code = self.child.wait().unwrap().code().unwrap_or(-1);
+        for reader in self.readers.drain(..) {
+            let _ = reader.join();
+        }
+        code
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

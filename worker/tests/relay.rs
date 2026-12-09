@@ -491,3 +491,81 @@ fn an_unpaired_worker_does_not_run() {
     assert_eq!(running.wait(Duration::from_secs(10)), 2);
     assert!(err.text().contains("not paired"), "{}", err.text());
 }
+
+/// A panel that answers every request with the model list answer it holds now.
+struct FakePanel {
+    port: u16,
+    answer: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl FakePanel {
+    fn start(answer: Vec<u8>) -> Self {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let answer = std::sync::Arc::new(std::sync::Mutex::new(answer));
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (held, count) = (answer.clone(), asked.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let body = held.lock().unwrap().clone();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&body);
+            }
+        });
+        Self { port, answer, asked }
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_list_that_drops_the_loaded_model_withdraws_ready() {
+    let relay = FakeRelay::bind().await;
+    let panel = FakePanel::start(Vec::new());
+    let setup = setup(json!({}), &relay.url(), &panel.url(), FAR);
+    // The panel serves the list the worker holds: it stays ready.
+    *panel.answer.lock().unwrap() = signed_list(1, FAR, vec![setup.model.clone()]);
+    let running = Running::start(&setup, |options| {
+        options.run.manager.refresh = Duration::from_millis(300);
+    });
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    conn.ready().await;
+    assert!(conn.next_within(Duration::from_secs(1)).await.is_err());
+    assert!(panel.asked.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+    // A newer list with only a model over the memory budget: nothing fits, ready is withdrawn.
+    let mut big = setup.model.clone();
+    big.sha256 = "ab".repeat(32);
+    big.min_memory_bytes = 1024 * GIB;
+    *panel.answer.lock().unwrap() = signed_list(2, FAR, vec![big]);
+    let drain = conn.next().await;
+    assert_eq!(drain["t"], "drain", "{drain}");
+    conn.closed(&[]).await;
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    assert!(conn.next_within(Duration::from_secs(2)).await.is_err());
+    assert_eq!(setup.status()["listSeq"], 2);
+    assert!(
+        running.err.text().contains("model list 2 taken"),
+        "{}",
+        running.err.text()
+    );
+    assert_eq!(running.stop(), 0);
+}
