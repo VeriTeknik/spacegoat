@@ -738,8 +738,10 @@ fn run_worker(state_dir: &Path, options: &Options, signals: bool, stderr: &mut d
         let (hit, done, engine) = (Arc::clone(&signal_hit), Arc::clone(&run_done), Arc::clone(&engine));
         let watch = std::thread::Builder::new().name("signals".to_owned()).spawn(move || {
             watch_second_signal(&hit, &done, || {
-                if let Some(pid) = engine.model_pid() {
-                    kill_at_once(pid);
+                if let Some(pid) = engine.model_pid_for_kill()
+                    && !kill_at_once(pid)
+                {
+                    eprintln!("the model process {pid} could not be killed: no kill program could be run");
                 }
                 std::process::exit(i32::from(EXIT_FAILED));
             });
@@ -914,26 +916,36 @@ fn watch_second_signal(hit: &AtomicBool, done: &AtomicBool, on_second: impl FnOn
     }
 }
 
-/// SIGKILL to process `pid`, through `/bin/kill` (sending a signal directly would need `unsafe`), best effort, waiting
-/// for it at most `KILL_WAIT`.
-fn kill_at_once(pid: u32) {
-    let Ok(mut kill) = std::process::Command::new("/bin/kill")
-        .args(["-KILL", &pid.to_string()])
-        .env_clear()
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    else {
-        return;
+/// The programs `kill_at_once` tries, in order: the usual two places, then a `kill` found on the inherited `PATH`.
+const KILL_PROGRAMS: [&str; 3] = ["/bin/kill", "/usr/bin/kill", "kill"];
+
+/// SIGKILL to process `pid`, best effort, through a `kill` program (sending a signal directly would need `unsafe`,
+/// and no dependency of this crate offers it safely), waiting for it at most `KILL_WAIT`. `false` when none of
+/// `KILL_PROGRAMS` could be run.
+fn kill_at_once(pid: u32) -> bool {
+    let spawned = KILL_PROGRAMS.iter().find_map(|program| {
+        let mut command = std::process::Command::new(program);
+        command
+            .args(["-KILL", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if program.starts_with('/') {
+            command.env_clear();
+        }
+        command.spawn().ok()
+    });
+    let Some(mut kill) = spawned else {
+        return false;
     };
     let until = std::time::Instant::now() + KILL_WAIT;
     while std::time::Instant::now() < until {
         if !matches!(kill.try_wait(), Ok(None)) {
-            return;
+            break;
         }
         std::thread::sleep(SIGNAL_POLL);
     }
+    true
 }
 
 /// `status` prints one JSON object, these fields in this order:
@@ -1316,7 +1328,7 @@ mod tests {
             .spawn()
             .unwrap_or_else(|_| unreachable!("/bin/sleep runs"));
         let began = std::time::Instant::now();
-        kill_at_once(child.id());
+        assert!(kill_at_once(child.id()));
         assert!(began.elapsed() < Duration::from_secs(1));
         let status = child.wait().ok();
         assert!(status.is_some_and(|status| !status.success()), "{status:?}");

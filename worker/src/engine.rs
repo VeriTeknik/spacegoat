@@ -177,15 +177,26 @@ impl Engine {
             .and_then(|loaded| loaded.supervisor.child_pid())
     }
 
-    /// Stop the model process, if one runs.
+    /// The model process to kill when the worker must end at once: the held supervisor's child, otherwise the id in
+    /// `llama.pid` (written when the process starts, removed only once it is reaped), so that a process being stopped
+    /// or one a killed worker left is still named.
+    pub fn model_pid_for_kill(&self) -> Option<u32> {
+        self.model_pid()
+            .or_else(|| crate::inference::recorded_pid(&self.state_dir))
+    }
+
+    /// Stop the model process, if one runs. The supervisor stays held, and its process's id readable, until the
+    /// process is stopped; only then is it let go.
     pub fn unload(&self) -> Option<Model> {
-        let loaded = lock(&self.loaded).take()?;
-        loaded.supervisor.stop();
-        Some(loaded.model)
+        let supervisor = lock(&self.loaded)
+            .as_ref()
+            .map(|loaded| Arc::clone(&loaded.supervisor))?;
+        supervisor.stop();
+        lock(&self.loaded).take().map(|loaded| loaded.model)
     }
 }
 
-/// The manager's waits. `contract()` holds this worker's values (neither the contract nor the design sets them).
+/// The manager's waits. `contract()` holds this worker's values (the contract sets none).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ManagerTiming {
     /// How often the model list is asked for: an hour, plus at most a quarter at random.
@@ -332,6 +343,12 @@ impl Manager {
         // A supervisor that ended for a cause a new one may get past (a model file missing or corrupt, which `ensure`
         // fetches again; a binary put right) is let go, and loading starts again after the back-off. One that ended
         // over the memory budget stays: that model is not loaded again in this run. Not while a job is open on it.
+        if lock(&self.engine.loaded)
+            .as_ref()
+            .is_some_and(|loaded| matches!(loaded.supervisor.status(), Status::Ready { .. }))
+        {
+            *failures = 0;
+        }
         let ended = lock(&self.engine.loaded)
             .as_ref()
             .and_then(|loaded| loaded.supervisor.ended().map(|end| (loaded.model.sha256.clone(), end)));
@@ -440,11 +457,31 @@ impl Manager {
                     model,
                     supervisor: Arc::new(supervisor),
                 });
-                *failures = 0;
+                // The back-off starts over only once the model process has been ready (below), not when a start
+                // merely returned: a supervisor that ends right after every start would otherwise be loaded again,
+                // and its model file hashed again, every `retry_base` for ever.
                 *said = None;
             }
             Err(why) => failed(why.to_string(), failures, next_load, said),
         }
         Step::Go
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_model_process_to_kill_is_read_from_llama_pid_when_no_supervisor_is_held() {
+        let dir = std::env::temp_dir().join(format!("spacegoat-worker-engine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let engine = Engine::new(&dir, Settings::default(), Err("no list".to_owned()), system_clock());
+        assert_eq!(engine.model_pid_for_kill(), None);
+        assert!(crate::fsutil::write_own_file(&dir.join(crate::statedir::MODEL_PID_FILE), b"4242\n").is_ok());
+        assert_eq!(engine.model_pid(), None);
+        assert_eq!(engine.model_pid_for_kill(), Some(4242));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

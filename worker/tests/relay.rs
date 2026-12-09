@@ -776,6 +776,48 @@ async fn a_model_process_over_its_budget_mid_job_is_stopped_and_the_job_ends_wit
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_model_process_that_ends_right_after_every_start_is_loaded_again_after_growing_waits() {
+    let relay = FakeRelay::bind().await;
+    let setup = setup(json!({"answer": answer_pieces()}), &relay.url(), NO_PANEL, FAR);
+    let running = Running::start(&setup, |_| {});
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    assert_eq!(conn.ready().await["slots"], 1);
+    // From now on `llama.pid` cannot be replaced (a directory holds its name): every start of the model process
+    // succeeds, and its supervisor ends at once, before the process runs.
+    let pid_file = setup.state.join("llama.pid");
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    std::fs::remove_file(&pid_file).unwrap();
+    std::fs::create_dir(&pid_file).unwrap();
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", pid.trim()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    // fast_manager(): 200 ms doubling to 1 s, at most a quarter added.
+    let waits = |text: &str| -> Vec<f64> {
+        text.lines()
+            .filter(|line| line.contains("ended:") && line.contains("loading it again in"))
+            .filter_map(|line| {
+                line.rsplit("loading it again in ")
+                    .next()?
+                    .strip_suffix(" s")?
+                    .parse()
+                    .ok()
+            })
+            .collect()
+    };
+    eventually(Duration::from_secs(15), "four reloads", || {
+        waits(&running.err.text()).len() >= 4
+    });
+    let seen = waits(&running.err.text());
+    assert!(seen[0] < 0.3, "{seen:?}");
+    assert!(seen[3] >= 0.95, "the wait did not grow: {seen:?}");
+    std::fs::remove_dir(&pid_file).unwrap();
+    assert_eq!(running.stop(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_model_process_that_ends_on_a_missing_model_file_is_loaded_again_once_the_file_is_back() {
     let relay = FakeRelay::bind().await;
     let setup = setup(json!({"answer": answer_pieces()}), &relay.url(), NO_PANEL, FAR);
