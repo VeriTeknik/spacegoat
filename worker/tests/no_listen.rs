@@ -3,7 +3,7 @@
 //! (`spec/worker.md` section 8): checked on the worker run as its own process (`examples/test-worker`) while it is
 //! connected to a relay and has run a job. Its only TCP connections are to the relay (the panel of this test is not
 //! reachable). On Linux the sockets are read from `/proc` (`/proc/<pid>/fd` against `/proc/net/{tcp,tcp6,udp,udp6,
-//! unix}`); on macOS from `lsof`. Elsewhere, or with neither, the test fails unless `SPACEGOAT_SKIP_NO_LISTEN` is set,
+//! unix}`); on macOS from `lsof` and `netstat`. Elsewhere, or with neither, the test fails unless `SPACEGOAT_SKIP_NO_LISTEN` is set,
 //! and then says that it was skipped and why.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -109,14 +109,42 @@ fn sockets_of(pid: u32) -> Result<Vec<SocketSeen>, String> {
             detail: name,
         });
     }
-    // A Unix socket bound to a path shows the path; a connected one shows `->0x...`.
-    for name in lsof(&["-U"])? {
-        let bound = name.starts_with('/');
-        seen.push(SocketSeen {
-            kind: "unix",
-            listening: bound,
-            detail: name,
-        });
+    // lsof shows a Unix socket's path on the socket bound to it and also on every connection that socket accepted
+    // (and a connecting end as `->0x...`), so the path alone does not tell a listener. netstat does: only the bound
+    // socket holds the file's vnode (its `Inode` column); an accepted connection shows 0. lsof's device field (`d`)
+    // is the socket's address, netstat's first column.
+    let netstat = std::process::Command::new("/usr/sbin/netstat")
+        .args(["-f", "unix", "-an"])
+        .output()
+        .map_err(|e| format!("netstat: {e}"))?;
+    let vnode_of: std::collections::HashMap<String, String> = String::from_utf8_lossy(&netstat.stdout)
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            Some((fields.first()?.to_lowercase(), (*fields.get(4)?).to_owned()))
+        })
+        .collect();
+    let output = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-a", "-p", &pid.to_string(), "-U", "-F", "dn"])
+        .output()
+        .map_err(|e| format!("lsof: {e}"))?;
+    let mut address = String::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if let Some(device) = line.strip_prefix('d') {
+            device.trim_start_matches("0x").to_lowercase().clone_into(&mut address);
+        } else if let Some(name) = line.strip_prefix('n') {
+            // A socket netstat did not list (it closed in between) counts as bound if it shows a path: a reading that
+            // cannot tell is never read as "not listening".
+            let listening = match vnode_of.get(&address) {
+                Some(vnode) => vnode != "0",
+                None => name.starts_with('/'),
+            };
+            seen.push(SocketSeen {
+                kind: "unix",
+                listening,
+                detail: name.to_owned(),
+            });
+        }
     }
     Ok(seen)
 }
@@ -159,6 +187,10 @@ async fn the_worker_listens_on_nothing_and_its_model_process_only_on_its_socket(
         .trim()
         .parse()
         .unwrap();
+    // A connection held open to the model process's socket, as the worker's own requests hold one while they run:
+    // the end the model process accepted carries the socket's path too, and must not be read as a second listener.
+    let _held = std::os::unix::net::UnixStream::connect(setup.state.join("llama.sock")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
 
     let worker_sockets = match sockets_of(worker.pid()) {
         Ok(seen) => seen,
