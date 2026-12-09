@@ -198,7 +198,7 @@ When it can work again it sends `ready` with its real `slots`, naming the model 
 - `job` is a lowercase UUID, random, that the relay makes for the job and never uses again for another job, on any connection.
 - `lease` is the id of the lease the job runs under; the relay sends a lowercase UUID.
   The lease itself is a bearer document of the hub service and the relay, and never reaches a worker; the worker receives only its id, to tell the relay's records of one lease apart.
-- `req` is an OpenAI `chat/completions` request body with `"stream": true`.
+- `req` is an OpenAI `chat/completions` request body with `"stream": true`: the caller's body as the relay received it, with only `model` set to the model's `name` (section 7); the relay drops and adds nothing else.
   The worker passes it to its model unchanged except that `model` names the model it has loaded and `stream_options.include_usage` is `true`, so that the model reports the job's usage.
 
 A worker that cannot take a job answers it at once with `job_close` and status `refused`, and sends nothing of it to its model.
@@ -214,7 +214,7 @@ It does so when its owner paused it or asked it to drain, when its model list ha
 The worker sends the lines in the order the model wrote them, one frame each.
 It does not send the `[DONE]` line.
 The relay passes the lines to its caller unchanged; after a `job_close` with status `ok` it ends the answer with one piece carrying the usage of that frame and then `[DONE]`, adding either only when the stream did not already hold it.
-A job that ends otherwise after its first piece ends the caller's stream with one error event and no `[DONE]`.
+A job that ends otherwise after its first piece ends the caller's stream with one error event and no `[DONE]`; its `code` is `lease_expired` when the lease's end cut it, `cancelled` for any other cause on the relay's side, and `worker_failed` for a cause on the worker's side, the same split as the report statuses of section 5.6 (`worker_failed` with `error`, the other two with `cancelled`).
 
 ### 5.6 `job_close`
 
