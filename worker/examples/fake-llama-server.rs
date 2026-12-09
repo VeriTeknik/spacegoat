@@ -45,8 +45,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             "env": env,
             "atMs": u64::try_from(at)?,
         });
+        // Written under another name and renamed, so a test never reads half a record.
         let path = PathBuf::from(record).join(format!("start-{}.json", std::process::id()));
-        std::fs::write(path, serde_json::to_vec(&entry)?)?;
+        let partial = PathBuf::from(record).join(format!(".partial-{}", std::process::id()));
+        std::fs::write(&partial, serde_json::to_vec(&entry)?)?;
+        std::fs::rename(&partial, path)?;
     }
 
     if let Some(after) = number("exitAfterMs") {

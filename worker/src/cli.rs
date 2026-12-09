@@ -865,6 +865,10 @@ fn leave(
     if let Err(error) = remove_models(&state_dir.join(MODELS_DIR)) {
         return failed(stderr, format!("{MODELS_DIR}: {error}"));
     }
+    // A model process socket a worker that died left (none runs: the lock is held).
+    if let Err(error) = inference::remove_leftover_socket(state_dir) {
+        return failed(stderr, error.to_string());
+    }
     // The model list and the highest seq taken: a worker enrolled again here starts with no list, as a new one does.
     for name in [LIST_FILE, LIST_SEQ_FILE, LIST_REFUSAL_FILE] {
         if let Err(error) = crate::fsutil::remove_own_file(&state_dir.join(name)) {

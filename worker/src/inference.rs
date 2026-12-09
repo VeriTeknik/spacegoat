@@ -409,8 +409,10 @@ pub fn server_args(socket: &Path, model: &Path, n_ctx: u64, slots: u8) -> Result
 /// (`Supervisor::admit`, `Supervisor::endpoint`); a new start has a new key, so an endpoint from before a restart
 /// is refused by the new process.
 ///
-/// A job is cancelled by dropping its response (llama-server stops the slot when its connection closes); the whole
-/// model is unloaded with `Supervisor::stop`.
+/// A job is cancelled by dropping its response, which closes its connection. That llama-server then stops
+/// generating for that slot is what its server is built to do, but is not in the documentation read for this version
+/// and is not tested here: it is to be checked against the release chosen (A3). The whole model is unloaded with
+/// `Supervisor::stop`.
 pub struct Endpoint {
     socket: PathBuf,
     key: Zeroizing<String>,
@@ -446,9 +448,15 @@ impl Endpoint {
     }
 
     /// A client that reaches the process over its socket, follows no redirect and uses no proxy.
-    pub fn client(&self) -> Result<reqwest::blocking::Client, String> {
+    ///
+    /// `stall` bounds connecting, waiting for the answer's headers and each read of its body (reqwest's blocking
+    /// `timeout` is applied per operation, not to the whole answer): it limits how long the process may be silent,
+    /// not how long an answer may stream. It is given here, never left to reqwest's default of 30 s, which would end a
+    /// long answer that has a pause. A cancel is seen between reads, so at most `stall` late.
+    pub fn client(&self, stall: Duration) -> Result<reqwest::blocking::Client, String> {
         reqwest::blocking::Client::builder()
             .unix_socket(self.socket.clone())
+            .timeout(stall)
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
@@ -950,6 +958,12 @@ fn stop_child(child: &mut Child) {
     // `kill` program.
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Remove a model process socket a worker that died left in `state_dir` (for `leave`). Anything else at that name is
+/// refused, never removed.
+pub fn remove_leftover_socket(state_dir: &Path) -> Result<(), NotStartable> {
+    remove_socket(&state_dir.join(SOCKET_FILE))
 }
 
 /// Remove a socket left at the socket's name. Anything else there is refused, never removed.

@@ -49,13 +49,16 @@ fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The fake server binary cargo built beside this test (`target/<profile>/examples/`).
+/// The fake server binary cargo built for this test run: `examples/fake-llama-server` in the profile directory,
+/// found from this test's own path (`target/<profile>/deps/` with the toolchain pinned here, deeper with newer cargo's
+/// build directory layout).
 fn fake_binary() -> PathBuf {
     let test = std::env::current_exe().unwrap();
-    let profile = test.parent().unwrap().parent().unwrap();
-    let path = profile.join("examples").join("fake-llama-server");
-    assert!(path.is_file(), "{} was not built", path.display());
-    path
+    test.ancestors()
+        .skip(1)
+        .map(|dir| dir.join("examples").join("fake-llama-server"))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("examples/fake-llama-server was not built beside {}", test.display()))
 }
 
 /// A pin that names `digest` for the platform this runs on and none for the others.
@@ -198,6 +201,11 @@ fn reason(supervisor: &Supervisor) -> String {
 fn starts(records: &Path) -> Vec<Value> {
     let mut found: Vec<Value> = std::fs::read_dir(records)
         .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .is_ok_and(|entry| entry.file_name().to_string_lossy().starts_with("start-"))
+        })
         .map(|entry| serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap())
         .collect();
     found.sort_by_key(|start| start["atMs"].as_u64().unwrap());
@@ -213,10 +221,18 @@ fn alive(pid: u64) -> bool {
         .unwrap_or(false)
 }
 
+/// Run the worker's binary.
+fn worker(args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_spacegoat-worker"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
 /// A request to the model process through the endpoint the supervisor hands out, with or without its key.
 fn get(supervisor: &Supervisor, path: &str, with_key: bool) -> u16 {
     let endpoint = supervisor.endpoint().expect("an endpoint while ready");
-    let client = endpoint.client().unwrap();
+    let client = endpoint.client(Duration::from_secs(5)).unwrap();
     let mut request = client.get(endpoint.url(path));
     if with_key {
         request = request.header(reqwest::header::AUTHORIZATION, endpoint.authorization());
@@ -290,6 +306,15 @@ fn the_model_process_listens_only_on_its_socket_and_takes_a_fresh_key_from_its_e
     assert_eq!(get(&supervisor, "/v1/models", true), 200);
     assert_eq!(get(&supervisor, "/v1/models", false), 401);
     assert!(!format!("{:?}", supervisor.status()).contains(&key));
+
+    // `status`, run while the process is up, takes the state directory with `bin/` and the socket in it, says why
+    // the binary this build pins would not run, and shows no key.
+    let shown = worker(&["status", "--state-dir", setup.state.to_str().unwrap()]);
+    assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
+    let out = String::from_utf8(shown.stdout).unwrap();
+    assert!(!out.contains(&key));
+    let value: Value = serde_json::from_str(&out).unwrap();
+    assert!(value["modelProcess"].is_string(), "{out}");
 
     // Stopped: the child is gone with its socket, and the next start has another key.
     let pid = first["pid"].as_u64().unwrap();
@@ -523,4 +548,42 @@ fn a_crashed_model_process_is_started_again_after_a_growing_back_off() {
     let count = starts(&setup.records).len();
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(starts(&setup.records).len(), count);
+}
+
+#[test]
+fn leave_removes_a_socket_left_behind_and_keeps_the_binary() {
+    let setup = setup(serde_json::json!({}));
+    let socket = setup.state.join(SOCKET_FILE);
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    assert!(std::fs::symlink_metadata(&socket).is_ok());
+    let left = worker(&["leave", "--state-dir", setup.state.to_str().unwrap(), "--yes"]);
+    assert!(left.status.success(), "{}", String::from_utf8_lossy(&left.stderr));
+    assert!(std::fs::symlink_metadata(&socket).is_err());
+    assert!(setup.state.join(BIN_DIR).join(SERVER_FILE).is_file());
+
+    // A file of another kind at the socket's name is a person's to look at: `leave` stops there.
+    std::fs::write(&socket, b"not a socket").unwrap();
+    let left = worker(&["leave", "--state-dir", setup.state.to_str().unwrap(), "--yes"]);
+    assert!(!left.status.success());
+    assert!(String::from_utf8_lossy(&left.stderr).contains("is not a socket"));
+    assert!(socket.is_file());
+}
+
+#[test]
+fn a_state_directory_too_deep_for_a_socket_is_refused_in_plain_words() {
+    let setup = setup(serde_json::json!({}));
+    let deep = setup.state.join("d".repeat(120));
+    let refused = Supervisor::start(
+        &deep,
+        &setup.pin,
+        setup.model.clone(),
+        1,
+        budget(8 * GIB, 0),
+        readings(10, 10 * GIB),
+        fast(),
+    )
+    .expect_err("refused");
+    assert!(matches!(refused, NotStartable::SocketPathTooLong { .. }), "{refused:?}");
+    assert!(refused.to_string().contains("shorter path"), "{refused}");
+    assert!(starts(&setup.records).is_empty());
 }
