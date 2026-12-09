@@ -708,15 +708,15 @@ fn run_worker(state_dir: &Path, options: &Options, signals: bool, stderr: &mut d
     {
         return could_not_start(stderr, error);
     }
+    // Set by every SIGTERM and SIGINT; `watch_second_signal` counts them.
+    let signal_hit = Arc::new(AtomicBool::new(false));
     if signals {
-        // The first signal sets the flag: the relay connection closes, the model process is stopped and the worker
-        // exits 0. A second signal exits at once (status 1), as `enroll` does: the shutdown is registered first, so
-        // it is armed only once the flag is set. A model process running then is left behind; the next `run` or
-        // `leave` finds it by `llama.pid` and its socket and names it instead of starting another.
+        // The first signal sets the stop flag: the relay connection closes, the model process is stopped and the
+        // worker exits 0. A second signal kills the model process and exits at once (status 1), as `enroll` exits
+        // on its second: no model process is left behind by the documented way to stop.
         for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
-            let registered =
-                signal_hook::flag::register_conditional_shutdown(signal, i32::from(EXIT_FAILED), Arc::clone(stop))
-                    .and_then(|_| signal_hook::flag::register(signal, Arc::clone(stop)));
+            let registered = signal_hook::flag::register(signal, Arc::clone(stop))
+                .and_then(|_| signal_hook::flag::register(signal, Arc::clone(&signal_hit)));
             if let Err(error) = registered {
                 return failed(stderr, format!("cannot handle signals: {error}"));
             }
@@ -733,6 +733,21 @@ fn run_worker(state_dir: &Path, options: &Options, signals: bool, stderr: &mut d
     };
     let no_list = catalog.as_ref().err().cloned();
     let engine = Arc::new(engine::Engine::new(state_dir, settings.clone(), catalog, clock));
+    let run_done = Arc::new(AtomicBool::new(false));
+    if signals {
+        let (hit, done, engine) = (Arc::clone(&signal_hit), Arc::clone(&run_done), Arc::clone(&engine));
+        let watch = std::thread::Builder::new().name("signals".to_owned()).spawn(move || {
+            watch_second_signal(&hit, &done, || {
+                if let Some(pid) = engine.model_pid() {
+                    kill_at_once(pid);
+                }
+                std::process::exit(i32::from(EXIT_FAILED));
+            });
+        });
+        if let Err(error) = watch {
+            return failed(stderr, format!("cannot handle signals: {error}"));
+        }
+    }
     let pin = match &setup.pin {
         Some(pin) => Ok(pin.clone()),
         None => inference::Pin::embedded(),
@@ -851,6 +866,7 @@ fn run_worker(state_dir: &Path, options: &Options, signals: bool, stderr: &mut d
             .join()
             .map_err(|_| "the relay thread ended unexpectedly".to_owned())
     });
+    run_done.store(true, Ordering::Relaxed);
     let ended = match ended {
         Ok(ended) => ended,
         Err(why) => return failed(stderr, why),
@@ -873,6 +889,50 @@ fn run_worker(state_dir: &Path, options: &Options, signals: bool, stderr: &mut d
             "revoked: the relay says the panel no longer lists this worker as active; it stopped and takes no more \
              work. `spacegoat-worker leave` deletes its key; enroll again to pair it anew",
         ),
+    }
+}
+
+/// How often the second-signal watch looks at its flags.
+const SIGNAL_POLL: Duration = Duration::from_millis(10);
+/// The longest the second signal waits for `/bin/kill` before it exits anyway.
+const KILL_WAIT: Duration = Duration::from_millis(300);
+
+/// Call `on_second` once a second signal has come (`hit` is set by every signal; the first is taken here and the
+/// stop flag does the rest), or return once `done` is set. Two signals that come within `SIGNAL_POLL` of each other
+/// count as one.
+fn watch_second_signal(hit: &AtomicBool, done: &AtomicBool, on_second: impl FnOnce()) {
+    let mut seen = 0u32;
+    while !done.load(Ordering::Relaxed) {
+        if hit.swap(false, Ordering::SeqCst) {
+            seen = seen.saturating_add(1);
+            if seen >= 2 {
+                on_second();
+                return;
+            }
+        }
+        std::thread::sleep(SIGNAL_POLL);
+    }
+}
+
+/// SIGKILL to process `pid`, through `/bin/kill` (sending a signal directly would need `unsafe`), best effort, waiting
+/// for it at most `KILL_WAIT`.
+fn kill_at_once(pid: u32) {
+    let Ok(mut kill) = std::process::Command::new("/bin/kill")
+        .args(["-KILL", &pid.to_string()])
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let until = std::time::Instant::now() + KILL_WAIT;
+    while std::time::Instant::now() < until {
+        if !matches!(kill.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(SIGNAL_POLL);
     }
 }
 
@@ -1225,5 +1285,40 @@ mod tests {
         assert!(parsed(&["pause", "--off=1"]).is_err());
         assert!(parsed(&["run", "--state-dir", "a", "--state-dir", "b"]).is_err());
         assert!(parsed(&["leave", "extra"]).is_err());
+    }
+
+    #[test]
+    fn the_second_signal_is_told_apart_from_the_first_and_the_watch_ends_when_run_does() {
+        let (hit, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let called = Arc::new(AtomicBool::new(false));
+        let watch = {
+            let (hit, done, called) = (Arc::clone(&hit), Arc::clone(&done), Arc::clone(&called));
+            std::thread::spawn(move || watch_second_signal(&hit, &done, || called.store(true, Ordering::SeqCst)))
+        };
+        hit.store(true, Ordering::SeqCst);
+        std::thread::sleep(SIGNAL_POLL * 10);
+        assert!(!called.load(Ordering::SeqCst), "the first signal is not the second");
+        hit.store(true, Ordering::SeqCst);
+        let _ = watch.join();
+        assert!(called.load(Ordering::SeqCst));
+
+        // A run that ends by itself ends the watch without calling.
+        let (hit, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(true)));
+        let mut called = false;
+        watch_second_signal(&hit, &done, || called = true);
+        assert!(!called);
+    }
+
+    #[test]
+    fn the_model_process_is_killed_at_once_on_the_second_signal() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap_or_else(|_| unreachable!("/bin/sleep runs"));
+        let began = std::time::Instant::now();
+        kill_at_once(child.id());
+        assert!(began.elapsed() < Duration::from_secs(1));
+        let status = child.wait().ok();
+        assert!(status.is_some_and(|status| !status.success()), "{status:?}");
     }
 }

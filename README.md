@@ -59,7 +59,7 @@ Then, as the user that will run it:
    In the panel, register the fingerprint first, then type the pairing code and confirm; `enroll` asks the panel every 10 seconds until it is paired.
 2. Put a `llama-server` binary at `bin/llama-server` in the worker's state directory (see [Its files](#its-files)).
    The `bin` directory must belong to that user and not be writable by others, and the file's SHA-256 must be the one [`worker/build/llama-server.pin`](worker/build/llama-server.pin) names for the platform; any other file is never started.
-3. `spacegoat-worker run` connects to the relay and works until it is stopped (SIGTERM or SIGINT; a second signal ends it at once), drained, or revoked.
+3. `spacegoat-worker run` connects to the relay and works until it is stopped (SIGTERM or SIGINT; a second signal stops the model process and ends it at once), drained, or revoked.
    `spacegoat-worker status` prints where it stands.
 
 ### What it shares and what it sees
