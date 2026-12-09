@@ -55,7 +55,9 @@ Its rules, its answers and what the worker does with each are those of the displ
 
 - the path is `/api/ops/workers/enroll` and the principal is `worker-enroll`;
 - the `enrolled` answer is `200 {"status":"enrolled","workerId":"<uuid>"}`; the worker stores the id before it uses it;
-- `403 {"error":"not_admitted"}` means that no member of a company has registered this key's fingerprint in the panel yet: the request opens nothing and holds no code. Registering the fingerprint comes first, typing the pairing code second. The worker says this once, keeps its code, and asks again every 10 seconds, as while `pending`, without a growing wait (a display device waits as for `503` here; device.md section 3);
+- `403 {"error":"not_admitted"}` means that no member of a company has registered this key's fingerprint in the panel yet: the request opens nothing and holds no code.
+  Registering the fingerprint comes first, typing the pairing code second.
+  The worker says this once, keeps its code, and asks again every 10 seconds, as while `pending`, without a growing wait (a display device waits as for `503` here; device.md section 3);
 - a worker never sets the clock of the computer it runs on: on a `401` it tries once more, and after a second `401` in a row it says it is refused and asks again every 5 minutes; a wrong clock is for its owner to set.
 
 A `401` is the same for a wrong clock, a malformed request, a key reported lost or stolen in either product and a key that is active as a display device (section 2); the worker cannot tell them apart.
