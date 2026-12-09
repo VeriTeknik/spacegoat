@@ -184,7 +184,7 @@ While a connected worker has sent no `ready`, the relay reports nothing about it
 `slots` 0 means the worker stays connected and takes no job.
 A worker sends it when it must stop taking work but can stay connected: its owner paused it, its model list expired or no longer selects the model, its model is not loaded or not ready, or its model process is over its memory budget.
 It then repeats the `model` and `ctx` of its last `ready` on the connection.
-A worker that is paused when it connects, or connects again while paused, sends `ready` with `slots` 0 and the `model` and `ctx` of the model it has loaded, so that it shows as paused rather than as not connected; with no model loaded it sends no `ready`.
+A worker that is paused when it connects, or connects again while paused, sends `ready` with `slots` 0 and the `model` and `ctx` of the model it has loaded and ready, so that it shows as paused rather than as not connected; with no model loaded and ready it sends no `ready`.
 In every other case `ready` with `slots` 0 is sent only after a `ready` on the connection.
 When it can work again it sends `ready` with its real `slots`, naming the model loaded then.
 `slots` 0 is not `drain`: a worker that drains is leaving and will close the connection.

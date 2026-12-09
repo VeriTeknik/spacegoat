@@ -209,7 +209,15 @@ async fn a_standard_error_that_blocks_holds_up_neither_pong_nor_jobs() {
     let mut conn = relay.accept().await;
     conn.handshake(&setup.public_key()).await;
     conn.ready().await;
-    // Nobody reads the worker's standard error any more: every write to it waits.
+    // Nobody reads the worker's standard error any more: every write to it waits. The guard lets writes through
+    // again however the test ends, so a failure fails instead of hanging on the worker's thread.
+    struct Release(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _release = Release(std::sync::Arc::clone(&running.err.1));
     running.err.1.store(true, std::sync::atomic::Ordering::SeqCst);
     for n in 1..=3 {
         conn.send(json!({"t": "ping"})).await;
