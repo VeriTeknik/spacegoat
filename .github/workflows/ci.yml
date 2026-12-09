@@ -341,8 +341,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       # The tests include the relay and job loop (tests/relay.rs) and, against the worker run as its own process,
-      # no_listen (it reads /proc on Linux and lsof on macOS) and no_content_log.
-      - run: cargo test --locked
+      # no_listen (it reads /proc on Linux, lsof and netstat on macOS) and no_content_log. Every test target runs
+      # even after one fails, so one run shows every failure.
+      - run: cargo test --locked --no-fail-fast
       # The worker is a crate of its own, not a workspace member: building and testing it must leave the hub's and the
       # display core's files as they were checked out, the hub's Cargo.lock included. A changed, deleted or new file
       # under either fails the job. Run from the repository root, where the pathspecs mean those directories. What a
