@@ -29,7 +29,14 @@
 //!   loading the model a second time. The worker never kills a process it did not start in this run: a recorded id
 //!   may belong to another process by now. When it exits on its own, it is started again after a
 //!   back-off of 10 s doubling to 5 min, with at most a quarter added at random, as the relay connection is; the
-//!   back-off starts from 10 s again once a process has been ready for 5 min.
+//!   back-off starts from 10 s again once a process has been ready for 5 min. A process left by a killed worker is
+//!   found only while it answers on its socket: one that has not bound it yet, or whose socket was removed by hand,
+//!   goes unnoticed, and the next start loads the model a second time beside it.
+//! - **Once ready** it is asked `GET /health` every 30 s, with 10 s to answer; three misses in a row (a process that
+//!   is alive but no longer answers) count as a crash: readiness is withdrawn, the process is killed and started
+//!   again after the back-off. Several misses are needed so that a server busy with a long answer is not killed
+//!   mid-job. That a real llama-server answers `/health` within that time while it generates is not measured here
+//!   (A3).
 //! - **Memory** (`budget`). Over the budget its readiness is withdrawn and the model is unloaded (the process
 //!   stopped), and it is not started again: the same model in the same budget would only grow there again. While
 //!   its memory cannot be read it is not ready. While the system's free memory is under the floor, no job is
@@ -492,6 +499,19 @@ impl Endpoint {
             .build()
             .map_err(|_| "the client for the model process cannot be built".to_owned())
     }
+
+    /// The same, async, for a job (`jobs`): `stall` bounds connecting and each read of the answer, not its length.
+    /// A job is cancelled by dropping its future, which drops the response and closes the connection at once.
+    pub fn async_client(&self, stall: Duration) -> Result<reqwest::Client, String> {
+        reqwest::Client::builder()
+            .unix_socket(self.socket.clone())
+            .connect_timeout(stall.min(Duration::from_secs(10)))
+            .read_timeout(stall)
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .map_err(|_| "the client for the model process cannot be built".to_owned())
+    }
 }
 
 /// A fresh key: 32 random bytes as 64 lowercase hex digits.
@@ -519,7 +539,14 @@ pub struct Timing {
     pub backoff_cap: Duration,
     /// How long a process must have been ready for the back-off to start from `backoff_base` again.
     pub stable: Duration,
+    /// Once ready, how often `/health` is asked.
+    pub watch_every: Duration,
+    /// Once ready, how long `/health` may take; `WATCH_MISSES` misses in a row count as a crash.
+    pub watch_timeout: Duration,
 }
+
+/// Unanswered `/health` requests in a row, once ready, that count as a crash.
+pub const WATCH_MISSES: u32 = 3;
 
 impl Timing {
     pub const fn contract() -> Self {
@@ -530,9 +557,19 @@ impl Timing {
             backoff_base: Duration::from_secs(10),
             backoff_cap: Duration::from_secs(5 * 60),
             stable: Duration::from_secs(5 * 60),
+            watch_every: Duration::from_secs(30),
+            watch_timeout: Duration::from_secs(10),
         }
     }
+}
 
+impl Default for Timing {
+    fn default() -> Self {
+        Self::contract()
+    }
+}
+
+impl Timing {
     /// The back-off after `failures` crashes in a row before this one (0 for the first): the base, doubled that many
     /// times, at most the cap. The random addition (`with_jitter`) comes on top.
     pub fn backoff(&self, failures: u32) -> Duration {
@@ -801,7 +838,7 @@ impl Supervisor {
     }
 
     /// Stop the model process (unload the model) and wait for it; nothing is started again.
-    pub fn stop(self) {
+    pub fn stop(&self) {
         self.shutdown();
     }
 
@@ -940,6 +977,8 @@ fn run_once(shared: &Shared, plan: &Plan, binary: &VerifiedBinary, model_path: &
     });
     let started = Instant::now();
     let mut ready_since: Option<Instant> = None;
+    let mut watched = Instant::now();
+    let mut misses: u32 = 0;
     let outcome = loop {
         if shared.stopping() {
             break Outcome::Stopped;
@@ -964,9 +1003,24 @@ fn run_once(shared: &Shared, plan: &Plan, binary: &VerifiedBinary, model_path: &
             Ok(_) => true,
             Err(_) => false,
         };
+        if ready_since.is_some() && watched.elapsed() >= plan.timing.watch_every {
+            watched = Instant::now();
+            if healthy(&plan.socket, plan.timing.watch_timeout) {
+                misses = 0;
+            } else {
+                misses = misses.saturating_add(1);
+                if misses >= WATCH_MISSES {
+                    break Outcome::Failed {
+                        why: format!("the model process stopped answering ({WATCH_MISSES} health checks in a row)"),
+                        stable: ready_since.is_some_and(|since| since.elapsed() >= plan.timing.stable),
+                    };
+                }
+            }
+        }
         if ready_since.is_none() {
             if healthy(&plan.socket, plan.timing.health_timeout) {
                 ready_since = Some(Instant::now());
+                watched = Instant::now();
             } else if started.elapsed() >= plan.timing.load_timeout {
                 break Outcome::Failed {
                     why: format!(
@@ -1027,12 +1081,43 @@ fn check_socket_name(state_dir: &Path) -> Result<(), NotStartable> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(io_error(&format!("{} cannot be read", path.display()), &error)),
         Ok(meta) if !meta.file_type().is_socket() => Err(NotStartable::SocketNameTaken { path }),
-        Ok(_) => match UnixStream::connect(&path) {
-            Ok(_) => Err(NotStartable::LeftRunning {
+        Ok(_) => match probe(&path, PROBE_DEADLINE) {
+            // Nothing listens: a leftover. Anything else (an answer, or no word within the deadline) is a process
+            // that may still be there, and the socket is never unlinked under it.
+            Probe::Refused => Ok(()),
+            Probe::Answered | Probe::NoWord => Err(NotStartable::LeftRunning {
                 pid: recorded_pid(state_dir),
             }),
-            Err(_) => Ok(()),
         },
+    }
+}
+
+/// How long a connect to a socket left at the socket's name may take.
+const PROBE_DEADLINE: Duration = Duration::from_secs(2);
+
+enum Probe {
+    Answered,
+    Refused,
+    NoWord,
+}
+
+/// Connect to `path` on a helper thread and wait at most `deadline` for the result: a connect to a Unix socket whose
+/// queue is full can block. A thread that does not finish in time is left to end on its own.
+fn probe(path: &Path, deadline: Duration) -> Probe {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let path = path.to_path_buf();
+    let spawned = std::thread::Builder::new()
+        .name("socket-probe".to_owned())
+        .spawn(move || {
+            let _ = sender.send(UnixStream::connect(&path).is_ok());
+        });
+    if spawned.is_err() {
+        return Probe::NoWord;
+    }
+    match receiver.recv_timeout(deadline) {
+        Ok(true) => Probe::Answered,
+        Ok(false) => Probe::Refused,
+        Err(_) => Probe::NoWord,
     }
 }
 

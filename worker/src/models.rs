@@ -212,11 +212,13 @@ impl TrustRoot {
 /// | `trustedListKey` | `ed25519:` and the 32-byte public key in base64url without padding | the embedded key |
 /// | `memoryBudgetBytes` | a positive integer | `DEFAULT_MEMORY_BUDGET` (8 GiB) |
 /// | `diskQuotaBytes` | a positive integer | `DEFAULT_DISK_QUOTA` (32 GiB) |
+/// | `freeMemoryFloorBytes` | a positive integer: no job is taken while the system has less memory free | `budget::DEFAULT_FREE_MEMORY_FLOOR` (1 GiB) |
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub trusted_list_key: Option<VerifyingKey>,
     pub memory_budget: u64,
     pub disk_quota: u64,
+    pub free_memory_floor: u64,
 }
 
 impl Default for Settings {
@@ -225,6 +227,7 @@ impl Default for Settings {
             trusted_list_key: None,
             memory_budget: DEFAULT_MEMORY_BUDGET,
             disk_quota: DEFAULT_DISK_QUOTA,
+            free_memory_floor: crate::budget::DEFAULT_FREE_MEMORY_FLOOR,
         }
     }
 }
@@ -257,7 +260,9 @@ impl Settings {
                 None => Ok(None),
                 Some(value) => match value.as_u64() {
                     Some(n) if n > 0 && n <= MAX_SAFE_INTEGER => Ok(Some(n)),
-                    _ => Err(error("memoryBudgetBytes and diskQuotaBytes are positive integers")),
+                    _ => Err(error(
+                        "memoryBudgetBytes, diskQuotaBytes and freeMemoryFloorBytes are positive integers",
+                    )),
                 },
             }
         };
@@ -266,6 +271,9 @@ impl Settings {
         }
         if let Some(n) = positive("diskQuotaBytes")? {
             settings.disk_quota = n;
+        }
+        if let Some(n) = positive("freeMemoryFloorBytes")? {
+            settings.free_memory_floor = n;
         }
         Ok(settings)
     }

@@ -14,8 +14,10 @@
 //!   a person there confirms, and records the `workerId` it is given (`worker.id`). It holds the state directory's
 //!   lock while it waits. A worker that is paired already is not paired again. SIGTERM or SIGINT stop the waiting
 //!   (exit 1): the key and the consent stay, and `enroll` again pairs the same key under a new code.
-//! - `run`: holds the lock and waits for SIGTERM or SIGINT (exit 0). It refuses a worker that is not enrolled, or
-//!   whose consent is to another text.
+//! - `run`: holds the lock, keeps the model list and the model process current (`engine`) and works for the relay
+//!   (`relay`, `jobs`) until SIGTERM or SIGINT (exit 0), until a `drain` asked of it is done (exit 0), or until the
+//!   relay says the worker is revoked (exit 1). It refuses a worker that is not enrolled, not paired, or whose consent
+//!   is to another text.
 //! - `status`: prints the state as JSON (see `status`); it changes nothing.
 //! - `pause [--off]`, `drain [--off]`: leave (or remove) the marker the running worker reads (`config` module).
 //! - `leave [--yes]`: asks, then deletes the key, the worker id, the downloaded models, the model list and the highest
@@ -23,8 +25,9 @@
 //!   the panel lists the worker until it is revoked there.
 //!
 //! Exit codes, decided in one place: 0 success; 1 the command ran and did not do it (no consent given, pairing
-//! stopped before the panel confirmed, `leave` not confirmed, a file it could not write); 2 it could not start (usage, the state directory or a file of the worker's
-//! own in it, another worker holding the lock, a worker that is not enrolled). The private key is never printed, nor
+//! stopped before the panel confirmed, `leave` not confirmed, a file it could not write, a worker the relay says is
+//! revoked); 2 it could not start (usage, the state directory or a file of the worker's own in it, another worker
+//! holding the lock, a worker that is not enrolled or not paired). The private key is never printed, nor
 //! the content of any file.
 
 use std::ffi::OsString;
@@ -45,6 +48,7 @@ use crate::statedir::{
     self, Access, CONFIG_FILE, CONSENT_FILE, CONTROL_FILE, ID_FILE, KEY_FILE, LIST_FILE, LIST_REFUSAL_FILE,
     LIST_SEQ_FILE, MODELS_DIR, StateDirError,
 };
+use crate::{budget, engine, relay};
 
 pub const USAGE: &str = "usage: spacegoat-worker [-h] [--version] {enroll,run,status,pause,drain,leave} ...
 
@@ -52,7 +56,8 @@ commands:
   enroll --base-url URL --relay URL [--accept-consent VERSION]
                     agree to what the worker shares, make its key, record where it connects
                     and pair it with the panel
-  run               work until stopped (SIGTERM or SIGINT)
+  run               work for the relay until stopped (SIGTERM or SIGINT), until a drain is done,
+                    or until the relay says this worker is revoked (exit status 1)
   status            print where the worker stands, as JSON
   pause [--off]     ask the running worker to take no new job (--off: take jobs again)
   drain [--off]     ask it to finish its open jobs and stop (--off: withdraw the request)
@@ -73,6 +78,35 @@ pub const EXIT_USAGE: u8 = 2;
 
 /// How often `run` looks at the stop flag.
 const STOP_POLL: Duration = Duration::from_millis(100);
+
+/// What `run` is started with besides the contract's values: tests give their own model process pin, memory readings,
+/// clock and shorter waits. The binary uses `Default`: the embedded pin, the system's memory and clock, the contract's
+/// waits.
+#[derive(Clone, Default)]
+pub struct RunSetup {
+    /// The pin the model process's binary is checked against; `None` is `inference::Pin::embedded()`.
+    pub pin: Option<inference::Pin>,
+    /// Where memory is read; `None` is `budget::SystemMemory`.
+    pub memory: Option<Arc<dyn budget::MemoryReader>>,
+    /// The clock the model list is judged with; `None` is the system's.
+    pub clock: Option<engine::Clock>,
+    pub relay: relay::Timing,
+    pub model_process: inference::Timing,
+    pub downloads: models::Limits,
+    pub manager: engine::ManagerTiming,
+}
+
+impl std::fmt::Debug for RunSetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunSetup")
+            .field("pin", &self.pin)
+            .field("relay", &self.relay)
+            .field("model_process", &self.model_process)
+            .field("downloads", &self.downloads)
+            .field("manager", &self.manager)
+            .finish_non_exhaustive()
+    }
+}
 
 /// How a command line is run: by the binary (`run`), or by a test or an embedding program (`run_with`).
 #[derive(Debug, Clone)]
@@ -97,6 +131,9 @@ pub struct Options {
     /// without an official key takes only lists signed with a `trustedListKey` from `config.json`.
     #[doc(hidden)]
     pub trust_test_list_key: bool,
+    /// What `run` is started with (`RunSetup`); the binary uses the default.
+    #[doc(hidden)]
+    pub run: RunSetup,
 }
 
 impl Default for Options {
@@ -107,6 +144,7 @@ impl Default for Options {
             allow_loopback_http: false,
             pairing: Pairing::default(),
             trust_test_list_key: false,
+            run: RunSetup::default(),
         }
     }
 }
@@ -119,6 +157,19 @@ pub fn run(
     stderr: &mut dyn Write,
 ) -> u8 {
     execute(args, stdin, stdout, stderr, Options::default(), true)
+}
+
+/// The same with the given options and with SIGTERM and SIGINT handlers: for a test program that runs the worker as
+/// its own process (`examples/test-worker.rs`).
+#[doc(hidden)]
+pub fn run_with_signals(
+    args: impl IntoIterator<Item = OsString>,
+    stdin: &mut dyn BufRead,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    options: Options,
+) -> u8 {
+    execute(args, stdin, stdout, stderr, options, true)
 }
 
 /// The same without signal handlers: `run` stops when `options.stop` is set.
@@ -218,7 +269,7 @@ fn execute(
             };
             enroll(&request, stdin, stdout, stderr)
         }
-        Command::Run { state_dir } => run_worker(&state_dir, owner, &options.stop, signals, stderr),
+        Command::Run { state_dir } => run_worker(&state_dir, &options, signals, stderr),
         Command::Status { state_dir } => status(&state_dir, owner, options.trust_test_list_key, stdout, stderr),
         Command::Control { state_dir, mode, off } => control(&state_dir, mode, off, owner, stdout, stderr),
         Command::Leave { state_dir, yes } => leave(&state_dir, yes, owner, stdin, stdout, stderr),
@@ -569,13 +620,8 @@ fn address_change_refusal(state_dir: &Path, config: &Config) -> Option<String> {
     }
 }
 
-fn run_worker(
-    state_dir: &Path,
-    owner: Option<u32>,
-    stop: &Arc<AtomicBool>,
-    signals: bool,
-    stderr: &mut dyn Write,
-) -> u8 {
+fn run_worker(state_dir: &Path, options: &Options, signals: bool, stderr: &mut dyn Write) -> u8 {
+    let (owner, stop) = (options.expected_owner, &options.stop);
     if let Err(error) = statedir::check(state_dir, Access::Write, owner) {
         return could_not_start(stderr, error);
     }
@@ -603,10 +649,48 @@ fn run_worker(
         Err(KeyStoreError::NoKey(_)) => return could_not_start(stderr, not_enrolled("not enrolled: no key")),
         Err(error) => return could_not_start(stderr, error),
     };
-    match Config::read(&state_dir.join(CONFIG_FILE)) {
-        Ok(Some(_)) => {}
+    let config = match Config::read(&state_dir.join(CONFIG_FILE)) {
+        Ok(Some(config)) => config,
         Ok(None) => return could_not_start(stderr, not_enrolled("not enrolled: no addresses are recorded")),
         Err(error) => return could_not_start(stderr, error),
+    };
+    let worker_id = match config::read_worker_id(&state_dir.join(ID_FILE)) {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            return could_not_start(
+                stderr,
+                not_enrolled("not paired: the panel has not confirmed this worker"),
+            );
+        }
+        Err(error) => return could_not_start(stderr, error),
+    };
+    // The relay client is the guard against plain ws: `config.json` is read with the loopback allowance.
+    let dial = match relay::Dial::of(&config.relay, options.allow_loopback_http) {
+        Ok(dial) => dial,
+        Err(why) => return could_not_start(stderr, format!("{CONFIG_FILE}: {why}")),
+    };
+    let settings = match models::Settings::read(&state_dir.join(CONFIG_FILE)) {
+        Ok(settings) => settings,
+        Err(error) => return could_not_start(stderr, error),
+    };
+    // Under the lock: made 0700 if missing, refused if it is a link, another's or open to others, swept.
+    let models_dir = match models::ModelsDir::prepare(state_dir) {
+        Ok(dir) => dir,
+        Err(error) => return could_not_start(stderr, format!("{MODELS_DIR}: {error}")),
+    };
+    let catalog = match models::TrustRoot::resolve(&settings, options.trust_test_list_key) {
+        Ok(root) => match models::Catalog::open(state_dir, root) {
+            Ok(catalog) => Ok(catalog),
+            Err(error) => return could_not_start(stderr, error),
+        },
+        Err(why) => Err(why.to_string()),
+    };
+    // A drain asked of a worker that was not running is not this run's: it is withdrawn, and the worker runs.
+    let control_path = state_dir.join(CONTROL_FILE);
+    if matches!(config::read_control(&control_path), Ok(Some(Mode::Drain)))
+        && let Err(error) = config::remove_control(&control_path)
+    {
+        return could_not_start(stderr, error);
     }
     if signals {
         for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
@@ -615,19 +699,126 @@ fn run_worker(
             }
         }
     }
+    let setup = &options.run;
+    let clock = setup.clock.clone().unwrap_or_else(engine::system_clock);
+    let client = match &catalog {
+        Ok(_) => match models::ModelClient::new(&config.base_url, options.allow_loopback_http, setup.downloads) {
+            Ok(client) => Some(client),
+            Err(why) => return could_not_start(stderr, why),
+        },
+        Err(_) => None,
+    };
+    let no_list = catalog.as_ref().err().cloned();
+    let engine = Arc::new(engine::Engine::new(state_dir, settings.clone(), catalog, clock));
+    let pin = match &setup.pin {
+        Some(pin) => Ok(pin.clone()),
+        None => inference::Pin::embedded(),
+    };
+    let reader: Arc<dyn budget::MemoryReader> = setup.memory.clone().unwrap_or_else(|| Arc::new(budget::SystemMemory));
+    let budget = budget::Budget {
+        memory_bytes: settings.memory_budget,
+        free_floor_bytes: settings.free_memory_floor,
+    };
+    let (process_timing, starter_dir) = (setup.model_process, state_dir.to_path_buf());
+    let starter: engine::Starter = Box::new(move |model| {
+        let pin = pin
+            .as_ref()
+            .map_err(|why| inference::NotStartable::PinUnreadable(why.to_string()))?;
+        // One job at a time in this version (`ready.slots` 1).
+        inference::Supervisor::start(&starter_dir, pin, model, 1, budget, Arc::clone(&reader), process_timing)
+    });
+    let (log, mut lines) = relay::Log::new();
+    let halt = Arc::new(AtomicBool::new(false));
+    let manager = engine::Manager {
+        engine: Arc::clone(&engine),
+        client,
+        key: key.clone(),
+        worker_id: worker_id.clone(),
+        models: models_dir,
+        starter,
+        timing: setup.manager,
+        log: log.clone(),
+        stop: Arc::clone(&halt),
+    };
+    let manager = match std::thread::Builder::new()
+        .name("models".to_owned())
+        .spawn(move || manager.run())
+    {
+        Ok(thread) => thread,
+        Err(error) => return failed(stderr, format!("the model thread cannot be started: {error}")),
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            halt.store(true, Ordering::Relaxed);
+            let _ = manager.join();
+            return failed(stderr, format!("the worker's runtime cannot be started: {error}"));
+        }
+    };
     // The line a supervisor (and the tests) wait for: the lock is held from here on.
     let _ = writeln!(
         stderr,
-        "running: {} {}; waiting for a signal (this version does not connect yet)",
+        "running: {} {} as worker {worker_id}; relay {}",
         keystore::KEY_ID,
-        keystore::public_key_text(&key)
+        keystore::public_key_text(&key),
+        config.relay
     );
-    let _ = stderr.flush();
-    while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(STOP_POLL);
+    if let Some(why) = no_list {
+        let _ = writeln!(stderr, "models: {why}");
     }
-    let _ = writeln!(stderr, "stopped");
-    EXIT_OK
+    let _ = stderr.flush();
+    let context = relay::Context {
+        dial,
+        worker_id,
+        key,
+        engine: Arc::clone(&engine),
+        timing: setup.relay,
+        log,
+        stop: Arc::clone(stop),
+    };
+    let ended = runtime.block_on(async {
+        let serve = relay::serve(&context);
+        tokio::pin!(serve);
+        loop {
+            tokio::select! {
+                ended = &mut serve => break ended,
+                line = lines.recv() => if let Some(line) = line {
+                    let _ = writeln!(stderr, "{line}");
+                    let _ = stderr.flush();
+                },
+                () = tokio::time::sleep(STOP_POLL) => if stop.load(Ordering::Relaxed) {
+                    halt.store(true, Ordering::Relaxed);
+                },
+            }
+        }
+    });
+    // The relay connection is closed; the model process is stopped by the manager on its way out.
+    halt.store(true, Ordering::Relaxed);
+    drop(runtime);
+    let _ = manager.join();
+    drop(context);
+    while let Ok(line) = lines.try_recv() {
+        let _ = writeln!(stderr, "{line}");
+    }
+    match ended {
+        relay::Ended::Stopped => {
+            let _ = writeln!(stderr, "stopped");
+            EXIT_OK
+        }
+        relay::Ended::Drained => {
+            // The drain asked of this run is done: its marker goes with it.
+            if let Err(error) = config::remove_control(&control_path) {
+                let _ = writeln!(stderr, "drained; the marker could not be removed: {error}");
+            }
+            let _ = writeln!(stderr, "drained: stopped");
+            EXIT_OK
+        }
+        relay::Ended::Revoked => failed(
+            stderr,
+            "revoked: the relay says the panel no longer lists this worker as active; it stopped and takes no more \
+             work. `spacegoat-worker leave` deletes its key; enroll again to pair it anew",
+        ),
+    }
 }
 
 /// `status` prints one JSON object, these fields in this order:

@@ -167,6 +167,8 @@ fn fast() -> Timing {
         backoff_base: Duration::from_millis(200),
         backoff_cap: Duration::from_millis(800),
         stable: Duration::from_secs(60),
+        watch_every: Duration::from_millis(200),
+        watch_timeout: Duration::from_millis(500),
     }
 }
 

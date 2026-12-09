@@ -506,11 +506,17 @@ fn run_refuses_a_consent_of_another_text_version_with_exit_2() {
     assert!(ran.err.contains("enroll"), "{}", ran.err);
 }
 
-/// The real binary running `run` on `state`, once it says it holds the lock.
+/// The real binary running `run` on `state`, once it says it holds the lock. The worker is paired first (`run` needs
+/// a worker id); its relay (`wss://relay.example`, a reserved name) is never reached, and it connects again and again
+/// until stopped.
 struct Running(Child);
 
 impl Running {
     fn start(state: &Path) -> Self {
+        if !state.join("worker.id").exists() {
+            std::fs::write(state.join("worker.id"), "00000000-0000-4000-8000-0000000000c2\n").unwrap();
+            std::fs::set_permissions(state.join("worker.id"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         let mut child = Command::new(BINARY)
             .args(["run", "--state-dir", p(state)])
             .stdin(Stdio::null())

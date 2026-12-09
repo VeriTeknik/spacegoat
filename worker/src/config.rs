@@ -11,10 +11,10 @@
 //! written such addresses; what connects refuses plain `http` again unless it has it too (`enroll::Panel`).
 //!
 //! `control.json` is `{"version": 1, "mode": "pause" | "drain", "since": <UTC text>}`. It is a request the running
-//! worker reads (from the relay client on): `pause` takes no new job and keeps the connection; `drain` takes no new
-//! job, lets the open ones finish and then stops `run`. `pause --off` and `drain --off` remove the marker, and the
-//! worker that stopped after a drain removes it when it starts again. `run` in this version holds the lock and waits
-//! for a signal; it does not act on the marker yet.
+//! worker reads while it runs (`engine`, `relay`), without a restart: `pause` takes no new job and keeps the
+//! connection; `drain` takes no new job, lets the open one finish and then stops `run`. `pause --off` and `drain --off`
+//! remove the marker. The worker that stopped after a drain removes its marker; a drain marker found when `run`
+//! starts (asked of a worker that was not running) is removed then, and the worker runs.
 
 use std::fmt;
 use std::fs::OpenOptions;
@@ -31,7 +31,12 @@ pub const FORMAT_VERSION: u64 = 1;
 const MAX_FILE: u64 = 4096;
 
 /// The optional keys of `config.json` that `models::Settings` reads: set by hand, kept by `Config::write`.
-pub const MODEL_SETTINGS: [&str; 3] = ["trustedListKey", "memoryBudgetBytes", "diskQuotaBytes"];
+pub const MODEL_SETTINGS: [&str; 4] = [
+    "trustedListKey",
+    "memoryBudgetBytes",
+    "diskQuotaBytes",
+    "freeMemoryFloorBytes",
+];
 
 /// The hosts plain `http` and `ws` are allowed to.
 const LOCAL_HOSTS: [&str; 2] = ["127.0.0.1", "::1"];
