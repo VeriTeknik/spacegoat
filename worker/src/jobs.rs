@@ -11,7 +11,7 @@
 //!   written or put into an error. A job not admitted ends `refused`: nothing of it reached the model.
 //! - **The answer.** Each `data:` line of the event stream becomes one `chunk` whose `sse` is the text after `data:`
 //!   and its one space. `[DONE]` is not sent: it ends the job with `ok`. The usage is the last `usage` object a piece
-//!   carried (`prompt_tokens`, `completion_tokens`), 0/0 when none did.
+//!   carried (`prompt_tokens`, `completion_tokens`), each count at most 10,000,000, 0/0 when none did.
 //!   A stream that ends without `[DONE]`, an answer that is not `200`, silence over `stall`, or a piece that would
 //!   make a frame over 1 MiB, ends the job with `error`. A piece is never split: one line is one JSON value.
 //! - **Cancel.** The task running a job is dropped (`relay`), which drops the response and closes its connection
@@ -260,7 +260,10 @@ pub fn data_of(line: &[u8]) -> Option<&[u8]> {
     Some(rest.strip_prefix(b" ").unwrap_or(rest))
 }
 
-/// The usage a piece carries, as OpenAI names it.
+/// The largest token count a `job_close` carries (`spec/worker.md` section 5.6): a larger one is sent as this.
+pub const MAX_TOKEN_COUNT: u64 = 10_000_000;
+
+/// The usage a piece carries, as OpenAI names it, each count at most `MAX_TOKEN_COUNT`.
 pub fn usage_of(data: &str) -> Option<Usage> {
     // Only a piece that names it is parsed: most do not.
     if !data.contains("\"usage\"") {
@@ -269,8 +272,8 @@ pub fn usage_of(data: &str) -> Option<Usage> {
     let value: Value = serde_json::from_str(data).ok()?;
     let usage = value.get("usage")?;
     Some(Usage {
-        prompt: usage.get("prompt_tokens")?.as_u64()?,
-        completion: usage.get("completion_tokens")?.as_u64()?,
+        prompt: usage.get("prompt_tokens")?.as_u64()?.min(MAX_TOKEN_COUNT),
+        completion: usage.get("completion_tokens")?.as_u64()?.min(MAX_TOKEN_COUNT),
     })
 }
 
@@ -365,5 +368,14 @@ mod tests {
             usage_of(r#"{"usage":{"prompt_tokens":-1,"completion_tokens":3}}"#),
             None
         );
+        // A count past the contract's bound is sent as the bound.
+        assert_eq!(
+            usage_of(r#"{"usage":{"prompt_tokens":10000001,"completion_tokens":18446744073709551615}}"#),
+            Some(Usage {
+                prompt: MAX_TOKEN_COUNT,
+                completion: MAX_TOKEN_COUNT
+            })
+        );
+        assert_eq!(MAX_TOKEN_COUNT, 10_000_000);
     }
 }

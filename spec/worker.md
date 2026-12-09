@@ -226,10 +226,10 @@ It does not send the `[DONE]` line; the relay writes the end of the stream after
   - `cancelled`: after `cancel`;
   - `refused`: the worker did not take the job (section 5.4): it sent no `chunk` for it and no byte of it reached the model.
     The relay does not give a refused job to another worker, since every call of one lease goes to the one worker: it answers its caller `503` before the first byte of the answer, so that the caller falls back as it would with no worker ready.
-- `usage` counts the job's tokens as the model reported them: `prompt` and `completion`, non-negative integers no larger than 10,000,000.
+- `usage` counts the job's tokens as the model reported them: `prompt` and `completion`, non-negative integers no larger than 10,000,000 (the worker sends a larger count as 10,000,000).
   A job for which the model reported none (one that ended before it did, one refused, or a model that reports no usage) has both at 0.
   A `cancelled` job is one of these whenever the model had not reported its usage yet, so the relay counts nothing of it against the lease: a known limit.
-  The relay clamps a count over 10,000,000 to that number before it reports the job to the hub service.
+  The relay clamps any count over 10,000,000 to that number before it reports the job to the hub service; it does not refuse the frame for it.
 
 Every `job_open` is answered by exactly one `job_close`, after which the worker sends nothing more for that job, unless the connection ends with the worker's own `error` frame (section 5.8).
 
