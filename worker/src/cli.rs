@@ -738,11 +738,7 @@ fn run_worker(state_dir: &Path, options: &Options, signals: bool, stderr: &mut d
         let (hit, done, engine) = (Arc::clone(&signal_hit), Arc::clone(&run_done), Arc::clone(&engine));
         let watch = std::thread::Builder::new().name("signals".to_owned()).spawn(move || {
             watch_second_signal(&hit, &done, || {
-                if let Some(pid) = engine.model_pid_for_kill()
-                    && !kill_at_once(pid)
-                {
-                    eprintln!("the model process {pid} could not be killed: no kill program could be run");
-                }
+                kill_model_process(&engine);
                 std::process::exit(i32::from(EXIT_FAILED));
             });
         });
@@ -914,6 +910,17 @@ fn watch_second_signal(hit: &AtomicBool, done: &AtomicBool, on_second: impl FnOn
         }
         std::thread::sleep(SIGNAL_POLL);
     }
+}
+
+/// On the second signal: SIGKILL to the model process this run started and has not yet reaped, and to nothing else.
+/// The id comes from memory only (`Engine::model_pid`), never from `llama.pid`, which an earlier run may have left
+/// naming a process that is no longer ours. Returns the id it signalled.
+fn kill_model_process(engine: &engine::Engine) -> Option<u32> {
+    let pid = engine.model_pid()?;
+    if !kill_at_once(pid) {
+        eprintln!("the model process {pid} could not be killed: no kill program could be run");
+    }
+    Some(pid)
 }
 
 /// The programs `kill_at_once` tries, in order: the usual two places, then a `kill` found on the inherited `PATH`.
@@ -1332,5 +1339,31 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(1));
         let status = child.wait().ok();
         assert!(status.is_some_and(|status| !status.success()), "{status:?}");
+    }
+
+    #[test]
+    fn the_second_signal_never_kills_a_process_named_only_by_a_stale_llama_pid() {
+        let mut sleep = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap_or_else(|_| unreachable!("/bin/sleep runs"));
+        let dir = std::env::temp_dir().join(format!("spacegoat-worker-stale-pid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        // An earlier run's `llama.pid`, now naming an unrelated live process; this run started no model process.
+        let pid_file = dir.join(crate::statedir::MODEL_PID_FILE);
+        assert!(crate::fsutil::write_own_file(&pid_file, format!("{}\n", sleep.id()).as_bytes()).is_ok());
+        let engine = engine::Engine::new(
+            &dir,
+            crate::models::Settings::default(),
+            Err("no list".to_owned()),
+            engine::system_clock(),
+        );
+        assert_eq!(kill_model_process(&engine), None);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(matches!(sleep.try_wait(), Ok(None)), "the unrelated process was killed");
+        let _ = sleep.kill();
+        let _ = sleep.wait();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

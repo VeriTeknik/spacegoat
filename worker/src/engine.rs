@@ -170,19 +170,13 @@ impl Engine {
         self.job_open.load(Ordering::SeqCst)
     }
 
-    /// The model process's id while one runs.
+    /// The id of the model process this run started, while it is not yet reaped: the held supervisor's child, kept
+    /// readable through `unload` until the process is stopped. Never read from `llama.pid`, which an earlier run may
+    /// have left naming a process that is no longer ours.
     pub fn model_pid(&self) -> Option<u32> {
         lock(&self.loaded)
             .as_ref()
             .and_then(|loaded| loaded.supervisor.child_pid())
-    }
-
-    /// The model process to kill when the worker must end at once: the held supervisor's child, otherwise the id in
-    /// `llama.pid` (written when the process starts, removed only once it is reaped), so that a process being stopped
-    /// or one a killed worker left is still named.
-    pub fn model_pid_for_kill(&self) -> Option<u32> {
-        self.model_pid()
-            .or_else(|| crate::inference::recorded_pid(&self.state_dir))
     }
 
     /// Stop the model process, if one runs. The supervisor stays held, and its process's id readable, until the
@@ -473,15 +467,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_model_process_to_kill_is_read_from_llama_pid_when_no_supervisor_is_held() {
+    fn a_stale_llama_pid_never_names_the_model_process() {
         let dir = std::env::temp_dir().join(format!("spacegoat-worker-engine-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(std::fs::create_dir_all(&dir).is_ok());
         let engine = Engine::new(&dir, Settings::default(), Err("no list".to_owned()), system_clock());
-        assert_eq!(engine.model_pid_for_kill(), None);
         assert!(crate::fsutil::write_own_file(&dir.join(crate::statedir::MODEL_PID_FILE), b"4242\n").is_ok());
         assert_eq!(engine.model_pid(), None);
-        assert_eq!(engine.model_pid_for_kill(), Some(4242));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
