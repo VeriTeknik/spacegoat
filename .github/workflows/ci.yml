@@ -317,8 +317,13 @@ jobs:
       - run: cargo test --locked --target x86_64-unknown-linux-musl
 
   worker:
-    name: Worker
-    runs-on: ubuntu-latest
+    name: Worker (${{ matrix.os }})
+    # Linux and macOS, the two systems the worker runs on (the model process's binary is pinned for both).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
       run:
@@ -336,14 +341,20 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       # The tests include the relay and job loop (tests/relay.rs) and, against the worker run as its own process,
-      # no_listen (reads /proc on this runner) and no_content_log.
+      # no_listen (it reads /proc on Linux and lsof on macOS) and no_content_log.
       - run: cargo test --locked
-      # The worker is a crate of its own, not a workspace member: nothing it does may change the hub's or the display
-      # core's files, the hub's Cargo.lock included. Run from the repository root, where the pathspecs mean those
-      # directories.
-      - name: The hub's and the core's files are unchanged
+      # The worker is a crate of its own, not a workspace member: building and testing it must leave the hub's and the
+      # display core's files as they were checked out, the hub's Cargo.lock included. A changed, deleted or new file
+      # under either fails the job. Run from the repository root, where the pathspecs mean those directories. What a
+      # pull request itself changes there is checked by the hub's and the core's own jobs.
+      - name: Building and testing the worker left the hub's and the core's files as checked out
         working-directory: .
-        run: git diff --exit-code hub/ core/
+        run: |
+          changed="$(git status --porcelain --untracked-files=all -- hub/ core/)"
+          if [ -n "$changed" ]; then
+            printf '%s\n' "$changed"
+            exit 1
+          fi
 
   deny:
     name: Dependency policy
