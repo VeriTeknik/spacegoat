@@ -392,10 +392,9 @@ pub fn parse_inbound(text: &str) -> Result<Inbound, BadFrame> {
             Inbound::Cancel { job }
         }
         "ping" => Inbound::Ping,
-        "error" => Inbound::Error(match object.get("code") {
-            Some(Value::String(code)) => ErrorCode::of(code),
-            _ => None,
-        }),
+        // A code the worker does not know is an error without a reason (section 5.8); no code, or one that is not a
+        // string, is a field missing or out of its form (section 5.1).
+        "error" => Inbound::Error(ErrorCode::of(&string("code")?)),
         "hello" | "ready" | "chunk" | "job_close" | "drain" | "pong" => {
             return Err(BadFrame("a frame only a worker sends"));
         }

@@ -462,6 +462,9 @@ async fn a_frame_not_understood_is_answered_bad_frame_and_the_connection_closed(
         json!({"t": "challenge", "nonce": random_nonce(), "relay": "127.0.0.1"}).to_string(),
         json!({"t": "job_open", "job": job_id(1), "lease": "has space", "req": {}}).to_string(),
         json!({"t": "ping", "pad": "x".repeat(1024 * 1024)}).to_string(),
+        // An `error` without its code, or with a code that is not a string: a field missing or out of its form.
+        json!({"t": "error"}).to_string(),
+        json!({"t": "error", "code": 5}).to_string(),
     ] {
         let mut conn = relay.accept().await;
         conn.handshake(&setup.public_key()).await;
