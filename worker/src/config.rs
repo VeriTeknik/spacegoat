@@ -73,8 +73,12 @@ fn read_small(path: &Path) -> io::Result<Option<Vec<u8>>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
+    // One byte past the limit is read, so a longer file is refused rather than read as its first part.
     let mut text = Vec::new();
-    file.take(MAX_FILE).read_to_end(&mut text)?;
+    file.take(MAX_FILE + 1).read_to_end(&mut text)?;
+    if text.len() as u64 > MAX_FILE {
+        return Err(invalid("over 4096 bytes"));
+    }
     Ok(Some(text))
 }
 
@@ -336,6 +340,25 @@ pub fn is_lowercase_uuid(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_over_the_limit_is_refused_not_read_as_its_first_part() {
+        let dir = std::env::temp_dir().join(format!("spacegoat-worker-config-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let path = dir.join("config.json");
+        let good = r#"{"version":1,"baseUrl":"https://panel.example","relay":"wss://relay.example"}"#;
+        // A whole configuration in the first 4096 bytes, then more than the limit allows.
+        let mut text = good.to_owned();
+        text.push_str(&" ".repeat(4096 - good.len()));
+        text.push_str("not json");
+        assert!(std::fs::write(&path, &text).is_ok());
+        assert!(Config::read(&path).is_err());
+        // Exactly at the limit it is read.
+        assert!(std::fs::write(&path, &text[..4096]).is_ok());
+        assert!(matches!(Config::read(&path), Ok(Some(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn an_origin_is_kept_in_lowercase_and_nothing_else_is_taken() {
