@@ -1315,6 +1315,15 @@ mod tests {
             std::thread::spawn(move || watch_second_signal(&hit, &done, || called.store(true, Ordering::SeqCst)))
         };
         hit.store(true, Ordering::SeqCst);
+        // The second signal is sent only once the watch has taken the first: two before it looks count as one.
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while hit.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < until,
+                "the watch never took the first signal"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
         std::thread::sleep(SIGNAL_POLL * 10);
         assert!(!called.load(Ordering::SeqCst), "the first signal is not the second");
         hit.store(true, Ordering::SeqCst);
