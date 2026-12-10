@@ -38,7 +38,13 @@ fn sockets_of(pid: u32) -> Result<Vec<SocketSeen>, String> {
     }
     let mut seen = Vec::new();
     for (file, kind) in [("tcp", "tcp"), ("tcp6", "tcp"), ("udp", "udp"), ("udp6", "udp")] {
-        let text = std::fs::read_to_string(format!("/proc/{pid}/net/{file}")).unwrap_or_default();
+        let text = match std::fs::read_to_string(format!("/proc/{pid}/net/{file}")) {
+            Ok(text) => text,
+            // A table that is not there is a family this kernel does not have (IPv6 turned off): no socket of it is
+            // open. Any other error is a reading this test cannot trust.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(format!("/proc/{pid}/net/{file}: {error}")),
+        };
         for line in text.lines().skip(1) {
             let fields: Vec<&str> = line.split_whitespace().collect();
             if fields.len() < 10 || !inodes.contains(fields[9]) {
