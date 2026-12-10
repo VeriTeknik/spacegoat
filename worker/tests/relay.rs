@@ -768,6 +768,46 @@ async fn drain_off_before_the_drain_is_done_lets_the_job_end_and_connects_again(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn drain_off_just_before_the_job_ends_still_connects_again() {
+    let relay = FakeRelay::bind().await;
+    let pieces: Vec<String> = (0..100).map(|i| json!({"n": i}).to_string()).collect();
+    let setup = setup(
+        json!({"answer": pieces, "chunkDelayMs": 100}),
+        &relay.url(),
+        NO_PANEL,
+        FAR,
+    );
+    // The marker is looked at every 2 s: the drain is withdrawn and the job ended between two looks.
+    let running = Running::start(&setup, |options| options.run.relay.tick = Duration::from_secs(2));
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    conn.ready().await;
+    let job = job_id(1);
+    conn.send(json!({"t": "job_open", "job": job, "lease": "lease-1", "req": request()}))
+        .await;
+    assert_eq!(conn.next().await["t"], "chunk");
+    config::write_control(&setup.state.join(CONTROL_FILE), Mode::Drain).unwrap();
+    while conn.next().await["t"] != "drain" {}
+    config::remove_control(&setup.state.join(CONTROL_FILE)).unwrap();
+    conn.send(json!({"t": "cancel", "job": job})).await;
+    let close = loop {
+        let frame = conn.next().await;
+        if frame["t"] == "job_close" {
+            break frame;
+        }
+    };
+    assert_eq!(close["status"], "cancelled");
+    conn.closed(&[]).await;
+    // The worker did not stop: it connects again and is ready.
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    conn.ready().await;
+    assert!(!running.finished());
+    assert!(running.err.text().contains("drain withdrawn"), "{}", running.err.text());
+    assert_eq!(running.stop(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_job_open_when_the_list_expires_runs_to_its_end_and_no_new_job_is_taken() {
     let relay = FakeRelay::bind().await;
     let pieces: Vec<String> = (0..40).map(|i| json!({"n": i}).to_string()).collect();

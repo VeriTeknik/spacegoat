@@ -1072,6 +1072,17 @@ impl Session<'_> {
 
     /// After a job ended: a drain with no job open closes the connection.
     async fn after_job(&mut self) -> Next {
+        if self.draining == Some(Drain::Owner) && self.job.is_none() {
+            // The marker is looked at once more: a `drain --off` since the last tick still means connect again.
+            let engine = Arc::clone(&self.context.engine);
+            let control = tokio::task::spawn_blocking(move || engine.control()).await;
+            if !matches!(control, Ok(Some(Mode::Drain))) {
+                self.context
+                    .log
+                    .line("relay: drain withdrawn; connecting again once the open job has ended");
+                self.draining = Some(Drain::Withdrawn);
+            }
+        }
         match self.draining {
             Some(Drain::Owner) if self.job.is_none() => {
                 self.context.log.line("relay: drained; stopping");
