@@ -1,0 +1,72 @@
+[package]
+name = "spacegoat-worker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "AGPL-3.0-or-later"
+description = "SpaceGoat worker: runs a language model on a company's own computer for that company"
+repository = "https://github.com/VeriTeknik/spacegoat"
+publish = false
+
+[lib]
+name = "spacegoat_worker"
+path = "src/lib.rs"
+
+[[bin]]
+name = "spacegoat-worker"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+ed25519-dalek = "3"
+getrandom = { version = "0.4", default-features = false }
+# Blocking HTTP client for pairing. `rustls-tls-webpki-roots` = rustls with the ring provider (not aws-lc) and the
+# compiled-in Mozilla roots (webpki-roots), as the hub agent has: no OpenSSL, no native-tls, no platform verifier. No
+# default features (native-tls, system proxy, http2, charset); redirects and environment proxies are switched off in
+# `enroll.rs`. The 0.12 line: 0.13's `rustls` feature means aws-lc-rs and the platform verifier.
+reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "rustls-tls-webpki-roots"] }
+# The model list is read with its own visitor (models.rs), which refuses what canonical JSON does not allow.
+serde = "1"
+serde_json = "1"
+sha2 = "0.11"
+# SIGTERM/SIGINT set a flag (`flag::register`, safe); no channel or iterator features, no thread.
+signal-hook = { version = "0.4.6", default-features = false }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+# The relay connection (relay.rs) and the job's request to the model process (jobs.rs) are async: one runtime with
+# a single thread (`rt`), timers, sockets and channels. Already in the tree through reqwest.
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
+# WebSocket over a stream the worker opens and wraps itself: `handshake` only, so no TLS and no connector of its own
+# (its TLS features would choose a provider by feature unification). The message and frame limits are set in its
+# `WebSocketConfig`, before a message is read into memory.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# TLS to the relay: rustls with the ring provider, chosen explicitly when the configuration is built, and the
+# compiled-in Mozilla roots, the same trust as the pairing client (reqwest's `rustls-tls-webpki-roots`). No aws-lc,
+# no native-tls, no OpenSSL. Both are in the tree already through reqwest.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
+[dev-dependencies]
+# The fake relay of the tests: a WebSocket server on 127.0.0.1.
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
+
+[features]
+# An official release: refuses to compile while models.rs still embeds the published test key as the model list key.
+official-release = []
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+overflow-checks = true
