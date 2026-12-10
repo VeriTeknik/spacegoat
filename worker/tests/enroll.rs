@@ -96,9 +96,14 @@ fn enrolled_as(id: &str) -> Reply {
 }
 
 /// The fake panel: answers the script in order, then `pending` for ever.
+/// The stop flag a fake panel sets, and after how many requests in all.
+type StopAt = Arc<Mutex<Option<(usize, Arc<AtomicBool>)>>>;
+
 struct FakePanel {
     url: String,
     seen: Arc<Mutex<Vec<Seen>>>,
+    /// Set once the panel has been asked this many times in all, before it answers that request.
+    stop_at: StopAt,
 }
 
 impl FakePanel {
@@ -108,14 +113,16 @@ impl FakePanel {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let script = Arc::new(Mutex::new(VecDeque::from(script)));
         let recorded = Arc::clone(&seen);
+        let stop_at: StopAt = Arc::new(Mutex::new(None));
+        let stopping = Arc::clone(&stop_at);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { return };
                 let next = script.lock().unwrap().pop_front().unwrap_or_else(pending);
-                serve(stream, &recorded, &next);
+                serve(stream, &recorded, &stopping, &next);
             }
         });
-        Self { url, seen }
+        Self { url, seen, stop_at }
     }
 
     fn seen(&self) -> Vec<Seen> {
@@ -123,7 +130,7 @@ impl FakePanel {
     }
 }
 
-fn serve(stream: TcpStream, recorded: &Mutex<Vec<Seen>>, answer: &Reply) {
+fn serve(stream: TcpStream, recorded: &Mutex<Vec<Seen>>, stop_at: &StopAt, answer: &Reply) {
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut request_line = String::new();
@@ -147,11 +154,20 @@ fn serve(stream: TcpStream, recorded: &Mutex<Vec<Seen>>, answer: &Reply) {
         .map_or(0, |(_, v)| v.parse().unwrap());
     let mut body = vec![0u8; length];
     reader.read_exact(&mut body).unwrap();
-    recorded.lock().unwrap().push(Seen {
-        request_line: request_line.trim_end().to_owned(),
-        headers,
-        body,
-    });
+    let asked = {
+        let mut recorded = recorded.lock().unwrap();
+        recorded.push(Seen {
+            request_line: request_line.trim_end().to_owned(),
+            headers,
+            body,
+        });
+        recorded.len()
+    };
+    if let Some((at, stop)) = stop_at.lock().unwrap().as_ref()
+        && asked >= *at
+    {
+        stop.store(true, Ordering::Relaxed);
+    }
     let mut stream = stream;
     let _ = write!(
         stream,
@@ -607,17 +623,11 @@ fn plain_http_is_refused_without_the_test_switch() {
     assert!(!state.exists(), "nothing is created");
 }
 
-/// `enroll` against `panel`, stopped once the panel has been asked `asked` times in all.
+/// `enroll` against `panel`, stopped once the panel has been asked `asked` times in all: the panel sets the stop
+/// before it answers that request, so enrollment never asks once more on a busy machine.
 fn enroll_until_asked(state: &Path, panel: &FakePanel, asked: usize) -> Ran {
     let stop = Arc::new(AtomicBool::new(false));
-    let stopper = Arc::clone(&stop);
-    let seen = Arc::clone(&panel.seen);
-    std::thread::spawn(move || {
-        while seen.lock().unwrap().len() < asked {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        stopper.store(true, Ordering::Relaxed);
-    });
+    *panel.stop_at.lock().unwrap() = Some((asked, Arc::clone(&stop)));
     enroll_with(state, &panel.url, options(fast(), stop))
 }
 
