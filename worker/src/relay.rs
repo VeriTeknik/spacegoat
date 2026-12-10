@@ -1115,13 +1115,16 @@ impl Session<'_> {
         if self.draining.is_some() {
             return Next::Continue;
         }
-        // What `ready` should say now: the model's own while it can work and is not paused; paused with the model
-        // loaded, `slots` 0 with that model and context, even before a first `ready` on the connection (so that a worker
-        // paused when it connects shows as paused); otherwise `slots` 0 with the last `ready`'s model and context, and
-        // nothing at all before a first `ready` (section 5.3).
+        // What `ready` should say now: the model's own while it can work and is not paused; otherwise `slots` 0 with
+        // the last `ready`'s model and context, even when another model has been loaded since; paused with the model
+        // loaded and no `ready` yet on the connection, `slots` 0 with that model and context (so that a worker paused
+        // when it connects shows as paused); and nothing at all before a first `ready` otherwise (section 5.3).
         let (want, why) = match offer {
             Offer::Ready(info) if control != Some(Mode::Pause) => (Some(info), None),
-            Offer::Ready(info) => (Some(no_slots(&info)), Some("paused".to_owned())),
+            Offer::Ready(info) => (
+                Some(no_slots(self.advertised.as_ref().unwrap_or(&info))),
+                Some("paused".to_owned()),
+            ),
             Offer::NotReady(why) => (self.advertised.as_ref().map(no_slots), Some(why)),
         };
         let Some(want) = want else {

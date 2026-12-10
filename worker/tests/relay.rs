@@ -671,6 +671,60 @@ async fn a_newer_list_that_drops_the_loaded_model_withdraws_ready() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_model_changed_while_paused_is_not_named_until_the_worker_takes_work_again() {
+    let relay = FakeRelay::bind().await;
+    let panel = FakePanel::start(Vec::new());
+    let setup = setup(json!({}), &relay.url(), &panel.url(), FAR);
+    *panel.answer.lock().unwrap() = signed_list(1, FAR, vec![setup.model.clone()]);
+    // A second model, already in models/ under its digest, with another context size.
+    let content = serde_json::to_vec(&json!({"record": setup.records.to_str().unwrap(), "second": true})).unwrap();
+    let mut second = setup.model.clone();
+    second.sha256 = sha256_hex(&content);
+    second.bytes = content.len() as u64;
+    second.n_ctx = 2048;
+    let file = setup.state.join("models").join(&second.sha256);
+    std::fs::write(&file, &content).unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let running = Running::start(&setup, |options| {
+        options.run.manager.refresh = Duration::from_millis(300);
+    });
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    let first = conn.ready().await;
+    assert_eq!(first["model"], setup.model.sha256);
+    config::write_control(&setup.state.join(CONTROL_FILE), Mode::Pause).unwrap();
+    let paused = conn.next().await;
+    assert_eq!(
+        paused,
+        json!({"t": "ready", "model": setup.model.sha256, "slots": 0, "ctx": 4096})
+    );
+    // While paused the list moves to the second model and it is loaded: `ready` with `slots` 0 keeps naming the
+    // last `ready`'s model and context (section 5.3), so nothing new is sent.
+    *panel.answer.lock().unwrap() = signed_list(2, FAR, vec![second.clone()]);
+    eventually_async(Duration::from_secs(10), "the second model was not loaded", || {
+        running
+            .err
+            .text()
+            .contains(&format!("model {} (fake-model) is being loaded", second.sha256))
+    })
+    .await;
+    if let Ok(frame) = conn.next_within(Duration::from_secs(2)).await {
+        assert_eq!(
+            frame,
+            Some(json!({"t": "ready", "model": setup.model.sha256, "slots": 0, "ctx": 4096}))
+        );
+    }
+    // Unpaused, it names the model it has now.
+    config::remove_control(&setup.state.join(CONTROL_FILE)).unwrap();
+    let back = conn.next().await;
+    assert_eq!(
+        back,
+        json!({"t": "ready", "model": second.sha256, "slots": 1, "ctx": 2048})
+    );
+    assert_eq!(running.stop(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn drain_off_before_the_drain_is_done_lets_the_job_end_and_connects_again() {
     let relay = FakeRelay::bind().await;
     let pieces: Vec<String> = (0..10).map(|i| json!({"n": i}).to_string()).collect();
