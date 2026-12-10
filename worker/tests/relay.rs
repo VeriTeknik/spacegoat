@@ -402,9 +402,11 @@ async fn a_lost_connection_and_duplicate_are_waited_out_with_a_growing_back_off(
     let lost = Instant::now();
     let _conn = relay.accept().await;
     let third = lost.elapsed();
+    // The worker starts each wait about when it closes (or sees closed) the connection, and this test reads the
+    // clock once it has seen that: the two can be some milliseconds apart either way, so the lower bound allows 50.
     let within = |wait: Duration, base: u64| {
         let base = Duration::from_millis(base);
-        wait >= base && wait <= base + base / 4 + Duration::from_millis(400)
+        wait + Duration::from_millis(50) >= base && wait <= base + base / 4 + Duration::from_millis(400)
     };
     assert!(within(first, 300), "{first:?}");
     assert!(within(second, 600), "{second:?}");
@@ -994,8 +996,9 @@ async fn no_challenge_within_its_wait_closes_the_connection_and_the_worker_conne
     let upgraded = Instant::now();
     conn.closed(&[]).await;
     let waited = upgraded.elapsed();
+    // The worker starts its wait when it reads the upgrade's answer, about when this test does: 50 ms either way.
     assert!(
-        waited >= Duration::from_millis(500) && waited < Duration::from_secs(3),
+        waited >= Duration::from_millis(450) && waited < Duration::from_secs(3),
         "{waited:?}"
     );
     let mut conn = relay.accept().await;
