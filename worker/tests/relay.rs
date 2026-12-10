@@ -12,6 +12,32 @@ use serde_json::{Value, json};
 use spacegoat_worker::config::{self, Mode};
 use spacegoat_worker::statedir::CONTROL_FILE;
 
+/// The clock a test's worker judges its model list with: an hour behind this computer's until `pass`, then an hour
+/// ahead. The list expires when the test says, however long the worker took to load its model on a busy machine.
+struct ListClock(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl ListClock {
+    fn new() -> Self {
+        Self(std::sync::Arc::default())
+    }
+
+    fn clock(&self) -> spacegoat_worker::engine::Clock {
+        let passed = std::sync::Arc::clone(&self.0);
+        std::sync::Arc::new(move || {
+            if passed.load(std::sync::atomic::Ordering::SeqCst) {
+                SystemTime::now() + Duration::from_secs(3600)
+            } else {
+                SystemTime::now() - Duration::from_secs(3600)
+            }
+        })
+    }
+
+    /// From now on every list held expired.
+    fn pass(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 fn answer_pieces() -> Vec<String> {
     vec![
         json!({"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": "Hel"}}]}).to_string(),
@@ -292,14 +318,20 @@ async fn drain_sends_drain_lets_the_open_job_finish_then_closes_and_stops() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_expired_list_means_ready_with_no_slots_and_jobs_refused() {
     let relay = FakeRelay::bind().await;
-    // Expires 6 s from now: ready while it holds, withdrawn when it lapses.
-    let expires = expires_at(SystemTime::now() + Duration::from_secs(6));
+    // Ready while the list holds, withdrawn when it lapses: the worker's list clock passes the expiry once it is
+    // ready. `status` judges with this computer's clock, which passes it 10 s from now.
+    let expires = expires_at(SystemTime::now() + Duration::from_secs(10));
     let setup = setup(json!({"answer": answer_pieces()}), &relay.url(), NO_PANEL, &expires);
+    let list_clock = ListClock::new();
     // The manager looks at the list once a minute here: the relay's own readiness check must catch the expiry.
-    let running = Running::start(&setup, |options| options.run.manager.tick = Duration::from_secs(60));
+    let running = Running::start(&setup, |options| {
+        options.run.manager.tick = Duration::from_secs(60);
+        options.run.clock = Some(list_clock.clock());
+    });
     let mut conn = relay.accept().await;
     conn.handshake(&setup.public_key()).await;
     conn.ready().await;
+    list_clock.pass();
     // When it expires: `ready` with `slots` 0 on the same connection, no drain.
     let withdrawn = conn.next_within(Duration::from_secs(12)).await.unwrap().unwrap();
     assert_eq!(
@@ -312,9 +344,13 @@ async fn an_expired_list_means_ready_with_no_slots_and_jobs_refused() {
     assert_eq!(close["status"], "refused");
     assert_eq!(close["usage"], json!({"prompt": 0, "completion": 0}));
     assert!(running.err.text().contains("expired"), "{}", running.err.text());
-    // `status` says why.
-    let status = setup.status();
-    assert!(status["modelReason"].as_str().unwrap().contains("expired"), "{status}");
+    // `status` says why, once this computer's clock has passed the expiry too.
+    eventually_async(Duration::from_secs(15), "status does not say the list expired", || {
+        setup.status()["modelReason"]
+            .as_str()
+            .is_some_and(|why| why.contains("expired"))
+    })
+    .await;
     assert_eq!(running.stop(), 0);
 }
 
@@ -463,7 +499,11 @@ async fn a_message_over_4_mib_closes_the_connection_unread() {
     )
     .await;
     conn.closed(&["ready"]).await;
-    assert!(running.err.text().contains("over 4 MiB"), "{}", running.err.text());
+    // The reason is written once the connection has ended, so it may come just after the close is seen.
+    eventually_async(Duration::from_secs(5), "the reason was not written", || {
+        running.err.text().contains("over 4 MiB")
+    })
+    .await;
     // A job_open between 1 and 4 MiB is taken.
     let mut conn = relay.accept().await;
     conn.handshake(&setup.public_key()).await;
@@ -677,18 +717,20 @@ async fn drain_off_before_the_drain_is_done_lets_the_job_end_and_connects_again(
 async fn a_job_open_when_the_list_expires_runs_to_its_end_and_no_new_job_is_taken() {
     let relay = FakeRelay::bind().await;
     let pieces: Vec<String> = (0..40).map(|i| json!({"n": i}).to_string()).collect();
-    let expires = expires_at(SystemTime::now() + Duration::from_secs(5));
+    // Within the hour the list clock moves: it holds before `pass` and has expired after.
+    let expires = expires_at(SystemTime::now() + Duration::from_secs(600));
     let setup = setup(
         json!({"answer": pieces, "chunkDelayMs": 150}),
         &relay.url(),
         NO_PANEL,
         &expires,
     );
-    let running = Running::start(&setup, |_| {});
+    let list_clock = ListClock::new();
+    let running = Running::start(&setup, |options| options.run.clock = Some(list_clock.clock()));
     let mut conn = relay.accept().await;
     conn.handshake(&setup.public_key()).await;
     conn.ready().await;
-    // 40 pieces 150 ms apart: about 6 s, across the expiry.
+    // 40 pieces 150 ms apart: about 6 s; the list expires after the fifth.
     let job = job_id(1);
     conn.send(json!({"t": "job_open", "job": job, "lease": "lease-1", "req": request()}))
         .await;
@@ -697,7 +739,12 @@ async fn a_job_open_when_the_list_expires_runs_to_its_end_and_no_new_job_is_take
     let close = loop {
         let frame = conn.next().await;
         match frame["t"].as_str() {
-            Some("chunk") => chunks += 1,
+            Some("chunk") => {
+                chunks += 1;
+                if chunks == 5 {
+                    list_clock.pass();
+                }
+            }
             Some("ready") => {
                 assert_eq!(frame["slots"], 0, "{frame}");
                 withdrawn = true;
