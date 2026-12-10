@@ -281,30 +281,25 @@ async fn drain_sends_drain_lets_the_open_job_finish_then_closes_and_stops() {
     // `drain` comes while the job still runs; the job then runs to its end.
     let mut seen_drain = false;
     let mut chunks = 1;
+    let mut refused = None;
     let close = loop {
         let frame = conn.next().await;
         match frame["t"].as_str() {
-            Some("drain") => seen_drain = true,
-            Some("chunk") => chunks += 1,
-            Some("job_close") => break frame,
-            _ => panic!("{frame}"),
-        }
-        // A job offered meanwhile is not taken.
-        if seen_drain && chunks == 3 {
-            conn.send(json!({"t": "job_open", "job": job_id(2), "lease": "lease-2", "req": request()}))
-                .await;
-            let refused = conn.next().await;
-            if refused["t"] == "chunk" {
-                chunks += 1;
-                let refused = conn.next().await;
-                assert_eq!(refused["job"], job_id(2), "{refused}");
-            } else {
-                assert_eq!(refused["job"], job_id(2), "{refused}");
-                assert_eq!(refused["status"], "refused");
+            Some("drain") => {
+                seen_drain = true;
+                // A job offered once `drain` came is not taken.
+                conn.send(json!({"t": "job_open", "job": job_id(2), "lease": "lease-2", "req": request()}))
+                    .await;
             }
+            Some("chunk") if frame["job"] == job => chunks += 1,
+            Some("job_close") if frame["job"] == job_id(2) => refused = Some(frame),
+            Some("job_close") if frame["job"] == job => break frame,
+            _ => panic!("{frame}"),
         }
     };
     assert!(seen_drain, "no drain before the job ended");
+    let refused = refused.expect("the job offered during the drain was not answered before the open one ended");
+    assert_eq!(refused["status"], "refused", "{refused}");
     assert_eq!(close["job"], job);
     assert_eq!(close["status"], "ok");
     assert_eq!(chunks, 12);
