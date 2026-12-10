@@ -19,7 +19,7 @@
 use std::fmt;
 use std::fs::OpenOptions;
 use std::io::{self, Read};
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
 use crate::fsutil::{open_regular, remove_own_file, write_own_file};
@@ -187,14 +187,23 @@ fn relay_origin(url: &str, allow_local: bool) -> Result<String, &'static str> {
     let origin = origin(url, "wss", "ws", allow_local)?;
     // The host name is what the relay's challenge must name (`spec/worker.md` section 4.2): no trailing dot, and a
     // name a certificate can be for. Refused here, at `enroll`, rather than by `run` once paired.
-    let host = origin.split_once("://").map_or("", |(_, authority)| authority);
-    if !host.starts_with('[') {
-        let host = host.rsplit_once(':').map_or(host, |(name, _)| name);
-        if !is_host_name(host) {
-            return Err(
-                "not a host name: an empty label, a trailing dot, or a label that starts or ends with a hyphen",
-            );
-        }
+    // An address literal is refused too: the worker compares the challenge's `relay` with the host as it was typed,
+    // and the contract supports a host name only (section 4.1). Plain `ws` to this very machine (`127.0.0.1` or
+    // `[::1]`, only when `allow_local`) is the one exception, for tests.
+    let (scheme, host) = origin.split_once("://").unwrap_or(("", ""));
+    let name = if host.starts_with('[') {
+        None
+    } else {
+        Some(host.rsplit_once(':').map_or(host, |(name, _)| name))
+    };
+    let literal = name.is_none_or(|name| name.parse::<Ipv4Addr>().is_ok());
+    if literal && scheme != "ws" {
+        return Err("an IP address: name the relay by its host name");
+    }
+    if let Some(host) = name.filter(|_| !literal)
+        && !is_host_name(host)
+    {
+        return Err("not a host name: an empty label, a trailing dot, or a label that starts or ends with a hyphen");
     }
     match origin.strip_prefix("wss://") {
         Some(authority) => {
@@ -404,13 +413,10 @@ mod tests {
         assert!(relay_origin("wss://relay.example:8443", false).is_err());
         assert!(relay_origin("wss://[2001:db8::1]:8443", false).is_err());
         assert_eq!(
-            relay_origin("wss://[2001:db8::1]", false),
-            Ok("wss://[2001:db8::1]".to_owned())
-        );
-        assert_eq!(
             relay_origin("ws://127.0.0.1:9000", true),
             Ok("ws://127.0.0.1:9000".to_owned())
         );
+        assert_eq!(relay_origin("ws://[::1]:9000", true), Ok("ws://[::1]:9000".to_owned()));
         assert!(Config::new("https://panel.example", "wss://relay.example:8443", false).is_err());
     }
 
@@ -431,14 +437,36 @@ mod tests {
                 "{refused}"
             );
         }
-        for taken in [
-            "wss://relay.example",
-            "wss://re-lay.example",
-            "wss://r.e",
-            "wss://192.0.2.1",
-        ] {
+        for taken in ["wss://relay.example", "wss://re-lay.example", "wss://r.e"] {
             assert!(relay_origin(taken, false).is_ok(), "{taken}");
         }
+    }
+
+    #[test]
+    fn a_relay_named_by_an_ip_address_is_refused_but_plain_ws_to_this_machine() {
+        // The challenge names the relay by its host name (`spec/worker.md` sections 4.1 and 4.2): an address literal
+        // is not supported, except plain `ws` to this very machine, which only a caller allowing it gets (tests).
+        for refused in [
+            "wss://[2001:db8::1]",
+            "wss://[::1]",
+            "wss://192.0.2.1",
+            "wss://127.0.0.1",
+            "wss://192.0.2.1:443",
+        ] {
+            for allow_local in [false, true] {
+                assert_eq!(
+                    relay_origin(refused, allow_local),
+                    Err("an IP address: name the relay by its host name"),
+                    "{refused}"
+                );
+            }
+            assert!(
+                Config::new("https://panel.example", refused, false).is_err(),
+                "{refused}"
+            );
+        }
+        assert!(relay_origin("ws://127.0.0.1:9000", true).is_ok());
+        assert!(relay_origin("ws://[::1]:9000", true).is_ok());
     }
 
     #[test]
