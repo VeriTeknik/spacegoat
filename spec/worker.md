@@ -79,7 +79,8 @@ X-VT-Signature: <protocol.md section 5>
 
 The request is a WebSocket upgrade, over TLS on port 443 (`wss://<relay>/v1/worker/connect`), with the server certificate verified.
 The relay is configured as a host name only: a relay address that names another port is refused by the worker.
-An IPv6 literal as the relay address is not supported in this version: the worker compares the `relay` of the challenge with the host as it was typed (sections 4.2 and 4.4).
+An IP address (IPv4 or IPv6) as the relay address is not supported in this version, and the worker refuses one: it compares the `relay` of the challenge with the host as it was typed (sections 4.2 and 4.4).
+The one exception, used only by tests, is plain `ws` to the worker's own machine (`127.0.0.1` or `[::1]`); the worker binary never allows it.
 No query string and no body: the signed message ends in the SHA-256 of the empty body, `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
 The timestamp must be within 300 seconds of the relay's clock.
 A worker talks to the one relay it is configured with and never follows a redirect.
@@ -282,8 +283,8 @@ Its usage is the last the model reported in the stream, otherwise 0/0.
   The relay cancels a job when its caller goes away or stops reading the answer, when the lease has expired (a job whose lease has already expired when it opens is cancelled at once), and when it sees that the worker was revoked.
   It also cancels a job that has sent no line it can pass on (any line but one starting with `[DONE]`, section 5.5) within its first-line deadline after the `job_open` (120 seconds by default; the relay's operator can set it from 10 to 600 seconds); the caller, who has had nothing yet, then falls back, so a worker that is still loading its model when a job arrives loses that job.
   After a `cancel` the relay waits at most 5 seconds for the `job_close`; without it, it treats the job as ended `cancelled` with the last usage it saw.
-- When a connection ends, the relay ends the jobs still open on it and tells their callers before it writes its `error` frame and its close frame; against a worker that does not read, those two can take up to 2 seconds.
   Ending a job at the end of its lease is the relay's duty: the worker knows no lease's end and bounds a job only by its model's silence (a model that writes nothing for 5 minutes ends the job with `error`).
+- When a connection ends, the relay ends the jobs still open on it and tells their callers before it writes its `error` frame and its close frame; against a worker that does not read, those two can take up to 2 seconds.
 - `drain`: `{"t":"drain"}`.
   The worker takes no new job; the relay sends it none, and the jobs that are open run to their end.
   A worker sends `drain` first, then lets its open jobs end, then closes the connection once it has no open job.
