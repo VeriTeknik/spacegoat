@@ -95,9 +95,13 @@ pub fn read(path: &Path) -> Result<Option<Consent>, ConsentError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(ConsentError(error)),
     };
+    // One byte past the limit is read, so a longer record is refused rather than read as its first part.
     let mut text = Vec::new();
-    file.take(MAX_FILE).read_to_end(&mut text).map_err(ConsentError)?;
+    file.take(MAX_FILE + 1).read_to_end(&mut text).map_err(ConsentError)?;
     let unreadable = || ConsentError(io::Error::new(io::ErrorKind::InvalidData, "not a consent record"));
+    if text.len() as u64 > MAX_FILE {
+        return Err(unreadable());
+    }
     let value: serde_json::Value = serde_json::from_slice(&text).map_err(|_| unreadable())?;
     let object = value.as_object().ok_or_else(unreadable)?;
     let field = |name: &str| object.get(name).and_then(|v| v.as_str()).map(str::to_owned);
@@ -165,6 +169,23 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_over_the_limit_is_refused_not_read_as_its_first_part() {
+        let dir = std::env::temp_dir().join(format!("spacegoat-worker-consent-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let path = dir.join("consent.json");
+        let good = format!(r#"{{"version":"{VERSION}","acceptedAt":"2026-12-09T00:00:00.000Z"}}"#);
+        let mut text = good.clone();
+        text.push_str(&" ".repeat(4096 - good.len()));
+        text.push_str("not json");
+        assert!(std::fs::write(&path, &text).is_ok());
+        assert!(read(&path).is_err());
+        assert!(std::fs::write(&path, &text[..4096]).is_ok());
+        assert!(matches!(read(&path), Ok(Some(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn times_are_written_in_utc_with_milliseconds() {
