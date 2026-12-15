@@ -43,13 +43,14 @@ The device software is published so that anyone can read what it collects, what 
 ## Models
 
 A model is one kind of hardware and the way its software reaches it.
+The table lists the display device models (family `gosterge`); no hub model, such as `rpi-hub` in the contract, is built yet.
 The image models (every row updated by `sg-update` below) run an image of their own and are updated whole, by the update contract ([`spec/update.md`](spec/update.md)): a release signed with release keys, a bundle RAUC checks again, one trial start, and a return to the previous image when the new one does not reach its hub service ([`images/README.md`](images/README.md)).
 
 | Model | Hardware | Boot path | Signed boot | Updated by | State |
 |---|---|---|---|---|---|
-| `cores3` | M5Stack CoreS3 (ESP32-S3), [`boards/m5stack-cores3/`](boards/m5stack-cores3/README.md) | ESP-IDF bootloader | no | flashing by hand | firmware runs; the contract's `esp-app` updater is not written |
+| `cores3` | M5Stack CoreS3 (ESP32-S3), [`boards/m5stack-cores3/`](boards/m5stack-cores3/README.md) | ESP-IDF bootloader | no | flashing by hand | firmware runs; its storage, the device key included, is plain text in flash; the contract's `esp-app` updater is not written |
 | Linux display, installed by hand | Raspberry Pi 3 or 4 with Raspberry Pi OS Lite ([`boards/linux/`](boards/linux/README.md#on-a-device-raspberry-pi-os-bookworm-64-bit-lite)) | Raspberry Pi OS | no | building and installing by hand | runs; no image, so no automatic update |
-| `qemu-test` | an emulated aarch64 machine | a record on one partition, read by the test harness | no | `sg-update` and RAUC | the emulator test passes; not hardware |
+| `qemu-test` | an emulated aarch64 machine | a record on one partition, read by the test harness | no | `sg-update` and RAUC | the emulator test passes when run by hand (not in CI), with test keys and bundles on the disk, no hub service; not hardware |
 | `rpi-display` | Raspberry Pi 4 and 5 | the firmware's tryboot | Pi 5: planned; Pi 4: not planned | `sg-update` and RAUC | not built |
 | `rpi3-display` | Raspberry Pi 3 | U-Boot | not possible (the board has none) | `sg-update` and RAUC | not built |
 | `getac-t800` | Getac T800 tablet (amd64) | GRUB | UEFI Secure Boot planned | `sg-update` and RAUC | not built |
