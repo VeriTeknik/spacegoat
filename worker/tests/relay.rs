@@ -917,6 +917,77 @@ async fn a_model_process_over_its_budget_mid_job_is_stopped_and_the_job_ends_wit
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_model_over_its_budget_is_not_loaded_again_when_a_later_list_selects_it_again() {
+    let relay = FakeRelay::bind().await;
+    let panel = FakePanel::start(Vec::new());
+    let setup = setup(json!({}), &relay.url(), &panel.url(), FAR);
+    *panel.answer.lock().unwrap() = signed_list(1, FAR, vec![setup.model.clone()]);
+    // A second model, already in models/ under its digest.
+    let content = serde_json::to_vec(&json!({"record": setup.records.to_str().unwrap(), "second": true})).unwrap();
+    let mut second = setup.model.clone();
+    second.sha256 = sha256_hex(&content);
+    second.bytes = content.len() as u64;
+    let file = setup.state.join("models").join(&second.sha256);
+    std::fs::write(&file, &content).unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let readings = plenty();
+    let held = std::sync::Arc::clone(&readings);
+    let running = Running::start(&setup, move |options| {
+        options.run.manager.refresh = Duration::from_millis(300);
+        options.run.memory = Some(held as std::sync::Arc<dyn spacegoat_worker::budget::MemoryReader>);
+    });
+    let mut conn = relay.accept().await;
+    conn.handshake(&setup.public_key()).await;
+    conn.ready().await;
+    let first_loads = || {
+        running
+            .err
+            .text()
+            .matches(&format!("model {} (fake-model) is being loaded", setup.model.sha256))
+            .count()
+    };
+    assert_eq!(first_loads(), 1);
+    // Over the default 8 GiB budget, then back down.
+    readings.resident.store(16 * GIB, std::sync::atomic::Ordering::SeqCst);
+    eventually_async(Duration::from_secs(10), "readiness was not withdrawn", || {
+        running.err.text().contains("budget")
+    })
+    .await;
+    readings.resident.store(GIB, std::sync::atomic::Ordering::SeqCst);
+    // A newer list selects the second model: it is loaded, the first one let go.
+    *panel.answer.lock().unwrap() = signed_list(2, FAR, vec![second.clone()]);
+    eventually_async(Duration::from_secs(10), "the second model was not loaded", || {
+        running
+            .err
+            .text()
+            .contains(&format!("model {} (fake-model) is being loaded", second.sha256))
+    })
+    .await;
+    // A newer list selects the first model again: the second is unloaded, and the first is not loaded again.
+    *panel.answer.lock().unwrap() = signed_list(3, FAR, vec![setup.model.clone()]);
+    eventually_async(Duration::from_secs(10), "the second model was not unloaded", || {
+        running
+            .err
+            .text()
+            .contains(&format!("model {} unloaded", second.sha256))
+    })
+    .await;
+    // Many times the manager's tick and load back-off (50 ms and 200 ms in these tests).
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(first_loads(), 1, "{}", running.err.text());
+    // The last `ready` the relay was sent takes no work, and a job is refused.
+    let mut last = None;
+    while let Ok(Some(frame)) = conn.next_within(Duration::from_millis(500)).await {
+        assert_eq!(frame["t"], "ready", "{frame}");
+        last = Some(frame);
+    }
+    assert_eq!(last.map(|frame| frame["slots"].clone()), Some(json!(0)));
+    let (_, close) = conn.job(&job_id(1), request()).await;
+    assert_eq!(close["status"], "refused");
+    assert_eq!(running.stop(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_model_process_that_ends_right_after_every_start_is_loaded_again_after_growing_waits() {
     let relay = FakeRelay::bind().await;
     let setup = setup(json!({"answer": answer_pieces()}), &relay.url(), NO_PANEL, FAR);

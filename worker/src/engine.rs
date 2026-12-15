@@ -18,6 +18,7 @@
 //!   one that went over its memory budget is not loaded again in this run. Nothing it logs comes from a request or an
 //!   answer.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -78,6 +79,9 @@ pub struct Engine {
     loaded: Mutex<Option<Loaded>>,
     /// Why the selected model is not loaded, while it is not.
     problem: Mutex<Option<String>>,
+    /// The models whose model process went over its memory budget in this run, by SHA-256, with why: never loaded
+    /// again, whichever list selects them later.
+    over_budget: Mutex<HashMap<String, String>>,
     /// A job is open on the model loaded: a list that expired or no longer names the model does not unload it until
     /// the job is closed (`spec/worker.md` section 5.7).
     job_open: AtomicBool,
@@ -97,6 +101,7 @@ impl Engine {
             catalog: catalog.map(Mutex::new),
             loaded: Mutex::new(None),
             problem: Mutex::new(None),
+            over_budget: Mutex::new(HashMap::new()),
             job_open: AtomicBool::new(false),
             clock,
         }
@@ -180,13 +185,23 @@ impl Engine {
     }
 
     /// Stop the model process, if one runs. The supervisor stays held, and its process's id readable, until the
-    /// process is stopped; only then is it let go.
+    /// process is stopped; only then is it let go. A model whose process ended over its memory budget is remembered
+    /// (`over_budget`), so that letting its supervisor go does not let it be loaded again.
     pub fn unload(&self) -> Option<Model> {
         let supervisor = lock(&self.loaded)
             .as_ref()
             .map(|loaded| Arc::clone(&loaded.supervisor))?;
         supervisor.stop();
-        lock(&self.loaded).take().map(|loaded| loaded.model)
+        let model = lock(&self.loaded).take().map(|loaded| loaded.model)?;
+        if let Some((why, true)) = supervisor.ended() {
+            lock(&self.over_budget).insert(model.sha256.clone(), why);
+        }
+        Some(model)
+    }
+
+    /// Why `model` is not loaded again in this run, when its model process went over its memory budget.
+    fn over_budget(&self, model: &Model) -> Option<String> {
+        lock(&self.over_budget).get(&model.sha256).cloned()
     }
 }
 
@@ -396,6 +411,15 @@ impl Manager {
                 return Step::Go;
             }
         };
+        if let Some(why) = self.engine.over_budget(&model) {
+            if said.as_deref() != Some(why.as_str()) {
+                self.log
+                    .line(format!("models: model {} not loaded: {why}", model.sha256));
+                *said = Some(why.clone());
+            }
+            *lock(&self.engine.problem) = Some(why);
+            return Step::Go;
+        }
         if Instant::now() < *next_load {
             return Step::Go;
         }
