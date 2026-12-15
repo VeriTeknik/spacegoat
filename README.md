@@ -102,6 +102,8 @@ It holds the key, the worker id, the owner's consent, the two addresses, the mod
 - The panel does not serve the model list or the model download addresses yet: `run` logs `the panel offers no model list to this worker (404)` and takes no job.
 - The release build uses `panic = "abort"`: a panic ends the process at once, and where the system writes core dumps, a dump of the worker can hold the prompts and answers in its memory then, and its private key.
   Turn core dumps off for the user that runs it (for example `ulimit -c 0`, or `LimitCORE=0` in a systemd unit).
+  That limit covers a dump the kernel writes to a file; on Linux, when `/proc/sys/kernel/core_pattern` starts with `|`, the dump is piped to a handler and the kernel does not apply the limit (`core(5)`).
+  There, turn off capture or storage in that handler as well (for systemd-coredump, `Storage=none` in `coredump.conf`).
 - TLS to the panel and to the relay is verified against the built-in Mozilla roots, but has not yet been exercised end to end against a deployed relay.
 
 ### Supporting different devices
