@@ -13,7 +13,7 @@ Python 3.10 or later, standard library only.
 
 - A window the feed does not know (`{}`, or a value outside the feed's rules) is never shown as 0. A provider with no known window, and a server reading older than 10 minutes, is cleared.
 - `demo: true` in the feed is said on every card ("Demo data.").
-- Every card lives 120 seconds (`--ttl`) and is sent again every 30 (`--interval`). If this program stops, or the feed cannot be read, nothing is sent and the cards leave the screen when their time runs out: an old number never stays on.
+- Every card lives 120 seconds (`--ttl`) and is sent again every 30 (`--interval`); `--ttl` must be at least `--interval` + 30, the most one read and send can take. If this program stops, or the feed cannot be read, nothing is sent and the cards leave the screen when their time runs out: an old number never stays on.
 - The words follow the display's language. On the display's own machine they follow its `lang` line in `/etc/spacegoat/display.conf`, read as the display reads it. Sending to another device, they are Turkish, the device's own default. `--lang en|tr` sets them. The window names (`5H`, `WEEK`) are the feed's.
 - A card shows only in its turn, only while the device's level is calm or a decision is pending, and, when the device has a `views` line, only if that line names it; with none, every live card takes its turn (`spec/device.md` 10.5).
 

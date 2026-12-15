@@ -235,6 +235,7 @@ class DeviceLanguage(unittest.TestCase):
         self.assertEqual(self.lang_of(b"\t lang\t=\tEN \r\n"), "en")
         self.assertEqual(self.lang_of(b"lang = en\nlang = tr\n"), "tr")
         self.assertEqual(self.lang_of(b"lang = de\n"), "tr")
+        self.assertEqual(self.lang_of(b"hub=https://h\nlang=en\nlang=de\n"), "en")
         self.assertEqual(self.lang_of(b"# lang = en\n"), "tr")
         self.assertEqual(self.lang_of(b"hub = https://h\n"), "tr")
         self.assertEqual(self.lang_of(b"lang = en\0\n"), "tr")
@@ -280,7 +281,7 @@ class Arguments(unittest.TestCase):
 
     def test_interval_shorter_than_ttl(self):
         with self.assertRaises(SystemExit):
-            q.main(["--feed", "http://h/v1/quota", "--token-file", "/nonexistent", "--interval", "120", "--ttl", "120"])
+            q.main(["--feed", "http://h/v1/quota", "--token-file", "/nonexistent", "--interval", "91", "--ttl", "120"])
 
 
 if __name__ == "__main__":

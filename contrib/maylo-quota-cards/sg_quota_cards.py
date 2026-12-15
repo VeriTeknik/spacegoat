@@ -36,6 +36,9 @@ FEED_MAX_BYTES = 2400
 CARD_MAX_BYTES = 1024
 DEFAULT_TTL_S = 120
 DEFAULT_INTERVAL_S = 30
+# The most one cycle can take: the feed's 10 s, then 5 s for each of the 4 cards over the network (the local socket is
+# quicker). A card is sent again at most interval + this after the one before it, which must still be within its time.
+CYCLE_MARGIN_S = 10 + 5 * 4
 SERVER_MAX_AGE_S = 600
 DEFAULT_SOCKET = "/run/spacegoat/cards.sock"
 DEFAULT_PORT = 8765
@@ -335,7 +338,7 @@ def card_problem(data: bytes) -> str | None:
 
 def device_lang(path: str = DISPLAY_CONF) -> str:
     """The display's `lang`, read as the display reads it (boards/linux/src/config.c): `key = value` lines, spaces and
-    tabs around both trimmed, `#` lines skipped, `en` or `tr` in any case, the last line wins, anything else is `tr`.
+    tabs around both trimmed, `#` lines skipped, `en` or `tr` in any case, the last line wins, an unknown value leaves the line before standing.
     Only that line is read. A file that cannot be read gives `tr`, the device's own default."""
     lang = DEFAULT_LANG
     try:
@@ -351,7 +354,8 @@ def device_lang(path: str = DISPLAY_CONF) -> str:
         key, _, value = raw.partition("=")
         if key.strip(" \t") == "lang":
             value = value.strip(" \t\r\n").lower()
-            lang = value if value in TEXT else DEFAULT_LANG
+            if value in TEXT:  # an unknown value is said by the display and changes nothing; the line before stands
+                lang = value
     return lang
 
 
@@ -552,8 +556,8 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--ttl is 60 to 86400")
     if args.interval < 30:
         p.error("--interval is at least 30")
-    if args.interval >= args.ttl:
-        p.error("--interval must be shorter than --ttl, or the cards run out between reads")
+    if args.interval + CYCLE_MARGIN_S > args.ttl:
+        p.error(f"--ttl must be at least --interval + {CYCLE_MARGIN_S}, or a slow read lets the cards run out")
     try:
         token = read_token(args.token_file)
         if args.to:
