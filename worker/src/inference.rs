@@ -1120,24 +1120,28 @@ enum Probe {
     NoWord,
 }
 
-/// Connect to `path` on a helper thread and wait at most `deadline` for the result: a connect to a Unix socket whose
-/// queue is full can block. A thread that does not finish in time is left to end on its own.
+/// Connect to `path`, waiting at most `deadline` for the result.
 fn probe(path: &Path, deadline: Duration) -> Probe {
+    match connect_within(path, deadline) {
+        Some(Ok(_)) => Probe::Answered,
+        Some(Err(_)) => Probe::Refused,
+        None => Probe::NoWord,
+    }
+}
+
+/// Connect to `path` on a helper thread and wait at most `deadline` for the result, `None` when none came in time:
+/// on Linux a connect to a Unix socket whose queue is full waits until a connection is accepted or the listener
+/// closes. A thread that does not finish in time is left to end on its own, and a connection it makes then is closed.
+fn connect_within(path: &Path, deadline: Duration) -> Option<io::Result<UnixStream>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     let path = path.to_path_buf();
-    let spawned = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("socket-probe".to_owned())
         .spawn(move || {
-            let _ = sender.send(UnixStream::connect(&path).is_ok());
-        });
-    if spawned.is_err() {
-        return Probe::NoWord;
-    }
-    match receiver.recv_timeout(deadline) {
-        Ok(true) => Probe::Answered,
-        Ok(false) => Probe::Refused,
-        Err(_) => Probe::NoWord,
-    }
+            let _ = sender.send(UnixStream::connect(&path));
+        })
+        .ok()?;
+    receiver.recv_timeout(deadline).ok()
 }
 
 /// The id `llama.pid` holds, when it holds one decimal number and is a regular file.
@@ -1180,10 +1184,21 @@ fn remove_socket(path: &Path) -> Result<(), NotStartable> {
 /// Whether the process answers `GET /health` with 200 (the model is loaded; 503 while it loads). `/health` needs no
 /// key, so none is sent.
 fn healthy(socket: &Path, timeout: Duration) -> bool {
-    let Ok(mut stream) = UnixStream::connect(socket) else {
+    // One deadline for the connect, the request and the status line: a connect can wait on a full queue, and a
+    // timeout per read would let an answer that trickles in run on.
+    let deadline = Instant::now() + timeout;
+    let left = || {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+    };
+    let Some(Ok(mut stream)) = connect_within(socket, timeout) else {
         return false;
     };
-    if stream.set_read_timeout(Some(timeout)).is_err() || stream.set_write_timeout(Some(timeout)).is_err() {
+    let Some(first) = left() else {
+        return false;
+    };
+    if stream.set_read_timeout(Some(first)).is_err() || stream.set_write_timeout(Some(first)).is_err() {
         return false;
     }
     if stream
@@ -1195,6 +1210,12 @@ fn healthy(socket: &Path, timeout: Duration) -> bool {
     let mut line = Vec::with_capacity(MAX_STATUS_LINE);
     let mut byte = [0u8; 1];
     while line.len() < MAX_STATUS_LINE && !line.ends_with(b"\r\n") {
+        let Some(left) = left() else {
+            return false;
+        };
+        // Shortened to what is left before each read. macOS refuses a new timeout once the peer has closed its end
+        // (a read then does not wait), so a refusal keeps the one set before.
+        let _ = stream.set_read_timeout(Some(left));
         match stream.read(&mut byte) {
             Ok(1) => line.extend_from_slice(&byte),
             _ => return false,
@@ -1342,6 +1363,86 @@ mod tests {
         drop(listener);
         assert!(remove_socket(&path).is_ok());
         assert!(std::fs::symlink_metadata(&path).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `healthy` on a thread of its own, waited for at most `wait`: `None` when it had not returned by then.
+    fn healthy_within(path: &Path, timeout: Duration, wait: Duration) -> Option<(bool, Duration)> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let path = path.to_path_buf();
+        std::thread::spawn(move || {
+            let began = Instant::now();
+            let answer = healthy(&path, timeout);
+            let _ = sender.send((answer, began.elapsed()));
+        });
+        receiver.recv_timeout(wait).ok()
+    }
+
+    #[test]
+    fn a_health_answer_that_trickles_in_is_given_up_at_the_probe_s_deadline() {
+        let dir = std::env::temp_dir().join(format!("sgw-health-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(SOCKET_FILE);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            // The first answers its status line one byte every 100 ms, each within the probe's 300 ms; the second
+            // at once.
+            for delay in [Duration::from_millis(100), Duration::ZERO] {
+                let Ok((mut stream, _)) = listener.accept() else { return };
+                let mut request = [0u8; 256];
+                let _ = stream.read(&mut request);
+                for byte in b"HTTP/1.1 200 OK\r\n\r\n" {
+                    if stream.write_all(&[*byte]).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(delay);
+                }
+            }
+        });
+        let (answer, took) = healthy_within(&path, Duration::from_millis(300), Duration::from_secs(10)).unwrap();
+        assert!(!answer, "a status line that took {took:?} counted");
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        // One that answers within the deadline still counts (the server may still be writing to the first for up to
+        // 2 s: a write to a closed peer need not fail at once).
+        let (answer, _) = healthy_within(&path, Duration::from_secs(5), Duration::from_secs(10)).unwrap();
+        assert!(answer);
+        let _ = server.join();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// On Linux a connect to a Unix socket whose queue is full waits until a connection is accepted (macOS refuses
+    /// it at once, so there is nothing to show there).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_health_probe_to_a_socket_whose_queue_is_full_ends_at_its_deadline() {
+        let dir = std::env::temp_dir().join(format!("sgw-queue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(SOCKET_FILE);
+        // Never accepts.
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let mut held = Vec::new();
+        loop {
+            match connect_within(&path, Duration::from_secs(1)) {
+                Some(Ok(stream)) => held.push(stream),
+                Some(Err(error)) if error.raw_os_error() == Some(24) => {
+                    // EMFILE: the queue (`net.core.somaxconn`) is longer than this process may open files for.
+                    eprintln!("skipped: the socket's queue could not be filled ({error})");
+                    std::fs::remove_dir_all(&dir).unwrap();
+                    return;
+                }
+                Some(Err(error)) => panic!("{error}"),
+                None => break,
+            }
+        }
+        let probed = healthy_within(&path, Duration::from_millis(300), Duration::from_secs(5));
+        // The connects still waiting end with the listener.
+        drop(listener);
+        drop(held);
+        let (answer, took) = probed.expect("the probe was still waiting to connect after 5 s");
+        assert!(!answer);
+        assert!(took < Duration::from_secs(1), "{took:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
