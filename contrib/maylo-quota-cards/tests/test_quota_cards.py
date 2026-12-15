@@ -184,6 +184,18 @@ class FeedToCards(unittest.TestCase):
         with self.assertRaisesRegex(q.FeedError, "within 1 s"):
             q.fetch_feed(f"https://127.0.0.1:{server.getsockname()[1]}/v1/quota", "t", timeout=1)
         self.assertLess(time.monotonic() - start, 1.5)
+        # A connect that takes most of the time leaves the handshake only what is left, not a timeout of its own.
+        threading.Thread(target=serve, daemon=True).start()
+        real = q._connect_one
+
+        def slow_connect(*a):
+            time.sleep(0.7)
+            return real(*a)
+
+        start = time.monotonic()
+        with mock.patch.object(q, "_connect_one", slow_connect), self.assertRaisesRegex(q.FeedError, "within 1 s"):
+            q.fetch_feed(f"https://127.0.0.1:{server.getsockname()[1]}/v1/quota", "t", timeout=1)
+        self.assertLess(time.monotonic() - start, 1.3)
         server.close()
 
     def test_feed_refusals(self):
