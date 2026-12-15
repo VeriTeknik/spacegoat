@@ -15,7 +15,7 @@ Python 3.10 or later, standard library only.
 - `demo: true` in the feed is said on every card ("Demo data.").
 - Every card lives 120 seconds (`--ttl`) and is sent again every 30 (`--interval`). If this program stops, or the feed cannot be read, nothing is sent and the cards leave the screen when their time runs out: an old number never stays on.
 - The words follow the display's language. On the display's own machine they follow its `lang` line in `/etc/spacegoat/display.conf`, read as the display reads it. Sending to another device, they are Turkish, the device's own default. `--lang en|tr` sets them. The window names (`5H`, `WEEK`) are the feed's.
-- A card shows only in its turn, only while the device's level is calm or a decision is pending, and only when the device's `views` line names it (`boards/linux/README.md`, "Cards").
+- A card shows only in its turn, only while the device's level is calm or a decision is pending, and, when the device has a `views` line, only if that line names it; with none, every live card takes its turn (`spec/device.md` 10.5).
 
 ## Running it
 
@@ -38,7 +38,7 @@ python3 -I sg_quota_cards.py --feed http://192.168.1.10:8787/v1/quota --token-fi
         --to 192.168.1.50 --sender k3m9x2pa --secret-file ~/.config/sg-card.secret
 ```
 
-Then name the cards in `/etc/spacegoat/display.conf`, for example `views = status quota-claude quota-gemini quota-server`.
+With no `views` line on the display the cards take their turns as they are. If it has one, name them in it, for example `views = status quota-claude quota-gemini quota-server`.
 
 `--once` reads and sends once and exits: 0 when every card was taken, 1 when the feed could not be read or a card was not taken, 2 when the card service cannot be reached, 64 when it was not started as it should be.
 
