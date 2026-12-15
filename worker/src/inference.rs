@@ -1420,6 +1420,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join(SOCKET_FILE);
+        // Filling the queue holds one file per place in it (`net.core.somaxconn`), while the other tests of this
+        // binary run beside it: skipped, before anything is opened, unless this process may open that many and more.
+        let queue: u64 = std::fs::read_to_string("/proc/sys/net/core/somaxconn")
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(u64::MAX);
+        let open_files: u64 = std::fs::read_to_string("/proc/self/limits")
+            .ok()
+            .and_then(|text| {
+                let line = text.lines().find(|line| line.starts_with("Max open files"))?.to_owned();
+                match line.split_whitespace().nth(3)? {
+                    "unlimited" => Some(u64::MAX),
+                    soft => soft.parse().ok(),
+                }
+            })
+            .unwrap_or(0);
+        if open_files < queue.saturating_add(2048) {
+            eprintln!("skipped: a queue of {queue} cannot be filled with at most {open_files} open files");
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
         // Never accepts.
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let mut held = Vec::new();
