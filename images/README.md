@@ -12,6 +12,8 @@ Every model shares the common layer here and adds its kernel, its boot path and 
 | `qemu-test` | the test harness (an aarch64 `virt` machine, no board firmware) | [`qemu-test/`](qemu-test/) |
 | `rpi-display`, `rpi3-display`, `getac-t800` | tryboot, U-Boot, GRUB | not yet |
 
+Every model, its hardware and how far it has come: [Models](../README.md#models).
+
 ## What is here
 
 | Part | File |
@@ -225,3 +227,4 @@ Two things about it matter for the image as a whole:
 - The QEMU test's boot path is the harness; each model's real one is tried on its hardware.
 - Not tried yet: the `display.conf` bind mount with a real file. A data partition that fails to mount is tried only by masking its unit.
 - The initramfs stops a start without `sg.root=`; a boot path must pass `panic=<seconds>` so that the stop is a restart and never a shell on the console.
+- The versions in `build-tools` are those of an arm64 build machine, and one of them (`squashfs-tools 1:4.6.1-1+b1`) is a rebuild whose number can differ on another architecture. On an amd64 build machine, as `getac-t800` will need, `build-env.sh` may fail to install that version, or `--check-tools` refuse what is installed, until `build-tools` records that architecture's versions too; either way it stops, it does not build with other tools.
