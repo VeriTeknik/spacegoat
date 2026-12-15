@@ -8,6 +8,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -99,6 +100,41 @@ class FeedToCards(unittest.TestCase):
             with self.assertRaises(q.FeedError, msg=url):
                 q.fetch_feed(url, "t", timeout=0.1)
 
+    def test_a_feed_that_trickles_in_is_cut_at_its_deadline(self):
+        # Every byte comes well inside a socket timeout; the whole answer would take ~6 s.
+        class Slow(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b'{"version":1,"demo":true}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    for b in body:
+                        self.wfile.write(bytes([b]))
+                        self.wfile.flush()
+                        time.sleep(0.25)
+                except OSError:
+                    pass
+
+            def log_message(self, *a):
+                pass
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            start = time.monotonic()
+            with self.assertRaisesRegex(q.FeedError, "within 1 s"):
+                q.fetch_feed(f"http://127.0.0.1:{httpd.server_port}/v1/quota", "t", timeout=1)
+            self.assertLess(time.monotonic() - start, 2)
+            # The cycle's deadline also bounds the feed when it is the nearer one.
+            start = time.monotonic()
+            with self.assertRaises(q.FeedError):
+                q.fetch_feed(f"http://127.0.0.1:{httpd.server_port}/v1/quota", "t", 10, q.Deadline(0.5))
+            self.assertLess(time.monotonic() - start, 1.5)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
     def test_feed_refusals(self):
         for body in (b"x" * 2401, b"not json", b"[]", b'{"version":2}', b'{"version":true}', b'{"version":1.0}'):
             with self.assertRaises(q.FeedError, msg=body[:20]):
@@ -161,6 +197,31 @@ class Sending(unittest.TestCase):
             server.close()
         self.assertEqual(answers, ["ok", "full", "ok"])
         self.assertEqual(lines, [b'set quota-claude {"a":1}\n', b"set quota-gemini {}\n", b"clear quota-server\n"])
+
+    def test_a_card_service_that_trickles_is_cut_at_the_deadline(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "cards.sock")
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(path)
+            server.listen(1)
+
+            def serve():
+                conn, _ = server.accept()
+                with conn:
+                    try:
+                        conn.recv(4096)
+                        for b in b"ok\n" * 10:
+                            conn.sendall(bytes([b]))
+                            time.sleep(0.3)
+                    except OSError:
+                        pass
+
+            threading.Thread(target=serve, daemon=True).start()
+            start = time.monotonic()
+            with self.assertRaises(OSError):
+                q.LocalSender(path).send([("quota-claude", b"{}"), ("quota-gemini", b"{}")], q.Deadline(0.5))
+            self.assertLess(time.monotonic() - start, 1.5)
+            server.close()
 
     def test_network_door(self):
         secret = bytes(range(16))
@@ -240,6 +301,11 @@ class DeviceLanguage(unittest.TestCase):
         self.assertEqual(self.lang_of(b"hub = https://h\n"), "tr")
         self.assertEqual(self.lang_of(b"lang = en\0\n"), "tr")
         self.assertEqual(q.device_lang("/nonexistent/display.conf"), "tr")
+        # A line of 1024 bytes is dropped whole by the display; one of 1023 is read.
+        self.assertEqual(self.lang_of(b"lang=en\nlang=" + b" " * 1017 + b"tr"), "en")
+        self.assertEqual(self.lang_of(b"lang=en\nlang=" + b" " * 1016 + b"tr"), "tr")
+        # A file over 4096 bytes is not read at all.
+        self.assertEqual(self.lang_of(b"lang = en\n" + b"#" * 4096 + b"\n"), "tr")
 
     def test_auto_follows_the_display_here_and_is_tr_over_the_network(self):
         seen = {}

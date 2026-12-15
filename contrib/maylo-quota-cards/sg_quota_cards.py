@@ -26,8 +26,10 @@ import re
 import socket
 import stat
 import sys
+import threading
 import time
 import urllib.parse
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 PROVIDERS = (("gemini", "Gemini"), ("claude", "Claude"), ("openai", "OpenAI"))
@@ -36,9 +38,12 @@ FEED_MAX_BYTES = 2400
 CARD_MAX_BYTES = 1024
 DEFAULT_TTL_S = 120
 DEFAULT_INTERVAL_S = 30
-# The most one cycle can take: the feed's 10 s, then 5 s for each of the 4 cards over the network (the local socket is
-# quicker). A card is sent again at most interval + this after the one before it, which must still be within its time.
-CYCLE_MARGIN_S = 10 + 5 * 4
+# The most one cycle can take, held by a deadline (`Deadline`): the feed's 10 s, then 5 s for each of the 4 cards. A card
+# is sent again at most interval + this after the one before it, which must still be within its time.
+FEED_DEADLINE_S = 10
+CYCLE_MARGIN_S = FEED_DEADLINE_S + 5 * 4
+CONFIG_MAX = 4096  # boards/linux/src/config.h SG_CONFIG_MAX: a larger file is not read at all
+CONFIG_LINE_MAX = 1023  # boards/linux/src/config.c: a longer line is dropped whole
 SERVER_MAX_AGE_S = 600
 DEFAULT_SOCKET = "/run/spacegoat/cards.sock"
 DEFAULT_PORT = 8765
@@ -338,17 +343,21 @@ def card_problem(data: bytes) -> str | None:
 
 def device_lang(path: str = DISPLAY_CONF) -> str:
     """The display's `lang`, read as the display reads it (boards/linux/src/config.c): `key = value` lines, spaces and
-    tabs around both trimmed, `#` lines skipped, `en` or `tr` in any case, the last line wins, an unknown value leaves the line before standing.
-    Only that line is read. A file that cannot be read gives `tr`, the device's own default."""
+    tabs around both trimmed, `#` lines skipped, `en` or `tr` in any case, the last line wins, an unknown value leaves
+    the line before standing, a line over 1023 bytes is dropped whole. Only that line is read. A file the display would
+    not read (missing, over 4096 bytes, holding a byte 0) gives `tr`, the device's own default."""
     lang = DEFAULT_LANG
     try:
         with open(path, "rb") as f:
-            text = f.read(64 * 1024)
+            data = f.read(CONFIG_MAX + 1)
     except OSError:
         return lang
-    if b"\0" in text:
+    if len(data) > CONFIG_MAX or b"\0" in data:
         return lang
-    for raw in text.decode("utf-8", "replace").split("\n"):
+    for line in data.split(b"\n"):
+        if len(line) > CONFIG_LINE_MAX:
+            continue
+        raw = line.decode("utf-8", "replace")
         if "=" not in raw or raw.strip(" \t\r").startswith("#"):
             continue
         key, _, value = raw.partition("=")
@@ -359,6 +368,50 @@ def device_lang(path: str = DISPLAY_CONF) -> str:
     return lang
 
 
+# --- The cycle's deadline ------------------------------------------------------------------------------------------
+
+class Deadline:
+    """One point in time a piece of work must end by. A socket timeout bounds one wait, not the work: an answer that
+    comes a byte at a time never trips it. So each connection is cut when the deadline passes (`cut`), whatever it is
+    waiting on, and the work fails like any other unreachable service."""
+
+    def __init__(self, seconds: float, at: float | None = None):
+        self.at = time.monotonic() + seconds if at is None else at
+        self.passed = False
+
+    def within(self, seconds: float) -> "Deadline":
+        return Deadline(0, min(self.at, time.monotonic() + seconds))
+
+    def remaining(self) -> float:
+        left = self.at - time.monotonic()
+        if left <= 0:
+            self.passed = True
+            raise TimeoutError("the deadline passed")
+        return left
+
+    @contextmanager
+    def cut(self, sock: socket.socket):
+        def shut() -> None:
+            self.passed = True
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+        timer = threading.Timer(self.remaining(), shut)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+
+
+def _connect(conn: http.client.HTTPConnection, deadline: Deadline) -> None:
+    conn.timeout = min(conn.timeout, deadline.remaining()) if conn.timeout else deadline.remaining()
+    conn.connect()
+
+
 # --- Sending --------------------------------------------------------------------------------------------------
 
 class LocalSender:
@@ -367,16 +420,20 @@ class LocalSender:
     def __init__(self, path: str = DEFAULT_SOCKET, timeout: float = 5.0):
         self.path, self.timeout = path, timeout
 
-    def send(self, changes: list[tuple[str, bytes | None]]) -> list[str]:
+    def send(self, changes: list[tuple[str, bytes | None]], deadline: Deadline | None = None) -> list[str]:
+        deadline = deadline or Deadline(CYCLE_MARGIN_S)
         answers = []
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            s.settimeout(self.timeout)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s, deadline.cut(s):
+            s.settimeout(min(self.timeout, deadline.remaining()))
             s.connect(self.path)
             reader = s.makefile("rb")
             for card_id, data in changes:
                 line = f"set {card_id} ".encode() + data if data is not None else f"clear {card_id}".encode()
                 s.sendall(line + b"\n")
-                answers.append(reader.readline(64).decode("ascii", "replace").strip())
+                answer = reader.readline(64)
+                if not answer.endswith(b"\n"):
+                    raise ConnectionError("the card service closed the line" + (" at the deadline" if deadline.passed else ""))
+                answers.append(answer.decode("ascii", "replace").strip())
         return answers
 
 
@@ -413,7 +470,8 @@ class NetworkSender:
         self.last_ms = max(int(time.time() * 1000), self.last_ms + 1)
         return str(self.last_ms)
 
-    def send(self, changes: list[tuple[str, bytes | None]]) -> list[str]:
+    def send(self, changes: list[tuple[str, bytes | None]], deadline: Deadline | None = None) -> list[str]:
+        deadline = deadline or Deadline(CYCLE_MARGIN_S)
         answers = []
         for card_id, data in changes:
             method, path, body = ("PUT", f"/cards/{card_id}", data) if data is not None else ("DELETE", f"/cards/{card_id}", b"")
@@ -423,11 +481,13 @@ class NetworkSender:
                 headers["Content-Length"] = str(len(body))
             conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
             try:
-                conn.putrequest(method, path, skip_host=False, skip_accept_encoding=True)
-                for k, v in headers.items():
-                    conn.putheader(k, v)
-                conn.endheaders(body if body else None)
-                answers.append(str(conn.getresponse().status))
+                _connect(conn, deadline)
+                with deadline.cut(conn.sock):
+                    conn.putrequest(method, path, skip_host=False, skip_accept_encoding=True)
+                    for k, v in headers.items():
+                        conn.putheader(k, v)
+                    conn.endheaders(body if body else None)
+                    answers.append(str(conn.getresponse().status))
             finally:
                 conn.close()
         return answers
@@ -450,7 +510,9 @@ def read_token(path: str) -> str:
     return token
 
 
-def fetch_feed(url: str, token: str, timeout: float = 10.0) -> dict:
+def fetch_feed(url: str, token: str, timeout: float = 10.0, deadline: Deadline | None = None) -> dict:
+    """The feed, read whole within `timeout` seconds (and the deadline, when one is given), however it trickles in."""
+    deadline = (deadline or Deadline(timeout)).within(timeout)
     try:
         parts = urllib.parse.urlsplit(url)
         port = parts.port
@@ -461,18 +523,29 @@ def fetch_feed(url: str, token: str, timeout: float = 10.0) -> dict:
     conn_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
     conn = conn_class(parts.hostname, port, timeout=timeout)
     try:
-        conn.request("GET", parts.path or "/v1/quota", headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
-        resp = conn.getresponse()
-        if resp.status != 200:
-            raise FeedError(f"the feed answered {resp.status}")
-        length = resp.getheader("Content-Length")
-        if length is None or not length.isdigit() or int(length) > FEED_MAX_BYTES:
-            raise FeedError("the feed has no Content-Length, or one over 2400")
-        return parse_feed(resp.read(int(length) + 1))
-    except (OSError, http.client.HTTPException, ValueError) as exc:
+        _connect(conn, deadline)
+        with deadline.cut(conn.sock):
+            return _read_feed(conn, parts, token)
+    except (FeedError, OSError, http.client.HTTPException, ValueError) as exc:
+        # A feed cut at the deadline may look like a short or broken one: said as what it is.
+        if deadline.passed:
+            raise FeedError(f"the feed was not read within {timeout:g} s") from exc
+        if isinstance(exc, FeedError):
+            raise
         raise FeedError(f"the feed cannot be reached ({type(exc).__name__})") from exc
     finally:
         conn.close()
+
+
+def _read_feed(conn: http.client.HTTPConnection, parts: urllib.parse.SplitResult, token: str) -> dict:
+    conn.request("GET", parts.path or "/v1/quota", headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+    resp = conn.getresponse()
+    if resp.status != 200:
+        raise FeedError(f"the feed answered {resp.status}")
+    length = resp.getheader("Content-Length")
+    if length is None or not length.isdigit() or int(length) > FEED_MAX_BYTES:
+        raise FeedError("the feed has no Content-Length, or one over 2400")
+    return parse_feed(resp.read(int(length) + 1))
 
 
 # --- The loop ---------------------------------------------------------------------------------------------------
@@ -515,15 +588,16 @@ def settle(state: State, changes: list[tuple[str, bytes | None]], answers: list[
 
 
 def run_once(args, sender, state: State, token: str) -> int:
+    deadline = Deadline(CYCLE_MARGIN_S)
     try:
-        feed = fetch_feed(args.feed, token)
+        feed = fetch_feed(args.feed, token, FEED_DEADLINE_S, deadline)
     except FeedError as exc:
         # Nothing is sent: the cards on the device run out by their own time, and no old number stays on.
         print(f"sg-quota-cards: {exc}", file=sys.stderr)
         return 1
     changes = changes_for(cards_from_feed(feed, time.time(), args.lang, args.ttl), state)
     try:
-        answers = sender.send(changes)
+        answers = sender.send(changes, deadline)
     except (OSError, http.client.HTTPException) as exc:
         settle(state, changes, None)
         print(f"sg-quota-cards: the card service cannot be reached ({type(exc).__name__})", file=sys.stderr)
