@@ -196,7 +196,15 @@ fn relay_origin(url: &str, allow_local: bool) -> Result<String, &'static str> {
     } else {
         Some(host.rsplit_once(':').map_or(host, |(name, _)| name))
     };
-    let literal = name.is_none_or(|name| name.parse::<Ipv4Addr>().is_ok());
+    // A resolver also reads the numeric spellings of an IPv4 address (`2130706433`, `127.1`, `0x7f.0.0.1`) as an
+    // address. Each of them ends in a label that is all digits or starts with `0x`, and no host name does.
+    let literal = name.is_none_or(|name| {
+        let last = name.rsplit('.').next().unwrap_or(name);
+        name.parse::<Ipv4Addr>().is_ok()
+            || (!last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()))
+            || last.starts_with("0x")
+            || last.starts_with("0X")
+    });
     if literal && scheme != "ws" {
         return Err("an IP address: name the relay by its host name");
     }
@@ -452,6 +460,11 @@ mod tests {
             "wss://192.0.2.1",
             "wss://127.0.0.1",
             "wss://192.0.2.1:443",
+            "wss://2130706433",
+            "wss://127.1",
+            "wss://0x7f.0.0.1",
+            "wss://0X7F000001",
+            "wss://relay.example.123",
         ] {
             for allow_local in [false, true] {
                 assert_eq!(
