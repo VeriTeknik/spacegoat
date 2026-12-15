@@ -656,29 +656,39 @@ static void put_message(crypto_sha512_ctx *ctx, const envelope *e) {
   put(ctx, "}");
 }
 
+/* Whether [8]P is the neutral point. */
+static int small_order(const point *P, const curve *k) {
+  static const uint8_t NEUTRAL[32] = {1};
+  point q;
+  uint8_t enc[32];
+  point_add(&q, P, P, k);
+  point_add(&q, &q, &q, k);
+  point_add(&q, &q, &q, k);
+  point_encode(enc, &q);
+  return memcmp(enc, NEUTRAL, 32) == 0;
+}
+
 /*
- * export.md section 5, steps 1 to 5, with the rule update.md section 3 adds:
+ * export.md section 5, steps 1 to 5, with the two rules update.md section 3 adds:
  *   1. A decodes (RFC 8032 section 5.1.3), its y below p;
  *   +. A is not of small order: [8]A is not the neutral point;
  *   2. S is below L;
+ *   +. R is not the encoding of a point of small order. R is read here only for this; a spelling that does not
+ *      decode, or decodes from a y not below p, is no point's encoding and fails at step 5 instead;
  *   3. k = SHA-512(R || A || message) mod L;
- *   4-5. the encoding of [S]B - [k]A equals R byte for byte; R is never decoded.
+ *   4-5. the encoding of [S]B - [k]A equals R byte for byte.
  */
 static int signature_ok(const envelope *e, const uint8_t public_key[32]) {
-  static const uint8_t NEUTRAL[32] = {1};
   const uint8_t *R = e->signature, *S = e->signature + 32;
   curve k;
-  point A, q, sb, ka;
+  point A, q, sb, ka, r;
   uint8_t enc[32], hash[64], h[32];
   crypto_sha512_ctx ctx;
   curve_init(&k);
   if (!point_decode(&A, public_key, &k)) return 0;
-  point_add(&q, &A, &A, &k);
-  point_add(&q, &q, &q, &k);
-  point_add(&q, &q, &q, &k);
-  point_encode(enc, &q);
-  if (memcmp(enc, NEUTRAL, 32) == 0) return 0;
+  if (small_order(&A, &k)) return 0;
   if (!below_l(S)) return 0;
+  if (point_decode(&r, R, &k) && small_order(&r, &k)) return 0;
   crypto_sha512_init(&ctx);
   crypto_sha512_update(&ctx, R, 32);
   crypto_sha512_update(&ctx, public_key, 32);

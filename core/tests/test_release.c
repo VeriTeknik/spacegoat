@@ -200,6 +200,8 @@ static void test_fresh_signature(void) {
  * one of Monocypher's own check disagree. In both, R' = [S]B - [k]A is the neutral point: S = k * a with A = [a]B.
  * R is not its encoding but a point R' differs from by a point of small order, or another spelling of R' itself.
  * Monocypher's check takes both; the contract refuses both, since R must equal the encoding of R' byte for byte.
+ * R spelled as the neutral point's own encoding satisfies the equation, and is refused by the rule update.md
+ * section 3 adds: R is not the encoding of a point of small order. update.json carries the same four cases.
  */
 static void forged_neutral(const uint8_t R[32], sg_release_result want, int monocypher_takes) {
   const sg_update_manifest *man = &SG_UPDATE_MANIFESTS[0];
@@ -226,10 +228,10 @@ static void forged_neutral(const uint8_t R[32], sg_release_result want, int mono
 
 static void test_cofactorless(void) {
   uint8_t R[32];
-  /* The neutral point's own encoding: the equation holds byte for byte. */
+  /* The neutral point's own encoding: the equation holds byte for byte, but R is of small order. */
   memset(R, 0, 32);
   R[0] = 1;
-  forged_neutral(R, SG_REL_OK, 1);
+  forged_neutral(R, SG_REL_BAD_SIGNATURE, 1);
   /* The point of order 2 (y = -1): R' - R is of small order. */
   memset(R, 0xff, 32);
   R[0] = 0xec;

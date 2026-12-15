@@ -85,9 +85,12 @@ The envelope need not be written in canonical form: a device rebuilds the canoni
 The hub service sends it compact, with keys sorted, as the vectors do.
 
 **How a signature is verified.** Over the message above and the public key the device embeds under the named key id, exactly as the `signature` check of [`export.md`](export.md) section 5, steps 1 to 5: a public key whose `y` is not below p or has no point fails; an `S` not below the group order L fails; `R` is never decoded and must equal the encoding of [S]B - [k]A byte for byte (the cofactorless equation).
-One rule is added here: a public key of **small order** fails.
+Two rules are added here.
+A public key of **small order** fails.
 A key `A` is of small order when [8]A is the neutral element (the point with x = 0 and y = 1).
 A device never embeds such a key, and a build that would embed one is refused; the check stays in the verification so that the rule does not rest on the build alone.
+An `R` that is, byte for byte, the encoding (RFC 8032 section 5.1.2) of a point of small order fails as well.
+The equation already refuses every other spelling of such a point; this rule refuses the neutral element's own encoding, `01` followed by 31 zero bytes, which the equation takes when S = k·a, and which some Ed25519 libraries refuse and others take.
 An embedded key whose text is not `ed25519:` followed by 32 bytes in canonical base64url without padding cannot verify anything and fails in the same way: the result is `bad_signature` (section 4, step 4).
 
 ## 4. Verification

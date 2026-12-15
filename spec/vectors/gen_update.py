@@ -283,6 +283,39 @@ SMALL_ORDER_KEY_TEXT = "ed25519:" + b64u(IDENTITY)
 add("small-order-signature-12", envelope_text(M12, sig_text(PRIMARY_ID, IDENTITY + bytes(32))),
     "Counter 12 with R = the identity encoding and S = 0: it verifies, cofactorless, under the identity key.")
 
+# Forged R: S = k * a, so [S]B - [k]A is the neutral point R' whatever R is (k depends on R; A = [a]B is the
+# primary key). R must equal the encoding of R' byte for byte (update.md section 3, the cofactorless equation),
+# so only R = the identity encoding satisfies the equation, and the rule on an R of small order refuses it. The
+# other three are where a cofactored check, or one that decodes R, would take the signature: R differs from R' by
+# a point of small order, or is another spelling of R'.
+PRIMARY_SEED = bytes(range(0, 32))
+_h = hashlib.sha512(PRIMARY_SEED).digest()
+PRIMARY_SCALAR = (int.from_bytes(_h[:32], "little") & ((1 << 254) - 8)) | (1 << 254)
+PRIMARY_PUBLIC = PRIMARY.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+M12_MESSAGE = PREFIX + canonical(M12).encode("utf-8")
+
+
+def forged_neutral(r_bytes):
+    k = int.from_bytes(hashlib.sha512(r_bytes + PRIMARY_PUBLIC + M12_MESSAGE).digest(), "little") % L
+    return r_bytes + ((k * PRIMARY_SCALAR) % L).to_bytes(32, "little")
+
+
+FORGED_R = {
+    "forged-r-identity-12": (IDENTITY, "R is the identity encoding and S = k * a: [S]B - [k]A is the identity, "
+                             "whose encoding R is, byte for byte. The equation holds; R is of small order."),
+    "forged-r-order-2-12": (bytes([0xEC]) + bytes([0xFF]) * 30 + bytes([0x7F]),
+                            "S = k * a, so [S]B - [k]A is the identity, but R is the point of order 2 (y = -1). "
+                            "A cofactored check takes it; the encodings differ."),
+    "forged-r-y-not-reduced-12": (bytes([0xEE]) + bytes([0xFF]) * 30 + bytes([0x7F]),
+                                  "S = k * a, R the identity spelled with y = 1 + p, not below p. A check that "
+                                  "decodes R and compares points takes it; the encodings differ."),
+    "forged-r-sign-bit-12": (bytes([1]) + bytes(30) + bytes([0x80]),
+                             "S = k * a, R the identity with the sign bit of x = 0 set: not canonical. A check "
+                             "that decodes R and compares points takes it; the encodings differ."),
+}
+for _name, (_r, _note) in FORGED_R.items():
+    add(_name, envelope_text(M12, sig_text(PRIMARY_ID, forged_neutral(_r))), _note)
+
 # Cases --------------------------------------------------------------------
 
 
@@ -377,6 +410,10 @@ case("small-order-embedded-key", "small-order-signature-12", D, "bad_signature",
      "This case's keys replace the top-level keys: test-release-primary is the identity point, a key of small "
      "order. The signature verifies under it by the cofactorless equation; step 4 still refuses the key.",
      keys={PRIMARY_ID: SMALL_ORDER_KEY_TEXT, BACKUP_ID: public_text(BACKUP)})
+case("forged-r-identity", "forged-r-identity-12", D, "bad_signature")
+case("forged-r-order-2", "forged-r-order-2-12", D, "bad_signature")
+case("forged-r-y-not-reduced", "forged-r-y-not-reduced-12", D, "bad_signature")
+case("forged-r-sign-bit", "forged-r-sign-bit-12", D, "bad_signature")
 
 # Field bounds.
 for env in ("chip-version-null-on-esp-app", "chip-version-16", "min-source-equals-counter", "counter-zero",
@@ -478,6 +515,11 @@ def cofactorless_verify(pub, sig, msg):
 small = json.loads(envelopes["small-order-signature-12"]["envelopeText"])
 small_sig = base64.urlsafe_b64decode(small["signature"].split(":")[2] + "==")
 assert cofactorless_verify(IDENTITY, small_sig, PREFIX + canonical(small["manifest"]).encode("utf-8"))
+# forged-r-identity-12 satisfying the equation shows PRIMARY_SCALAR is the primary key's scalar: [S]B - [k]A is the identity.
+for _name in FORGED_R:
+    _sig = base64.urlsafe_b64decode(signature_of(envelopes[_name]["envelopeText"]).split(":")[2] + "==")
+    assert int.from_bytes(_sig[32:], "little") < L
+    assert cofactorless_verify(PRIMARY_PUBLIC, _sig, M12_MESSAGE) == (_name == "forged-r-identity-12"), _name
 primary_sig = base64.urlsafe_b64decode(signature_of(primary_text).split(":")[2] + "==")
 pk1 = PRIMARY.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 assert cofactorless_verify(pk1, primary_sig, PREFIX + canonical(M12).encode("utf-8"))

@@ -497,9 +497,11 @@ def check_envelope(envelope_text, device, keys):
     if key_id not in keys:
         return "unknown_key"
 
-    # Step 4: the signature verifies under that key (E5 steps 1 to 5), and that key is not of small order (U3).
+    # Step 4: the signature verifies under that key (E5 steps 1 to 5), that key is not of small order, and R is not
+    # the encoding of a point of small order (U3). An R that does not decode is not called small order; it fails at
+    # the equation instead.
     public = parse_public_key(keys[key_id])
-    if public is None or is_small_order(public):
+    if public is None or is_small_order(public) or is_small_order(signature[:32]):
         return "bad_signature"
     if not ed25519_verify(public, release_message(manifest), signature):
         return "bad_signature"

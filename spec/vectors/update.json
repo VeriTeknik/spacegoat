@@ -285,6 +285,26 @@
       "name": "small-order-signature-12",
       "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}",
       "note": "Counter 12 with R = the identity encoding and S = 0: it verifies, cofactorless, under the identity key."
+    },
+    {
+      "name": "forged-r-identity-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADRRUrAAA4pH0Had9UnxjTZu6cf4cCVv4wuSGRTOD4jCQ\"}",
+      "note": "R is the identity encoding and S = k * a: [S]B - [k]A is the identity, whose encoding R is, byte for byte. The equation holds; R is of small order."
+    },
+    {
+      "name": "forged-r-order-2-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:7P_______________________________________388ykrVdQECqDw6xUoGGr73pKLC7cIq-p7iVl83M0WfDA\"}",
+      "note": "S = k * a, so [S]B - [k]A is the identity, but R is the point of order 2 (y = -1). A cofactored check takes it; the encodings differ."
+    },
+    {
+      "name": "forged-r-y-not-reduced-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:7v_______________________________________3-9KNwIm7bLfF4wCexhvfK9-4mdlp_UWnnVFftCuklBBA\"}",
+      "note": "S = k * a, R the identity spelled with y = 1 + p, not below p. A check that decodes R and compares points takes it; the encodings differ."
+    },
+    {
+      "name": "forged-r-sign-bit-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIDr-YDv084pynd5W_Rif9mFvmK_fbxmEjqkqJJ1JH2mDQ\"}",
+      "note": "S = k * a, R the identity with the sign bit of x = 0 set: not canonical. A check that decodes R and compares points takes it; the encodings differ."
     }
   ],
   "cases": [
@@ -946,6 +966,58 @@
         "test-release-backup": "ed25519:Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
       },
       "note": "This case's keys replace the top-level keys: test-release-primary is the identity point, a key of small order. The signature verifies under it by the cofactorless equation; step 4 still refuses the key."
+    },
+    {
+      "name": "forged-r-identity",
+      "envelope": "forged-r-identity-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "format": "esp-app",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "bad_signature"
+    },
+    {
+      "name": "forged-r-order-2",
+      "envelope": "forged-r-order-2-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "format": "esp-app",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "bad_signature"
+    },
+    {
+      "name": "forged-r-y-not-reduced",
+      "envelope": "forged-r-y-not-reduced-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "format": "esp-app",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "bad_signature"
+    },
+    {
+      "name": "forged-r-sign-bit",
+      "envelope": "forged-r-sign-bit-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "format": "esp-app",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "bad_signature"
     },
     {
       "name": "chip-version-null-on-esp-app",
