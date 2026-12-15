@@ -454,6 +454,51 @@ fn a_list_older_than_one_taken_is_refused_even_after_a_restart() {
 }
 
 #[test]
+fn a_list_that_cannot_be_recorded_leaves_the_one_kept_usable_after_a_restart() {
+    let dir = TempDir::new();
+    let state = paired(&dir);
+    let small = model("small", b"small model", GIB);
+    let mut catalog = Catalog::open(&state, root()).unwrap();
+    catalog.offer(&answer(5, LATER, vec![small.clone()]), at(0)).unwrap();
+    // The list's name holds a directory for a while: the newer list cannot be written there.
+    let list_file = state.join("model-list.json");
+    let kept = std::fs::read(&list_file).unwrap();
+    std::fs::remove_file(&list_file).unwrap();
+    std::fs::create_dir(&list_file).unwrap();
+    assert!(matches!(
+        catalog.offer(&answer(6, LATER, vec![small.clone()]), at(0)),
+        Err(OfferError::NotRecorded(_))
+    ));
+    assert_eq!(catalog.held().unwrap().seq(), 5);
+    // Put right, a restart still holds the list kept: the floor was not moved past it.
+    std::fs::remove_dir(&list_file).unwrap();
+    std::fs::write(&list_file, &kept).unwrap();
+    let restarted = Catalog::open(&state, root()).unwrap();
+    assert_eq!(restarted.floor(), Some(5));
+    assert_eq!(restarted.held().map(ModelList::seq), Some(5));
+
+    // The list written but not its floor: the list kept carries the floor across a restart, and older lists stay out.
+    let seq_file = state.join("model-list.seq");
+    std::fs::remove_file(&seq_file).unwrap();
+    std::fs::create_dir(&seq_file).unwrap();
+    assert!(matches!(
+        catalog.offer(&answer(6, LATER, vec![small.clone()]), at(0)),
+        Err(OfferError::NotRecorded(_))
+    ));
+    assert_eq!(
+        refusal(catalog.offer(&answer(5, LATER, vec![small.clone()]), at(0))),
+        Refusal::Older { seq: 5, floor: 6 }
+    );
+    std::fs::remove_dir(&seq_file).unwrap();
+    let mut restarted = Catalog::open(&state, root()).unwrap();
+    assert_eq!(restarted.floor(), Some(6));
+    assert_eq!(restarted.held().map(ModelList::seq), Some(6));
+    // The next list taken writes the floor that was missed.
+    restarted.offer(&answer(6, LATER, vec![small.clone()]), at(0)).unwrap();
+    assert_eq!(std::fs::read_to_string(&seq_file).unwrap(), "6\n");
+}
+
+#[test]
 fn an_expired_list_offers_no_model_and_status_says_why() {
     let dir = TempDir::new();
     let state = paired(&dir);

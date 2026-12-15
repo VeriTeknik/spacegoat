@@ -806,16 +806,18 @@ impl Catalog {
                 return Err(OfferError::Refused(refusal));
             }
         };
-        if self.floor.is_none_or(|floor| list.seq > floor) {
-            fsutil::write_own_file(
-                &self.state_dir.join(LIST_SEQ_FILE),
-                format!("{}\n", list.seq).as_bytes(),
-            )
-            .map_err(|error| OfferError::NotRecorded(FileError(LIST_SEQ_FILE, error)))?;
-            self.floor = Some(list.seq);
-        }
+        // The list first, then its floor: a list that cannot be written leaves the pair kept as it was, and a floor
+        // that cannot be written is read back from the list (`open` takes the higher of the two). `judge` refused
+        // anything below the floor, so `list.seq` is the floor from here on; it is written again whenever a list is
+        // taken, so a floor that failed to be written once is put right by the next list taken.
         fsutil::write_own_file(&self.state_dir.join(LIST_FILE), answer)
             .map_err(|error| OfferError::NotRecorded(FileError(LIST_FILE, error)))?;
+        self.floor = Some(list.seq);
+        fsutil::write_own_file(
+            &self.state_dir.join(LIST_SEQ_FILE),
+            format!("{}\n", list.seq).as_bytes(),
+        )
+        .map_err(|error| OfferError::NotRecorded(FileError(LIST_SEQ_FILE, error)))?;
         match remove_own_file(&self.state_dir.join(LIST_REFUSAL_FILE)) {
             Ok(_) => {}
             Err(error) => return Err(OfferError::NotRecorded(FileError(LIST_REFUSAL_FILE, error))),
