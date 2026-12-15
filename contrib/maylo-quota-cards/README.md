@@ -14,7 +14,7 @@ Python 3.10 or later, standard library only.
 - A window the feed does not know (`{}`, or a value outside the feed's rules) is never shown as 0. A provider with no known window, and a server reading older than 10 minutes, is cleared.
 - `demo: true` in the feed is said on every card ("Demo data.").
 - Every card lives 120 seconds (`--ttl`) and is sent again every 30 (`--interval`). If this program stops, or the feed cannot be read, nothing is sent and the cards leave the screen when their time runs out: an old number never stays on.
-- The words are English or Turkish (`--lang en|tr`); the window names (`5H`, `WEEK`) are the feed's.
+- The words follow the display's language. On the display's own machine they follow its `lang` line in `/etc/spacegoat/display.conf`, read as the display reads it. Sending to another device, they are Turkish, the device's own default. `--lang en|tr` sets them. The window names (`5H`, `WEEK`) are the feed's.
 - A card shows only in its turn, only while the device's level is calm or a decision is pending, and only when the device's `views` line names it (`boards/linux/README.md`, "Cards").
 
 ## Running it
@@ -44,7 +44,7 @@ Then name the cards in `/etc/spacegoat/display.conf`, for example `views = statu
 
 ## What it does not do
 
-- It reads nothing of the device, its company or its status, and sends nothing to the hub service.
+- Of the device it reads only the `lang` line of its configuration, and only on the same machine with `--lang auto`. It reads nothing of the company or the status, and sends nothing to the hub service.
 - It never logs the token, the secret or a card's text; a failure is one line on stderr that names what failed.
 - It does not draw anything itself: how a ring or bodies look is the device's.
 

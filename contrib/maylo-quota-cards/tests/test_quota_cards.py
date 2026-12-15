@@ -68,7 +68,8 @@ class FeedToCards(unittest.TestCase):
 
     def test_demo_is_said(self):
         feed = {"version": 1, "demo": True, "gemini": {"first": {"remaining": 5, "label": "DAY", "resetIn": 0}}}
-        self.assertEqual(q.cards_from_feed(feed, 0)["quota-gemini"]["more"], "Demo data.")
+        self.assertEqual(q.cards_from_feed(feed, 0, "en")["quota-gemini"]["more"], "Demo data.")
+        self.assertEqual(q.cards_from_feed(feed, 0)["quota-gemini"]["more"], "Örnek veri.")
 
     def test_old_or_future_server_reading_is_cleared(self):
         for updated in (1000 - 601, 1000 + 601):
@@ -220,6 +221,50 @@ class Changes(unittest.TestCase):
         self.assertEqual(q.changes_for({"quota-claude": None}, state), [("quota-claude", None)])
         q.settle(state, gone, ["refused"])
         self.assertEqual(q.changes_for({"quota-claude": None}, state), [("quota-claude", None)])
+
+
+class DeviceLanguage(unittest.TestCase):
+    def lang_of(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "display.conf")
+            Path(path).write_bytes(text)
+            return q.device_lang(path)
+
+    def test_read_as_the_display_reads_it(self):
+        self.assertEqual(self.lang_of(b"hub = https://h\nlang = en\n"), "en")
+        self.assertEqual(self.lang_of(b"\t lang\t=\tEN \r\n"), "en")
+        self.assertEqual(self.lang_of(b"lang = en\nlang = tr\n"), "tr")
+        self.assertEqual(self.lang_of(b"lang = de\n"), "tr")
+        self.assertEqual(self.lang_of(b"# lang = en\n"), "tr")
+        self.assertEqual(self.lang_of(b"hub = https://h\n"), "tr")
+        self.assertEqual(self.lang_of(b"lang = en\0\n"), "tr")
+        self.assertEqual(q.device_lang("/nonexistent/display.conf"), "tr")
+
+    def test_auto_follows_the_display_here_and_is_tr_over_the_network(self):
+        seen = {}
+        real = q.run_once
+
+        def stop(args, sender, state, token):
+            seen["lang"] = args.lang
+            return 0
+
+        q.run_once = stop
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                conf, token, secret = (os.path.join(d, n) for n in ("display.conf", "token", "secret"))
+                Path(conf).write_text("lang = en\n", encoding="ascii")
+                for path, text in ((token, "t\n"), (secret, "00" * 16)):
+                    Path(path).write_text(text, encoding="ascii")
+                    os.chmod(path, 0o600)
+                base = ["--feed", "http://h/v1/quota", "--token-file", token, "--once", "--display-conf", conf]
+                q.main(base)
+                self.assertEqual(seen["lang"], "en")
+                q.main(base + ["--to", "127.0.0.1", "--sender", "testsend", "--secret-file", secret])
+                self.assertEqual(seen["lang"], "tr")
+                q.main(base + ["--lang", "en", "--to", "127.0.0.1", "--sender", "testsend", "--secret-file", secret])
+                self.assertEqual(seen["lang"], "en")
+        finally:
+            q.run_once = real
 
 
 class Arguments(unittest.TestCase):

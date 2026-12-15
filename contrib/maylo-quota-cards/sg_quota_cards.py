@@ -8,8 +8,8 @@ server when the feed has it, to a display device (spec/device.md, sections 9 and
 only the shape of the feed.
 
 Cards go either to the card service on this machine (section 9.4, a local socket) or to a device's network door
-(section 9.5, signed requests). Nothing of the device, its company or its status is read; the feed and the card
-service are the only two things this program talks to.
+(section 9.5, signed requests). Of the device only the `lang` line of its configuration is read, on the same machine;
+nothing of its company or its status. The feed and the card service are the only two things this program talks to.
 
 Python 3.10 or later, standard library only. Run it with `python3 -I`.
 """
@@ -39,6 +39,8 @@ DEFAULT_INTERVAL_S = 30
 SERVER_MAX_AGE_S = 600
 DEFAULT_SOCKET = "/run/spacegoat/cards.sock"
 DEFAULT_PORT = 8765
+DISPLAY_CONF = "/etc/spacegoat/display.conf"
+DEFAULT_LANG = "tr"  # the display device's own default (boards/linux/src/config.c)
 
 TEXT = {
     "en": {
@@ -188,7 +190,7 @@ def server_card(raw: object, now: float, demo: bool, lang: str, ttl_s: int) -> d
     }
 
 
-def cards_from_feed(feed: dict, now: float, lang: str = "en", ttl_s: int = DEFAULT_TTL_S) -> dict[str, dict | None]:
+def cards_from_feed(feed: dict, now: float, lang: str = DEFAULT_LANG, ttl_s: int = DEFAULT_TTL_S) -> dict[str, dict | None]:
     """Every card id this program owns, with its body, or None where the card is to be cleared."""
     demo = feed.get("demo") is True
     cards: dict[str, dict | None] = {}
@@ -327,6 +329,30 @@ def card_problem(data: bytes) -> str | None:
     if "shape" not in body:
         return "shape missing"
     return _shape_problem(body["shape"])
+
+
+# --- The device's language -------------------------------------------------------------------------------------
+
+def device_lang(path: str = DISPLAY_CONF) -> str:
+    """The display's `lang`, read as the display reads it (boards/linux/src/config.c): `key = value` lines, spaces and
+    tabs around both trimmed, `#` lines skipped, `en` or `tr` in any case, the last line wins, anything else is `tr`.
+    Only that line is read. A file that cannot be read gives `tr`, the device's own default."""
+    lang = DEFAULT_LANG
+    try:
+        with open(path, "rb") as f:
+            text = f.read(64 * 1024)
+    except OSError:
+        return lang
+    if b"\0" in text:
+        return lang
+    for raw in text.decode("utf-8", "replace").split("\n"):
+        if "=" not in raw or raw.strip(" \t\r").startswith("#"):
+            continue
+        key, _, value = raw.partition("=")
+        if key.strip(" \t") == "lang":
+            value = value.strip(" \t\r\n").lower()
+            lang = value if value in TEXT else DEFAULT_LANG
+    return lang
 
 
 # --- Sending --------------------------------------------------------------------------------------------------
@@ -510,7 +536,10 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="sg-quota-cards", description=__doc__.splitlines()[0])
     p.add_argument("--feed", required=True, help="the feed's address, e.g. http://192.168.1.10:8787/v1/quota")
     p.add_argument("--token-file", required=True, help="the feed's bearer token, in a file only you read")
-    p.add_argument("--lang", choices=sorted(TEXT), default="en")
+    p.add_argument("--lang", choices=["auto", *sorted(TEXT)], default="auto",
+                   help="the cards' language; auto (the default) follows the display's lang on this machine, "
+                        "and is tr when sending to another device, as the device's own default")
+    p.add_argument("--display-conf", default=DISPLAY_CONF, help=argparse.SUPPRESS)
     p.add_argument("--ttl", type=int, default=DEFAULT_TTL_S, help="seconds a card lives (60..86400)")
     p.add_argument("--interval", type=int, default=DEFAULT_INTERVAL_S, help="seconds between reads (at least 30)")
     p.add_argument("--once", action="store_true", help="read and send once, then exit")
@@ -537,6 +566,8 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         print(f"sg-quota-cards: {exc}", file=sys.stderr)
         return 64
+    if args.lang == "auto":
+        args.lang = DEFAULT_LANG if args.to else device_lang(args.display_conf)
     state = State(shown=set())
     next_run = time.monotonic()
     while True:
