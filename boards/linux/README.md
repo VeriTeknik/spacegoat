@@ -49,7 +49,7 @@ sudo systemctl enable --now spacegoat-display
 
 The installer makes a system user that owns nothing but the device's state, puts the program in `/usr/local/bin`, writes `/etc/spacegoat/display.conf` if there is none and installs the unit.
 The first build fetches LVGL (about 110 MB) and takes some ten minutes on a Raspberry Pi 3.
-A device installed this way is not updated by itself: `sg-update` updates only a device that runs a SpaceGoat image ([`../../images/`](../../images/README.md)). To take a new version, build and install it again.
+A device installed this way is not updated by itself: `sg-update` updates only a device that runs a SpaceGoat image ([`../../images/`](../../images/README.md)). To take a new version, build and install it again, then `sudo systemctl restart spacegoat-display`: the installer leaves a running service on the old program.
 
 Day to day:
 
