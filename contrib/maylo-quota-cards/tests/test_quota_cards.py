@@ -77,6 +77,22 @@ class FeedToCards(unittest.TestCase):
         feed = {"version": 1, "server": {"status": "ok", "updatedAt": 1000 - 600}}
         self.assertEqual(q.cards_from_feed(feed, 1000)["quota-server"]["shape"], {"kind": "horizon"})
 
+    def test_hostile_feed_values_make_no_crash(self):
+        feed = {"version": 1, "claude": {"first": {"remaining": 5, "label": "5H*", "resetIn": 10**400}},
+                "gemini": {"first": {"remaining": 5, "label": "*", "resetIn": 0}},
+                "server": {"status": "ok", "updatedAt": 10**400, "uptimeSec": 10**400}}
+        cards = q.cards_from_feed(feed, 1000)
+        self.assertIsNone(cards["quota-claude"])
+        self.assertIsNone(cards["quota-gemini"])
+        self.assertIsNone(cards["quota-server"])
+
+    def test_a_card_it_cannot_make_is_cleared_and_the_others_still_go(self):
+        state = q.State(shown={"quota-claude"})
+        good = {"eyebrow": "A", "line": "ok", "shape": {"kind": "horizon"}, "ttl_s": 120}
+        bad = {"eyebrow": "A", "line": "*", "shape": {"kind": "horizon"}, "ttl_s": 120}
+        out = q.changes_for({"quota-claude": bad, "quota-gemini": good}, state)
+        self.assertEqual([(c, d is None) for c, d in out], [("quota-claude", True), ("quota-gemini", False)])
+
     def test_feed_refusals(self):
         for body in (b"x" * 2401, b"not json", b"[]", b'{"version":2}', b'{"version":true}', b'{"version":1.0}'):
             with self.assertRaises(q.FeedError, msg=body[:20]):

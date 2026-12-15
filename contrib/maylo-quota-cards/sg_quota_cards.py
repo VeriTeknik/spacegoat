@@ -78,7 +78,9 @@ class CardRefused(Exception):
 
 # --- The feed -------------------------------------------------------------------------------------------------
 
-LABEL_RE = re.compile(r"[\x21-\x7e]{1,11}")
+# Printable ASCII without `*`: an asterisk in a label would open an emphasis mark in the line (10.1).
+LABEL_RE = re.compile(r"[\x21-\x29\x2b-\x7e]{1,11}")
+EPOCH_MAX = 2**53  # a time past this is not one; bounding it keeps float arithmetic from overflowing
 
 
 def _whole(value: object, low: int, high: int | None = None) -> bool:
@@ -159,7 +161,7 @@ def server_card(raw: object, now: float, demo: bool, lang: str, ttl_s: int) -> d
     if not isinstance(raw, dict):
         return None
     status, updated_at = raw.get("status"), raw.get("updatedAt")
-    if status not in ("ok", "degraded", "offline", "unknown") or not _whole(updated_at, 0):
+    if status not in ("ok", "degraded", "offline", "unknown") or not _whole(updated_at, 0, EPOCH_MAX):
         return None
     if now - updated_at > SERVER_MAX_AGE_S or updated_at - now > SERVER_MAX_AGE_S:
         return None
@@ -433,7 +435,7 @@ def fetch_feed(url: str, token: str, timeout: float = 10.0) -> dict:
         if length is None or not length.isdigit() or int(length) > FEED_MAX_BYTES:
             raise FeedError("the feed has no Content-Length, or one over 2400")
         return parse_feed(resp.read(int(length) + 1))
-    except OSError as exc:
+    except (OSError, http.client.HTTPException, ValueError) as exc:
         raise FeedError(f"the feed cannot be reached ({type(exc).__name__})") from exc
     finally:
         conn.close()
@@ -451,8 +453,15 @@ def changes_for(cards: dict[str, dict | None], state: State) -> list[tuple[str, 
     out: list[tuple[str, bytes | None]] = []
     for card_id in sorted(cards):
         body = cards[card_id]
+        data = None
         if body is not None:
-            out.append((card_id, encode_card(body)))
+            try:
+                data = encode_card(body)
+            except CardRefused as exc:
+                # A body this program should never make: that one card is cleared, the others still go.
+                print(f"sg-quota-cards: {card_id} not made ({exc})", file=sys.stderr)
+        if data is not None:
+            out.append((card_id, data))
         elif card_id in state.shown:
             out.append((card_id, None))
     state.shown = {card_id for card_id, data in out if data is not None}
@@ -469,7 +478,7 @@ def run_once(args, sender, state: State, token: str) -> int:
     changes = changes_for(cards_from_feed(feed, time.time(), args.lang, args.ttl), state)
     try:
         answers = sender.send(changes)
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
         print(f"sg-quota-cards: the card service cannot be reached ({type(exc).__name__})", file=sys.stderr)
         return 2
     bad = [f"{cid}={a}" for (cid, _), a in zip(changes, answers) if a not in ("ok", "204")]
