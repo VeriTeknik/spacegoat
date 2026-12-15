@@ -163,6 +163,29 @@ class FeedToCards(unittest.TestCase):
         self.assertLess(len(tries), len(addrs))
         self.assertLessEqual(sum(tries), 1.05)
 
+    def test_a_tls_handshake_that_stalls_is_inside_the_deadline(self):
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+
+        def serve():
+            conn, _ = server.accept()
+            with conn:
+                try:
+                    # A TLS record header announcing 64 bytes, then those bytes one at a time: each wait is short.
+                    for b in b"\x16\x03\x03\x00\x40" + b"\x02" * 64:
+                        conn.sendall(bytes([b]))
+                        time.sleep(0.2)
+                except OSError:
+                    pass
+
+        threading.Thread(target=serve, daemon=True).start()
+        start = time.monotonic()
+        with self.assertRaisesRegex(q.FeedError, "within 1 s"):
+            q.fetch_feed(f"https://127.0.0.1:{server.getsockname()[1]}/v1/quota", "t", timeout=1)
+        self.assertLess(time.monotonic() - start, 1.5)
+        server.close()
+
     def test_feed_refusals(self):
         for body in (b"x" * 2401, b"not json", b"[]", b'{"version":2}', b'{"version":true}', b'{"version":1.0}'):
             with self.assertRaises(q.FeedError, msg=body[:20]):

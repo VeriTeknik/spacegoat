@@ -382,6 +382,12 @@ class Deadline:
     def within(self, seconds: float) -> "Deadline":
         return Deadline(0, min(self.at, time.monotonic() + seconds))
 
+    def over(self) -> bool:
+        """Passed, by the timer or by the clock: a wait that ends on its own timeout may end just before the timer."""
+        if time.monotonic() >= self.at - 0.05:
+            self.passed = True
+        return self.passed
+
     def remaining(self) -> float:
         left = self.at - time.monotonic()
         if left <= 0:
@@ -469,11 +475,20 @@ def _open(host: str, port: int, per_try: float, deadline: Deadline, watch) -> so
 
 
 def _connect(conn: http.client.HTTPConnection, deadline: Deadline, watch) -> None:
-    """Opens `conn` (TLS too, for https) with every step under the deadline; then each read and write is under it."""
+    """Opens `conn` with every step under the deadline: the name, each address, and for https the TLS handshake. The TLS
+    socket is made without its handshake and watched first: wrapping detaches the plain socket, which the deadline could
+    then no longer cut."""
     per_try = conn.timeout if isinstance(conn.timeout, (int, float)) else 5.0
-    conn._create_connection = lambda address, timeout=None, source=None: _open(address[0], address[1], per_try, deadline, watch)
-    conn.connect()
-    watch(conn.sock)  # the TLS socket wraps the plain one: both are shut down at the deadline
+    sock = _open(conn.host, conn.port, per_try, deadline, watch)
+    if isinstance(conn, http.client.HTTPSConnection):
+        try:
+            sock = watch(conn._context.wrap_socket(sock, server_hostname=conn.host, do_handshake_on_connect=False))
+            sock.settimeout(min(per_try, deadline.remaining()))
+            sock.do_handshake()
+        except BaseException:
+            sock.close()
+            raise
+    conn.sock = sock
 
 
 # --- Sending --------------------------------------------------------------------------------------------------
@@ -592,7 +607,7 @@ def fetch_feed(url: str, token: str, timeout: float = 10.0, deadline: Deadline |
             return _read_feed(conn, parts, token)
     except (FeedError, OSError, http.client.HTTPException, ValueError) as exc:
         # A feed cut at the deadline may look like a short or broken one: said as what it is.
-        if deadline.passed:
+        if deadline.over():
             raise FeedError(f"the feed was not read within {timeout:g} s") from exc
         if isinstance(exc, FeedError):
             raise
