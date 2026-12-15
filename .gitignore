@@ -5,3 +5,5 @@ target/
 __pycache__/
 build/
 build-*/
+# worker/build holds the pinned llama-server digests (source, not build output).
+!/worker/build/

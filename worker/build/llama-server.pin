@@ -1,0 +1,23 @@
+# The llama-server the worker runs as its model process (spec/worker.md section 8), pinned at build time.
+#
+# The worker starts bin/llama-server in its state directory only when that file's SHA-256 is the one written here
+# for the platform it runs on. A platform whose digest is "-" has no pinned release: there the model process is never
+# started, and `spacegoat-worker status` says so.
+#
+# Form (src/inference.rs, Pin::parse), checked strictly:
+#   format 1
+#   version <llama.cpp release tag, b followed by digits> or -
+#   one line per platform, in this order: <platform> <64 lowercase hex digits> or -
+# A digest needs a version; a version of "-" needs every digest to be "-".
+#
+# No release has been chosen yet: the owner measures releases against this worker, picks one and writes its version and digests here.
+# A first digest may be written only:
+# - for a static llama-server (one file holds all it loads), or together with a digest of every other file its
+#   release archive holds (shared libraries it loads from beside itself), which this file does not take yet; and
+# - after the options the worker starts it with (src/inference.rs, server_args) are checked again against that
+#   release tag's own documentation, among them --host with a path ending in .sock.
+format 1
+version -
+linux-aarch64 -
+linux-x86_64 -
+macos-aarch64 -

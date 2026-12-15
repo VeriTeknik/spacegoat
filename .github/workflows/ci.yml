@@ -52,6 +52,12 @@ jobs:
         env:
           SPACEGOAT_REQUIRE_REGEN: "1"
         run: python3 -m unittest -v spec/verify/test_update.py
+      # The worker vectors: every signed message rebuilt from its fields and verified, and gen_worker.py rebuilding
+      # worker-signing.json byte for byte.
+      - name: Worker signing vectors
+        env:
+          SPACEGOAT_REQUIRE_REGEN: "1"
+        run: python3 -m unittest -v spec/verify/test_worker_vectors.py
 
   core:
     name: Display device core
@@ -310,6 +316,47 @@ jobs:
       - run: cargo build --locked --release --target x86_64-unknown-linux-musl
       - run: cargo test --locked --target x86_64-unknown-linux-musl
 
+  worker:
+    name: Worker (${{ matrix.os }})
+    # Linux and macOS, the two systems the worker runs on (the model process's binary is pinned for both).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The toolchain is the one worker/rust-toolchain.toml names, the same as the hub's.
+      - run: rustup toolchain install
+      - run: cargo --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: worker
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # The tests include the relay and job loop (tests/relay.rs) and, against the worker run as its own process,
+      # no_listen (it reads /proc on Linux, lsof and netstat on macOS) and no_content_log. Every test target runs
+      # even after one fails, so one run shows every failure.
+      - run: cargo test --locked --no-fail-fast
+      # The worker is a crate of its own, not a workspace member: building and testing it must leave the hub's and the
+      # display core's files as they were checked out, the hub's Cargo.lock included. A changed, deleted or new file
+      # under either fails the job. Run from the repository root, where the pathspecs mean those directories. What a
+      # pull request itself changes there is checked by the hub's and the core's own jobs.
+      - name: Building and testing the worker left the hub's and the core's files as checked out
+        working-directory: .
+        run: |
+          changed="$(git status --porcelain --untracked-files=all -- hub/ core/)"
+          if [ -n "$changed" ]; then
+            printf '%s\n' "$changed"
+            exit 1
+          fi
+
   deny:
     name: Dependency policy
     runs-on: ubuntu-latest
@@ -321,4 +368,8 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
         with:
           manifest-path: hub/Cargo.toml
+          command: check advisories licenses bans sources
+      - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
+        with:
+          manifest-path: worker/Cargo.toml
           command: check advisories licenses bans sources

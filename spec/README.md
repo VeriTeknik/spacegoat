@@ -10,6 +10,8 @@ Licence: Apache-2.0 ([`LICENSE`](LICENSE)), so that anyone may build a compatibl
 | [`device.md`](device.md) | What a display device sends to be paired, the pairing code and key fingerprint, and its setup network |
 | [`vectors/device-signing.json`](vectors/device-signing.json) | The signed enrollment request and the signed status and views requests of a paired device, with the same test key |
 | [`vectors/hub-views.json`](vectors/hub-views.json) | Bodies of the views answer of `device.md` section 7.7: those a device takes, with the views it then holds, those it refuses whole, and single views it leaves out |
+| [`worker.md`](worker.md) | What a worker sends to be paired, how it connects to the relay and answers its challenge, the frames the two exchange, and the signed model list |
+| [`vectors/worker-signing.json`](vectors/worker-signing.json) | The signed enrollment and connect requests of a worker, the signed answer to a relay's challenge and a signed model list, with the same test key; built by [`vectors/gen_worker.py`](vectors/gen_worker.py) and checked by [`verify/test_worker_vectors.py`](verify/test_worker_vectors.py) |
 | [`update.md`](update.md) | How a device learns of a software release, the signed release manifest, the checks and result codes, the device's counters, and its release, artifact and report endpoints |
 | [`vectors/update.json`](vectors/update.json) | Signed release envelopes, verification cases with the expected result code, and file checks; built by [`vectors/gen_update.py`](vectors/gen_update.py) |
 | [`export.md`](export.md) | The evidence export: a file an auditor can check without SpaceGoat's software, and the checks a verifier runs |
@@ -51,3 +53,6 @@ Never register any of the three anywhere real.
 - `artifacts`: the bytes received for a named envelope's file, and whether the file checks of section 4 give `ok` or `bad_artifact`.
 
 `python3 vectors/gen_update.py > vectors/update.json` rebuilds the file byte for byte; it needs the `cryptography` package, which no device and no checker uses.
+
+`worker-signing.json` is signed with `vector-key-1` throughout; its model list is signed with that key in place of a release key.
+`python3 vectors/gen_worker.py > vectors/worker-signing.json` rebuilds it byte for byte, with the same `cryptography` package.
