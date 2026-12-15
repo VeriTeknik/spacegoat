@@ -421,11 +421,15 @@ def read_token(path: str) -> str:
 
 
 def fetch_feed(url: str, token: str, timeout: float = 10.0) -> dict:
-    parts = urllib.parse.urlsplit(url)
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError as exc:
+        raise FeedError("the feed address is http(s)://host[:port]/path") from exc
     if parts.scheme not in ("http", "https") or not parts.hostname or parts.query or parts.fragment:
         raise FeedError("the feed address is http(s)://host[:port]/path")
     conn_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-    conn = conn_class(parts.hostname, parts.port, timeout=timeout)
+    conn = conn_class(parts.hostname, port, timeout=timeout)
     try:
         conn.request("GET", parts.path or "/v1/quota", headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
         resp = conn.getresponse()
@@ -449,7 +453,8 @@ class State:
 
 
 def changes_for(cards: dict[str, dict | None], state: State) -> list[tuple[str, bytes | None]]:
-    """Every card that has a body is sent again (that keeps it alive); a card shown before and empty now is cleared."""
+    """Every card that has a body is sent again (that keeps it alive); a card shown before and empty now is cleared.
+    `state` is only read here: `settle` records what the card service took."""
     out: list[tuple[str, bytes | None]] = []
     for card_id in sorted(cards):
         body = cards[card_id]
@@ -464,8 +469,19 @@ def changes_for(cards: dict[str, dict | None], state: State) -> list[tuple[str, 
             out.append((card_id, data))
         elif card_id in state.shown:
             out.append((card_id, None))
-    state.shown = {card_id for card_id, data in out if data is not None}
     return out
+
+
+def settle(state: State, changes: list[tuple[str, bytes | None]], answers: list[str] | None) -> None:
+    """Records what may be on the device now. Every card sent may be shown; a clear counts only once it was taken,
+    so one that failed (or was never answered, `answers` None) is sent again next time."""
+    answers = answers or []
+    for i, (card_id, data) in enumerate(changes):
+        taken = i < len(answers) and answers[i] in ("ok", "204")
+        if data is not None:
+            state.shown.add(card_id)
+        elif taken:
+            state.shown.discard(card_id)
 
 
 def run_once(args, sender, state: State, token: str) -> int:
@@ -479,8 +495,10 @@ def run_once(args, sender, state: State, token: str) -> int:
     try:
         answers = sender.send(changes)
     except (OSError, http.client.HTTPException) as exc:
+        settle(state, changes, None)
         print(f"sg-quota-cards: the card service cannot be reached ({type(exc).__name__})", file=sys.stderr)
         return 2
+    settle(state, changes, answers)
     bad = [f"{cid}={a}" for (cid, _), a in zip(changes, answers) if a not in ("ok", "204")]
     if bad:
         print(f"sg-quota-cards: not taken: {' '.join(bad)}", file=sys.stderr)
@@ -520,11 +538,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"sg-quota-cards: {exc}", file=sys.stderr)
         return 64
     state = State(shown=set())
+    next_run = time.monotonic()
     while True:
         code = run_once(args, sender, state, token)
         if args.once:
             return code
-        time.sleep(args.interval)
+        # The pace is kept from each start, not from each end: a slow feed does not stretch the gap past --ttl.
+        next_run = max(next_run + args.interval, time.monotonic())
+        time.sleep(max(0.0, next_run - time.monotonic()))
 
 
 if __name__ == "__main__":

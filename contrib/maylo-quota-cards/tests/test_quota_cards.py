@@ -93,6 +93,11 @@ class FeedToCards(unittest.TestCase):
         out = q.changes_for({"quota-claude": bad, "quota-gemini": good}, state)
         self.assertEqual([(c, d is None) for c, d in out], [("quota-claude", True), ("quota-gemini", False)])
 
+    def test_a_bad_feed_address_is_a_feed_error(self):
+        for url in ("http://h:99999/v1/quota", "http://[h/v1/quota", "ftp://h/v1/quota", "http://h/v1/quota?x=1"):
+            with self.assertRaises(q.FeedError, msg=url):
+                q.fetch_feed(url, "t", timeout=0.1)
+
     def test_feed_refusals(self):
         for body in (b"x" * 2401, b"not json", b"[]", b'{"version":2}', b'{"version":true}', b'{"version":1.0}'):
             with self.assertRaises(q.FeedError, msg=body[:20]):
@@ -201,11 +206,20 @@ class Changes(unittest.TestCase):
         body = {"eyebrow": "A", "line": "ok", "shape": {"kind": "horizon"}, "ttl_s": 120}
         first = q.changes_for({"quota-claude": body, "quota-openai": None}, state)
         self.assertEqual([c for c, _ in first], ["quota-claude"])
-        again = q.changes_for({"quota-claude": body, "quota-openai": None}, state)
-        self.assertEqual([c for c, _ in again], ["quota-claude"])
+        q.settle(state, first, ["ok"])
+        self.assertEqual(state.shown, {"quota-claude"})
         gone = q.changes_for({"quota-claude": None, "quota-openai": None}, state)
         self.assertEqual(gone, [("quota-claude", None)])
+        q.settle(state, gone, ["ok"])
         self.assertEqual(q.changes_for({"quota-claude": None}, state), [])
+
+    def test_a_clear_not_taken_is_sent_again(self):
+        state = q.State(shown={"quota-claude"})
+        gone = q.changes_for({"quota-claude": None}, state)
+        q.settle(state, gone, None)  # the card service could not be reached
+        self.assertEqual(q.changes_for({"quota-claude": None}, state), [("quota-claude", None)])
+        q.settle(state, gone, ["refused"])
+        self.assertEqual(q.changes_for({"quota-claude": None}, state), [("quota-claude", None)])
 
 
 class Arguments(unittest.TestCase):
