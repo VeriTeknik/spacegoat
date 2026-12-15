@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -134,6 +135,33 @@ class FeedToCards(unittest.TestCase):
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+    def test_a_slow_name_lookup_is_inside_the_deadline(self):
+        def slow(*a, **k):
+            time.sleep(3)
+            return []
+
+        start = time.monotonic()
+        with mock.patch("socket.getaddrinfo", slow), self.assertRaisesRegex(q.FeedError, "within 0.5 s"):
+            q.fetch_feed("http://feed.example/v1/quota", "t", timeout=0.5)
+        self.assertLess(time.monotonic() - start, 1.2)
+
+    def test_many_addresses_share_one_deadline(self):
+        addrs = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.%d" % i, 80)) for i in range(1, 9)]
+        tries = []
+
+        def hangs(family, addr, timeout, watch):
+            tries.append(timeout)
+            time.sleep(timeout)
+            raise TimeoutError("timed out")
+
+        start = time.monotonic()
+        with mock.patch("socket.getaddrinfo", lambda *a, **k: addrs), mock.patch.object(q, "_connect_one", hangs):
+            with self.assertRaisesRegex(q.FeedError, "within 1 s"):
+                q.fetch_feed("http://feed.example/v1/quota", "t", timeout=1)
+        self.assertLess(time.monotonic() - start, 1.5)
+        self.assertLess(len(tries), len(addrs))
+        self.assertLessEqual(sum(tries), 1.05)
 
     def test_feed_refusals(self):
         for body in (b"x" * 2401, b"not json", b"[]", b'{"version":2}', b'{"version":true}', b'{"version":1.0}'):

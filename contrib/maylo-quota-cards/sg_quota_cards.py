@@ -390,26 +390,90 @@ class Deadline:
         return left
 
     @contextmanager
-    def cut(self, sock: socket.socket):
-        def shut() -> None:
-            self.passed = True
+    def cut(self):
+        """Gives `watch(sock)`: every socket watched is shut down when the deadline passes, whatever it waits on."""
+        socks: list[socket.socket] = []
+        lock = threading.Lock()
+
+        def shut_one(sock: socket.socket) -> None:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
 
+        def shut() -> None:
+            with lock:
+                self.passed = True
+                for sock in socks:
+                    shut_one(sock)
+
+        def watch(sock: socket.socket) -> socket.socket:
+            with lock:
+                socks.append(sock)
+                if self.passed:
+                    shut_one(sock)
+            return sock
+
         timer = threading.Timer(self.remaining(), shut)
         timer.daemon = True
         timer.start()
         try:
-            yield
+            yield watch
         finally:
             timer.cancel()
 
 
-def _connect(conn: http.client.HTTPConnection, deadline: Deadline) -> None:
-    conn.timeout = min(conn.timeout, deadline.remaining()) if conn.timeout else deadline.remaining()
+def _resolve(host: str, port: int, deadline: Deadline) -> list:
+    """getaddrinfo cannot be stopped, so it runs aside and is waited on only until the deadline."""
+    out: dict = {}
+
+    def work() -> None:
+        try:
+            out["addrs"] = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            out["error"] = exc
+
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(deadline.remaining())
+    if t.is_alive():
+        deadline.passed = True
+        raise TimeoutError(f"{host} was not resolved by the deadline")
+    if "error" in out:
+        raise out["error"]
+    return out["addrs"]
+
+
+def _connect_one(family: int, addr: tuple, timeout: float, watch) -> socket.socket:
+    sock = watch(socket.socket(family, socket.SOCK_STREAM))
+    try:
+        sock.settimeout(timeout)
+        sock.connect(addr)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def _open(host: str, port: int, per_try: float, deadline: Deadline, watch) -> socket.socket:
+    """socket.create_connection with the deadline over all of it: the name, then each address for the time left."""
+    last: OSError | None = None
+    for family, _, _, _, addr in _resolve(host, port, deadline):
+        try:
+            return _connect_one(family, addr, min(per_try, deadline.remaining()), watch)
+        except OSError as exc:
+            last = exc
+            if deadline.passed:
+                break
+    raise last or OSError(f"{host} has no address")
+
+
+def _connect(conn: http.client.HTTPConnection, deadline: Deadline, watch) -> None:
+    """Opens `conn` (TLS too, for https) with every step under the deadline; then each read and write is under it."""
+    per_try = conn.timeout if isinstance(conn.timeout, (int, float)) else 5.0
+    conn._create_connection = lambda address, timeout=None, source=None: _open(address[0], address[1], per_try, deadline, watch)
     conn.connect()
+    watch(conn.sock)  # the TLS socket wraps the plain one: both are shut down at the deadline
 
 
 # --- Sending --------------------------------------------------------------------------------------------------
@@ -423,7 +487,7 @@ class LocalSender:
     def send(self, changes: list[tuple[str, bytes | None]], deadline: Deadline | None = None) -> list[str]:
         deadline = deadline or Deadline(CYCLE_MARGIN_S)
         answers = []
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s, deadline.cut(s):
+        with deadline.cut() as watch, watch(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) as s:
             s.settimeout(min(self.timeout, deadline.remaining()))
             s.connect(self.path)
             reader = s.makefile("rb")
@@ -481,8 +545,8 @@ class NetworkSender:
                 headers["Content-Length"] = str(len(body))
             conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
             try:
-                _connect(conn, deadline)
-                with deadline.cut(conn.sock):
+                with deadline.cut() as watch:
+                    _connect(conn, deadline, watch)
                     conn.putrequest(method, path, skip_host=False, skip_accept_encoding=True)
                     for k, v in headers.items():
                         conn.putheader(k, v)
@@ -523,8 +587,8 @@ def fetch_feed(url: str, token: str, timeout: float = 10.0, deadline: Deadline |
     conn_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
     conn = conn_class(parts.hostname, port, timeout=timeout)
     try:
-        _connect(conn, deadline)
-        with deadline.cut(conn.sock):
+        with deadline.cut() as watch:
+            _connect(conn, deadline, watch)
             return _read_feed(conn, parts, token)
     except (FeedError, OSError, http.client.HTTPException, ValueError) as exc:
         # A feed cut at the deadline may look like a short or broken one: said as what it is.
