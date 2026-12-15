@@ -294,7 +294,7 @@
     {
       "name": "forged-r-order-2-12",
       "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:7P_______________________________________388ykrVdQECqDw6xUoGGr73pKLC7cIq-p7iVl83M0WfDA\"}",
-      "note": "S = k * a, so [S]B - [k]A is the identity, but R is the point of order 2 (y = -1). A cofactored check takes it; the encodings differ."
+      "note": "S = k * a, so [S]B - [k]A is the identity, but R is the point of order 2 (y = -1), of small order. A cofactored check takes it; the encodings differ as well."
     },
     {
       "name": "forged-r-y-not-reduced-12",
@@ -305,6 +305,11 @@
       "name": "forged-r-sign-bit-12",
       "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIDr-YDv084pynd5W_Rif9mFvmK_fbxmEjqkqJJ1JH2mDQ\"}",
       "note": "S = k * a, R the identity with the sign bit of x = 0 set: not canonical. A check that decodes R and compares points takes it; the encodings differ."
+    },
+    {
+      "name": "forged-r-order-2l-12",
+      "envelopeText": "{\"manifest\":{\"artifact\":{\"format\":\"esp-app\",\"sha256\":\"cc7321cce5e4409bd8077d58422e1214969059bbd40b4eeb0de0a642f40f7282\",\"size\":64},\"chipSecurityVersion\":0,\"counter\":12,\"family\":\"gosterge\",\"minSourceCounter\":0,\"model\":\"cores3\",\"publishedAt\":\"2026-12-01T09:00:00.000Z\",\"securityFix\":false,\"version\":\"1.4.0\"},\"signature\":\"ed25519:test-release-primary:lZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZk-VhnKVs-e5uyT2NeRI6AnYTd7h5BfIPxAMpbCE8htCQ\"}",
+      "note": "Nonce 1, S = 1 + k * a, so [S]B - [k]A is B; R is B plus the point of order 2, not of small order itself. A cofactored check takes it; the encodings differ."
     }
   ],
   "cases": [
@@ -1018,6 +1023,20 @@
         "lastFailed": null
       },
       "expect": "bad_signature"
+    },
+    {
+      "name": "forged-r-order-2l",
+      "envelope": "forged-r-order-2l-12",
+      "device": {
+        "family": "gosterge",
+        "model": "cores3",
+        "format": "esp-app",
+        "confirmed": 11,
+        "trying": null,
+        "lastFailed": null
+      },
+      "expect": "bad_signature",
+      "note": "The one forged-R case no rule on small order refuses: only the cofactorless equation does."
     },
     {
       "name": "chip-version-null-on-esp-app",

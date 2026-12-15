@@ -90,7 +90,7 @@ A public key of **small order** fails.
 A key `A` is of small order when [8]A is the neutral element (the point with x = 0 and y = 1).
 A device never embeds such a key, and a build that would embed one is refused; the check stays in the verification so that the rule does not rest on the build alone.
 An `R` that is, byte for byte, the encoding (RFC 8032 section 5.1.2) of a point of small order fails as well.
-The equation already refuses every other spelling of such a point; this rule refuses the neutral element's own encoding, `01` followed by 31 zero bytes, which the equation takes when S = k·a, and which some Ed25519 libraries refuse and others take.
+The equation already refuses every spelling that is not an encoding. Under a key of prime order the only point of small order [S]B - [k]A can be is the neutral element, reached with S = k·a; some Ed25519 libraries refuse its encoding as `R` (`01` followed by 31 zero bytes) and others take it, so the rule decides it.
 An embedded key whose text is not `ed25519:` followed by 32 bytes in canonical base64url without padding cannot verify anything and fails in the same way: the result is `bad_signature` (section 4, step 4).
 
 ## 4. Verification
@@ -104,7 +104,7 @@ Every result is one of the eleven codes of this section.
 | 1 | The envelope breaks a rule of form (below) | `malformed` |
 | 2 | It has a release on trial: its `trying` counter is set (section 5) | `busy` |
 | 3 | The key id in `signature` is not, in full, the id of one of the two release keys the device embeds | `unknown_key` |
-| 4 | The signature does not verify under that key (section 3), or that key is of small order | `bad_signature` |
+| 4 | The signature does not verify under that key (section 3), that key is of small order, or `R` is the encoding of a point of small order | `bad_signature` |
 | 5 | `manifest.family` is not the device's family | `wrong_family` |
 | 6 | `manifest.model` is not the device's model, or `artifact.format` is not the format its model installs (section 10) | `wrong_model` |
 | 7 | `manifest.counter` is less than or equal to the device's `confirmed` | `not_newer` |

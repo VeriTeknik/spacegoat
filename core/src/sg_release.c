@@ -4,8 +4,8 @@
  * follow are taken in the order of section 4, the first that applies giving the result. Nothing is allocated, and
  * nothing the caller holds is written unless the result is ok.
  *
- * The signature is verified with the cofactorless equation of update.md section 3 (export.md section 5): R is never
- * decoded, and the encoding of [S]B - [k]A must equal it byte for byte. Monocypher's own check is cofactored (it
+ * The signature is verified with the cofactorless equation of update.md section 3 (export.md section 5): the
+ * encoding of [S]B - [k]A must equal R byte for byte; R is decoded only to refuse an R of small order (section 3). Monocypher's own check is cofactored (it
  * decodes R and compares [8](R' - R) with the neutral point) and accepts a public key whose y is not below p, so it
  * cannot give this verdict. The group arithmetic for it is below; Monocypher gives SHA-512 and the reduction mod L.
  */

@@ -285,9 +285,9 @@ add("small-order-signature-12", envelope_text(M12, sig_text(PRIMARY_ID, IDENTITY
 
 # Forged R: S = k * a, so [S]B - [k]A is the neutral point R' whatever R is (k depends on R; A = [a]B is the
 # primary key). R must equal the encoding of R' byte for byte (update.md section 3, the cofactorless equation),
-# so only R = the identity encoding satisfies the equation, and the rule on an R of small order refuses it. The
-# other three are where a cofactored check, or one that decodes R, would take the signature: R differs from R' by
-# a point of small order, or is another spelling of R'.
+# so only R = the identity encoding satisfies the equation, and the rule on an R of small order refuses it. In the
+# other three a cofactored check, or one that decodes R, would take the signature: R is the point of order 2 (of
+# small order, so that rule refuses it too), or another spelling of R', which only the equation refuses.
 PRIMARY_SEED = bytes(range(0, 32))
 _h = hashlib.sha512(PRIMARY_SEED).digest()
 PRIMARY_SCALAR = (int.from_bytes(_h[:32], "little") & ((1 << 254) - 8)) | (1 << 254)
@@ -304,8 +304,8 @@ FORGED_R = {
     "forged-r-identity-12": (IDENTITY, "R is the identity encoding and S = k * a: [S]B - [k]A is the identity, "
                              "whose encoding R is, byte for byte. The equation holds; R is of small order."),
     "forged-r-order-2-12": (bytes([0xEC]) + bytes([0xFF]) * 30 + bytes([0x7F]),
-                            "S = k * a, so [S]B - [k]A is the identity, but R is the point of order 2 (y = -1). "
-                            "A cofactored check takes it; the encodings differ."),
+                            "S = k * a, so [S]B - [k]A is the identity, but R is the point of order 2 (y = -1), "
+                            "of small order. A cofactored check takes it; the encodings differ as well."),
     "forged-r-y-not-reduced-12": (bytes([0xEE]) + bytes([0xFF]) * 30 + bytes([0x7F]),
                                   "S = k * a, R the identity spelled with y = 1 + p, not below p. A check that "
                                   "decodes R and compares points takes it; the encodings differ."),
@@ -315,6 +315,24 @@ FORGED_R = {
 }
 for _name, (_r, _note) in FORGED_R.items():
     add(_name, envelope_text(M12, sig_text(PRIMARY_ID, forged_neutral(_r))), _note)
+
+# The same pair of checks apart from small order: nonce r = 1, so R' = B, and R = B + T where T = (0, -1) is the
+# point of order 2. R is a point of order 2L, canonical and not of small order, so only the equation refuses it;
+# [8](R' - R) = [8]T is the neutral point, so a cofactored check takes it. B + T = (-x_B, -y_B).
+_P25519 = 2**255 - 19
+_BX = 15112221349535400772501151409588531511454012693041857206046113283949847762202
+_BY = 4 * pow(5, _P25519 - 2, _P25519) % _P25519
+R_ORDER_2L = ((_P25519 - _BY) | (((_P25519 - _BX) & 1) << 255)).to_bytes(32, "little")
+
+
+def forged_order_2l():
+    k = int.from_bytes(hashlib.sha512(R_ORDER_2L + PRIMARY_PUBLIC + M12_MESSAGE).digest(), "little") % L
+    return R_ORDER_2L + ((1 + k * PRIMARY_SCALAR) % L).to_bytes(32, "little")
+
+
+add("forged-r-order-2l-12", envelope_text(M12, sig_text(PRIMARY_ID, forged_order_2l())),
+    "Nonce 1, S = 1 + k * a, so [S]B - [k]A is B; R is B plus the point of order 2, not of small order itself. "
+    "A cofactored check takes it; the encodings differ.")
 
 # Cases --------------------------------------------------------------------
 
@@ -414,6 +432,8 @@ case("forged-r-identity", "forged-r-identity-12", D, "bad_signature")
 case("forged-r-order-2", "forged-r-order-2-12", D, "bad_signature")
 case("forged-r-y-not-reduced", "forged-r-y-not-reduced-12", D, "bad_signature")
 case("forged-r-sign-bit", "forged-r-sign-bit-12", D, "bad_signature")
+case("forged-r-order-2l", "forged-r-order-2l-12", D, "bad_signature",
+     "The one forged-R case no rule on small order refuses: only the cofactorless equation does.")
 
 # Field bounds.
 for env in ("chip-version-null-on-esp-app", "chip-version-16", "min-source-equals-counter", "counter-zero",
@@ -456,8 +476,12 @@ for entry in envelopes.values():
     assert ("envelopeText" in entry) != ("envelopeHex" in entry), entry["name"]
 
 
-def cofactorless_verify(pub, sig, msg):
-    """RFC 8032 cofactorless check, used here only to show the small-order pair verifies."""
+def cofactorless_verify(pub, sig, msg, mode="cofactorless"):
+    """RFC 8032 cofactorless check, used here to show which vector signatures satisfy the equation.
+
+    mode "r_prime" returns the encoding of [S]B - [k]A instead; mode "cofactored" returns whether
+    [8]([S]B - [k]A - R) is the neutral point, R decoded (it must decode), as a cofactored check would.
+    """
     p = 2**255 - 19
     d = -121665 * pow(121666, p - 2, p) % p
     sqrt_m1 = pow(2, (p - 1) // 4, p)
@@ -509,7 +533,16 @@ def cofactorless_verify(pub, sig, msg):
     k = int.from_bytes(hashlib.sha512(sig[:32] + pub + msg).digest(), "little") % L
     neg_A = mul(k, A)
     neg_A = ((p - neg_A[0]) % p, neg_A[1], neg_A[2], (p - neg_A[3]) % p)
-    return encode(add_pt(mul(s, B), neg_A)) == sig[:32]
+    r_prime = add_pt(mul(s, B), neg_A)
+    if mode == "r_prime":
+        return encode(r_prime)
+    if mode == "r_small_order":
+        return encode(mul(8, decode(sig[:32]))) == bytes([1]) + bytes(31)
+    if mode == "cofactored":
+        R = decode(sig[:32])
+        neg_R = ((p - R[0]) % p, R[1], R[2], (p - R[3]) % p)
+        return encode(mul(8, add_pt(r_prime, neg_R))) == bytes([1]) + bytes(31)
+    return encode(r_prime) == sig[:32]
 
 
 small = json.loads(envelopes["small-order-signature-12"]["envelopeText"])
@@ -520,6 +553,15 @@ for _name in FORGED_R:
     _sig = base64.urlsafe_b64decode(signature_of(envelopes[_name]["envelopeText"]).split(":")[2] + "==")
     assert int.from_bytes(_sig[32:], "little") < L
     assert cofactorless_verify(PRIMARY_PUBLIC, _sig, M12_MESSAGE) == (_name == "forged-r-identity-12"), _name
+    assert cofactorless_verify(PRIMARY_PUBLIC, _sig, M12_MESSAGE, "r_prime") == IDENTITY, _name
+    assert _sig[:32] == FORGED_R[_name][0], _name
+for _name in ("forged-r-order-2-12", "forged-r-order-2l-12"):
+    _sig = base64.urlsafe_b64decode(signature_of(envelopes[_name]["envelopeText"]).split(":")[2] + "==")
+    assert not cofactorless_verify(PRIMARY_PUBLIC, _sig, M12_MESSAGE), _name
+    assert cofactorless_verify(PRIMARY_PUBLIC, _sig, M12_MESSAGE, "cofactored"), _name
+_sig = base64.urlsafe_b64decode(signature_of(envelopes["forged-r-order-2l-12"]["envelopeText"]).split(":")[2] + "==")
+assert cofactorless_verify(PRIMARY_PUBLIC, _sig, M12_MESSAGE, "r_prime") != IDENTITY
+assert not cofactorless_verify(PRIMARY_PUBLIC, _sig, M12_MESSAGE, "r_small_order")
 primary_sig = base64.urlsafe_b64decode(signature_of(primary_text).split(":")[2] + "==")
 pk1 = PRIMARY.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 assert cofactorless_verify(pk1, primary_sig, PREFIX + canonical(M12).encode("utf-8"))

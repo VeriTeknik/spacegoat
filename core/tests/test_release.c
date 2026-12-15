@@ -201,7 +201,8 @@ static void test_fresh_signature(void) {
  * R is not its encoding but a point R' differs from by a point of small order, or another spelling of R' itself.
  * Monocypher's check takes both; the contract refuses both, since R must equal the encoding of R' byte for byte.
  * R spelled as the neutral point's own encoding satisfies the equation, and is refused by the rule update.md
- * section 3 adds: R is not the encoding of a point of small order. update.json carries the same four cases.
+ * section 3 adds: R is not the encoding of a point of small order; the point of order 2 is refused by that rule as
+ * well. update.json carries these four cases, and forged-r-order-2l, which only the equation refuses.
  */
 static void forged_neutral(const uint8_t R[32], sg_release_result want, int monocypher_takes) {
   const sg_update_manifest *man = &SG_UPDATE_MANIFESTS[0];
