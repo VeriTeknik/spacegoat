@@ -37,6 +37,7 @@ The device software is published so that anyone can read what it collects, what 
 | `boards/` | Thin per-board layers around `core/`: the M5Stack CoreS3 firmware (`boards/m5stack-cores3/`) and the Linux display device with its updater (`boards/linux/`) | AGPL-3.0 |
 | `images/` | The Linux images a display device runs: a verified root in two slots, updated with RAUC, and the emulator test that boots them | AGPL-3.0 |
 | `worker/` | The worker, in Rust: runs a language model on a company's own computer for that company (see [Worker](#worker)) | AGPL-3.0 |
+| `contrib/` | Small programs that send cards from other sources; today model quotas from a [Maylo Quota Dial](https://github.com/ugurozer84/maylo-quota-dial) feed (`contrib/maylo-quota-cards/`) | AGPL-3.0 |
 | `spec/` | The wire contract and shared test vectors, so that other hardware can implement it without copying this code | Apache-2.0 |
 | `docs/` | Design notes | AGPL-3.0 |
 
