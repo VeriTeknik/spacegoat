@@ -58,6 +58,9 @@ jobs:
         env:
           SPACEGOAT_REQUIRE_REGEN: "1"
         run: python3 -m unittest -v spec/verify/test_worker_vectors.py
+      # contrib/maylo-quota-cards: standard library only, checked against the card vectors of this spec.
+      - name: Quota cards from a Maylo feed are cards the device takes
+        run: python3 -I -m unittest discover -v -s contrib/maylo-quota-cards/tests
 
   core:
     name: Display device core

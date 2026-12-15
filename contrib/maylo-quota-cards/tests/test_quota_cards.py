@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Tests of sg_quota_cards.py. Run from the repository root: python3 -I -m unittest discover -s contrib/maylo-quota-cards/tests -v"""
+
+import http.server
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+sys.path.insert(0, str(HERE.parent))
+
+import sg_quota_cards as q  # noqa: E402
+
+VECTORS = json.loads((HERE / "vectors.json").read_text(encoding="utf-8"))
+CARD_VIEWS = json.loads((ROOT / "spec/vectors/card-views.json").read_text(encoding="utf-8"))
+CARD_SIGNING = json.loads((ROOT / "spec/vectors/card-signing.json").read_text(encoding="utf-8"))
+
+
+class FeedToCards(unittest.TestCase):
+    def test_vectors(self):
+        for lang, expected in VECTORS["cards"].items():
+            cards = q.cards_from_feed(VECTORS["feed"], VECTORS["now"], lang)
+            got = {k: (None if v is None else q.encode_card(v).decode("utf-8")) for k, v in cards.items()}
+            self.assertEqual(got, expected, lang)
+
+    def test_every_card_it_makes_is_one_the_device_takes(self):
+        windows = [{}, {"remaining": 0, "label": "X", "resetIn": 0}, {"remaining": 100, "label": "MONTH", "resetIn": 10**9},
+                   {"remaining": 1, "label": "ABCDEFGHIJK", "resetIn": 59}]
+        for lang in q.TEXT:
+            for demo in (False, True):
+                for a in windows:
+                    for b in windows:
+                        feed = {"version": 1, "demo": demo, "gemini": {"first": a, "second": b},
+                                "claude": {"first": b, "second": a}, "openai": {"first": a, "second": a},
+                                "server": {"status": "offline", "updatedAt": 1000, "cpuPct": 100, "ramPct": 0,
+                                           "siteUp": False, "uptimeSec": 10**9}}
+                        for body in q.cards_from_feed(feed, 1000, lang).values():
+                            if body is not None:
+                                q.encode_card(body)  # raises CardRefused otherwise
+
+    def test_at_most_eight_cards_and_ids_the_device_allows(self):
+        ids = q.cards_from_feed({"version": 1}, 0)
+        self.assertLessEqual(len(ids), 8)
+        for card_id in ids:
+            self.assertRegex(card_id, r"^[a-z0-9-]{1,24}$")
+            self.assertNotEqual(card_id, "status")
+            self.assertFalse(card_id.startswith("hub-"))
+
+    def test_unknown_windows_are_cleared_never_shown_as_zero(self):
+        feed = {"version": 1, "claude": {"first": {}, "second": {"remaining": "62", "label": "5H"}},
+                "gemini": {"first": {"remaining": 101, "label": "DAY"}}, "openai": "x"}
+        cards = q.cards_from_feed(feed, 0)
+        self.assertIsNone(cards["quota-claude"])
+        self.assertIsNone(cards["quota-gemini"])
+        self.assertIsNone(cards["quota-openai"])
+
+    def test_a_known_second_window_stands_alone(self):
+        feed = {"version": 1, "claude": {"first": {}, "second": {"remaining": 10, "label": "WEEK", "resetIn": 0}}}
+        body = q.cards_from_feed(feed, 0)["quota-claude"]
+        self.assertEqual(body["shape"], {"kind": "ring", "fill": 90})
+        self.assertEqual(body["more"], "")
+
+    def test_demo_is_said(self):
+        feed = {"version": 1, "demo": True, "gemini": {"first": {"remaining": 5, "label": "DAY", "resetIn": 0}}}
+        self.assertEqual(q.cards_from_feed(feed, 0)["quota-gemini"]["more"], "Demo data.")
+
+    def test_old_or_future_server_reading_is_cleared(self):
+        for updated in (1000 - 601, 1000 + 601):
+            feed = {"version": 1, "server": {"status": "ok", "updatedAt": updated}}
+            self.assertIsNone(q.cards_from_feed(feed, 1000)["quota-server"])
+        feed = {"version": 1, "server": {"status": "ok", "updatedAt": 1000 - 600}}
+        self.assertEqual(q.cards_from_feed(feed, 1000)["quota-server"]["shape"], {"kind": "horizon"})
+
+    def test_feed_refusals(self):
+        for body in (b"x" * 2401, b"not json", b"[]", b'{"version":2}', b'{"version":true}', b'{"version":1.0}'):
+            with self.assertRaises(q.FeedError, msg=body[:20]):
+                q.parse_feed(body)
+        self.assertEqual(q.parse_feed(b'{"version":1}'), {"version": 1})
+
+
+class CardRules(unittest.TestCase):
+    def test_spec_card_view_vectors(self):
+        for v in CARD_VIEWS["vectors"]:
+            problem = q.card_problem(v["body"].encode("utf-8"))
+            if v["expect"] == "accept":
+                self.assertIsNone(problem, v["name"])
+            else:
+                self.assertIsNotNone(problem, v["name"])
+
+    def test_a_field_twice_is_refused(self):
+        self.assertIsNotNone(q.card_problem(b'{"eyebrow":"a","eyebrow":"b","line":"ok","shape":{"kind":"horizon"},"ttl_s":60}'))
+
+
+class Signing(unittest.TestCase):
+    def test_spec_vectors(self):
+        secret = bytes.fromhex(CARD_SIGNING["secretHex"])
+        for key in ("put", "delete"):
+            v = CARD_SIGNING[key]
+            got = q.sign(secret, v["method"], v["path"], v["timestamp"], bytes.fromhex(v["bodyHex"]))
+            self.assertEqual(got, v["signature"], key)
+
+    def test_secret_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "secret")
+            Path(path).write_text("0001 0203 0405 0607\n0809 0a0b 0c0d 0e0f\n", encoding="ascii")
+            os.chmod(path, 0o644)
+            with self.assertRaises(ValueError):
+                q.read_secret(path)
+            os.chmod(path, 0o600)
+            self.assertEqual(q.read_secret(path), bytes(range(16)))
+
+
+class Sending(unittest.TestCase):
+    def test_local_socket(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "cards.sock")
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(path)
+            server.listen(1)
+            lines = []
+
+            def serve():
+                conn, _ = server.accept()
+                with conn, conn.makefile("rb") as r:
+                    for line in r:
+                        lines.append(line)
+                        conn.sendall(b"full\n" if line.startswith(b"set quota-gemini") else b"ok\n")
+
+            t = threading.Thread(target=serve, daemon=True)
+            t.start()
+            answers = q.LocalSender(path).send([("quota-claude", b'{"a":1}'), ("quota-gemini", b"{}"), ("quota-server", None)])
+            t.join(2)
+            server.close()
+        self.assertEqual(answers, ["ok", "full", "ok"])
+        self.assertEqual(lines, [b'set quota-claude {"a":1}\n', b"set quota-gemini {}\n", b"clear quota-server\n"])
+
+    def test_network_door(self):
+        secret = bytes(range(16))
+        seen = []
+
+        class Door(http.server.BaseHTTPRequestHandler):
+            def _take(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length)
+                ts = self.headers["X-SG-Timestamp"]
+                ok = self.headers["X-SG-Signature"] == q.sign(secret, self.command, self.path, ts, body)
+                seen.append((self.command, self.path, self.headers["X-SG-Sender"], int(ts), ok, body))
+                self.send_response(204 if ok else 401)
+                self.end_headers()
+
+            do_PUT = do_DELETE = _take
+
+            def log_message(self, *a):
+                pass
+
+        httpd = http.server.HTTPServer(("127.0.0.1", 0), Door)
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            sender = q.NetworkSender("127.0.0.1", httpd.server_address[1], "testsend", secret)
+            answers = sender.send([("quota-claude", b'{"a":1}'), ("quota-openai", None)])
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+        self.assertEqual(answers, ["204", "204"])
+        self.assertEqual([s[:3] for s in seen], [("PUT", "/cards/quota-claude", "testsend"), ("DELETE", "/cards/quota-openai", "testsend")])
+        self.assertTrue(all(s[4] for s in seen))
+        self.assertLess(seen[0][3], seen[1][3], "timestamps strictly increase")
+        self.assertEqual(seen[1][5], b"")
+
+    def test_sender_name(self):
+        with self.assertRaises(ValueError):
+            q.NetworkSender("h", 1, "TestSend", bytes(16))
+
+
+class Changes(unittest.TestCase):
+    def test_send_again_and_clear_only_what_was_shown(self):
+        state = q.State(shown=set())
+        body = {"eyebrow": "A", "line": "ok", "shape": {"kind": "horizon"}, "ttl_s": 120}
+        first = q.changes_for({"quota-claude": body, "quota-openai": None}, state)
+        self.assertEqual([c for c, _ in first], ["quota-claude"])
+        again = q.changes_for({"quota-claude": body, "quota-openai": None}, state)
+        self.assertEqual([c for c, _ in again], ["quota-claude"])
+        gone = q.changes_for({"quota-claude": None, "quota-openai": None}, state)
+        self.assertEqual(gone, [("quota-claude", None)])
+        self.assertEqual(q.changes_for({"quota-claude": None}, state), [])
+
+
+class Arguments(unittest.TestCase):
+    def test_token_file_must_be_private(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "token")
+            Path(path).write_text("abc\n", encoding="ascii")
+            os.chmod(path, 0o640)
+            with self.assertRaises(ValueError):
+                q.read_token(path)
+            os.chmod(path, 0o600)
+            self.assertEqual(q.read_token(path), "abc")
+
+    def test_interval_shorter_than_ttl(self):
+        with self.assertRaises(SystemExit):
+            q.main(["--feed", "http://h/v1/quota", "--token-file", "/nonexistent", "--interval", "120", "--ttl", "120"])
+
+
+if __name__ == "__main__":
+    unittest.main()

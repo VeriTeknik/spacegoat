@@ -1,0 +1,55 @@
+{
+  "_comment": "Feed -> card vectors for sg_quota_cards.py. now is the clock the cards are made at; a null body is a card to clear.",
+  "now": 1796300000,
+  "feed": {
+    "version": 1,
+    "demo": false,
+    "gemini": {
+      "first": {
+        "remaining": 80,
+        "label": "DAY",
+        "resetIn": 3600
+      },
+      "second": {}
+    },
+    "claude": {
+      "first": {
+        "remaining": 62,
+        "label": "5H",
+        "resetIn": 7800
+      },
+      "second": {
+        "remaining": 29,
+        "label": "WEEK",
+        "resetIn": 200000
+      }
+    },
+    "openai": {
+      "first": {},
+      "second": {}
+    },
+    "server": {
+      "status": "degraded",
+      "updatedAt": 1796299880,
+      "cpuPct": 41,
+      "ramPct": 77,
+      "diskPct": 93,
+      "siteUp": false,
+      "uptimeSec": 1209600
+    }
+  },
+  "cards": {
+    "en": {
+      "quota-gemini": "{\"eyebrow\":\"Gemini\",\"line\":\"*20%* of DAY used\",\"more\":\"Resets in 1h.\",\"figures\":[{\"value\":\"80%\",\"label\":\"DAY left\"}],\"shape\":{\"kind\":\"ring\",\"fill\":20},\"ttl_s\":120}",
+      "quota-claude": "{\"eyebrow\":\"Claude\",\"line\":\"*38%* of 5H used\",\"more\":\"Resets in 2h 10m.\",\"figures\":[{\"value\":\"62%\",\"label\":\"5H left\"},{\"value\":\"29%\",\"label\":\"WEEK left\"}],\"shape\":{\"kind\":\"ring\",\"fill\":38},\"ttl_s\":120}",
+      "quota-openai": null,
+      "quota-server": "{\"eyebrow\":\"Server\",\"line\":\"*Degraded*\",\"more\":\"The site does not answer.\",\"figures\":[{\"value\":\"14d\",\"label\":\"up\"}],\"shape\":{\"kind\":\"bodies\",\"bodies\":[{\"name\":\"CPU\",\"fill\":41,\"size\":1},{\"name\":\"RAM\",\"fill\":77,\"size\":1},{\"name\":\"Disk\",\"fill\":93,\"size\":1}]},\"ttl_s\":120}"
+    },
+    "tr": {
+      "quota-gemini": "{\"eyebrow\":\"Gemini\",\"line\":\"DAY kotasında *%20* kullanıldı\",\"more\":\"1 sa sonra sıfırlanır.\",\"figures\":[{\"value\":\"%80\",\"label\":\"DAY kalan\"}],\"shape\":{\"kind\":\"ring\",\"fill\":20},\"ttl_s\":120}",
+      "quota-claude": "{\"eyebrow\":\"Claude\",\"line\":\"5H kotasında *%38* kullanıldı\",\"more\":\"2 sa 10 dk sonra sıfırlanır.\",\"figures\":[{\"value\":\"%62\",\"label\":\"5H kalan\"},{\"value\":\"%29\",\"label\":\"WEEK kalan\"}],\"shape\":{\"kind\":\"ring\",\"fill\":38},\"ttl_s\":120}",
+      "quota-openai": null,
+      "quota-server": "{\"eyebrow\":\"Sunucu\",\"line\":\"*Bozuk*\",\"more\":\"Site cevap vermiyor.\",\"figures\":[{\"value\":\"14 gün\",\"label\":\"açık\"}],\"shape\":{\"kind\":\"bodies\",\"bodies\":[{\"name\":\"CPU\",\"fill\":41,\"size\":1},{\"name\":\"RAM\",\"fill\":77,\"size\":1},{\"name\":\"Disk\",\"fill\":93,\"size\":1}]},\"ttl_s\":120}"
+    }
+  }
+}
