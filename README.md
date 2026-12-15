@@ -10,7 +10,7 @@ The principle is simple: you cannot fix what you cannot see.
 > This repository holds the protocol, its test vectors, a first hub agent (`hub/`) and the portable core of a display device (`core/`).
 > The agent signs, queues and delivers events, but it observes a simulated network only: it has no real network observer and no display yet, and it has not run on a real board or against a real hub service.
 > The display device core makes a device key, signs requests, decides how to ask to be paired, reads a company's status and decides what of it may be shown; it is tested on a host. A first firmware runs it on one development board (`boards/m5stack-cores3/`), against a test service only: it has not run against a real hub service.
-> The same core runs as a Linux display device (`boards/linux/`), installed by hand on a Raspberry Pi. Its updater and the Linux image it updates (`images/`) are built and tested in an emulator only: no hardware model has an image yet (see [Models](#models)).
+> The same core runs as a Linux display device (`boards/linux/`), installed by hand on a Raspberry Pi. Its updater is tested on a host, and the Linux image it updates (`images/`) is built and started in an emulator (QEMU): no hardware model has an image yet (see [Models](#models)).
 
 ## Why open source
 
@@ -43,21 +43,21 @@ The device software is published so that anyone can read what it collects, what 
 ## Models
 
 A model is one kind of hardware and the way its software reaches it.
-The Linux models run an image of their own and are updated whole, by the update contract ([`spec/update.md`](spec/update.md)): a release signed with release keys, a bundle RAUC checks again, one trial start, and a return to the previous image when the new one does not reach its hub service ([`images/README.md`](images/README.md)).
+The image models (every row updated by `sg-update` below) run an image of their own and are updated whole, by the update contract ([`spec/update.md`](spec/update.md)): a release signed with release keys, a bundle RAUC checks again, one trial start, and a return to the previous image when the new one does not reach its hub service ([`images/README.md`](images/README.md)).
 
 | Model | Hardware | Boot path | Signed boot | Updated by | State |
 |---|---|---|---|---|---|
-| `m5stack-cores3` | M5Stack CoreS3 (ESP32-S3) | ESP-IDF bootloader | no | flashing by hand | firmware runs; no automatic update |
+| `cores3` | M5Stack CoreS3 (ESP32-S3), [`boards/m5stack-cores3/`](boards/m5stack-cores3/README.md) | ESP-IDF bootloader | no | flashing by hand | firmware runs; the contract's `esp-app` updater is not written |
 | Linux display, installed by hand | Raspberry Pi 3 or 4 with Raspberry Pi OS Lite ([`boards/linux/`](boards/linux/README.md#on-a-device-raspberry-pi-os-bookworm-64-bit-lite)) | Raspberry Pi OS | no | building and installing by hand | runs; no image, so no automatic update |
 | `qemu-test` | an emulated aarch64 machine | a record on one partition, read by the test harness | no | `sg-update` and RAUC | the emulator test passes; not hardware |
-| `rpi-display` | Raspberry Pi 4 and 5 | the firmware's tryboot | Pi 5: planned; Pi 4: cannot | `sg-update` and RAUC | not built |
-| `rpi3-display` | Raspberry Pi 3 | U-Boot | cannot | `sg-update` and RAUC | not built |
+| `rpi-display` | Raspberry Pi 4 and 5 | the firmware's tryboot | Pi 5: planned; Pi 4: not planned | `sg-update` and RAUC | not built |
+| `rpi3-display` | Raspberry Pi 3 | U-Boot | not possible (the board has none) | `sg-update` and RAUC | not built |
 | `getac-t800` | Getac T800 tablet (amd64) | GRUB | UEFI Secure Boot planned | `sg-update` and RAUC | not built |
 
-Known limits for every Linux model:
+Known limits of the image models:
 
-- No model has signed boot yet: the root is checked by dm-verity against a hash read from a boot partition that nothing signs, so whoever can write the disk can replace the root and its hash together. Dm-verity stops a root that was changed without its hash, not one changed with it. On a model whose board cannot verify what it starts (Pi 3, Pi 4), this stays so.
-- The device key is a plain file on the data partition; a general Linux board has no hardware to protect it.
+- No model has signed boot yet: the root is checked by dm-verity against a hash read from a boot partition that nothing signs, so whoever can write the disk can replace the root and its hash together. Dm-verity stops a root that was changed without its hash, not one changed with it. On `rpi3-display`, and on Pi 4 under `rpi-display`, this stays so.
+- The device key is a plain file on the data partition; a general Linux board has no hardware to protect it. The same holds for a device installed by hand, where the key is under `/var/lib/spacegoat-display`.
 - A model is only "built" once its boot path has been tried on its hardware: each needs its own `boot-trial` hook, which tells whether a start is a trial without the system bus or the data partition, and a production image is refused without one.
 
 ## Worker
