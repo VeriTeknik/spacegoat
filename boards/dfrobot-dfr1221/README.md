@@ -4,9 +4,9 @@
 The display device firmware for the DFRobot DFR1221 (ESP32-S3, 16 MB flash, 8 MB octal PSRAM, a 360x360 round touch screen).
 It is the thin layer around [`core/`](../../core/), as the [CoreS3 board](../m5stack-cores3/) is: storage, network, clock and the HTTPS client are the shared ESP32 platform layer ([`sg_esp`](../esp-common/sg_esp/), with the core as [`sg_core`](../esp-common/sg_core/)), and the screens are the ones every LVGL board shares ([`common/lvgl`](../common/lvgl/)), drawn in round mode: everything stands in the square inside the circle.
 
-> **Status: development, first step.**
-> It brings up the panel, LVGL and the touch controller, draws the shared "starting" screen and writes `touch x y` to the console while a finger is on the glass.
-> It does not pair and does not talk to a hub service yet.
+> **Status: development.**
+> It runs the core's screen flow: it pairs, reads the status and the hub views and turns them, and opens the setup network.
+> It has no sound and no sleep yet.
 
 ## Wiring
 
@@ -19,6 +19,34 @@ It is the thin layer around [`core/`](../../core/), as the [CoreS3 board](../m5s
 The panel takes RGB565 with the high byte first, colours inverted, MADCTL 0.
 Its init sequence is our own file, `main/panel_init_table.h`, converted from Arduino_GFX (see "Third-party code"): the default sequence of the `esp_lcd_st77916` driver draws this glass skewed and without its lower half.
 Touch is read from register 0x02, five bytes: the number of fingers, then X and Y, 12 bits each, in panel pixels.
+
+## The loop
+
+`main/app_main.c` is the Linux board's turn (`boards/linux/src/app.c`, `sg_app_turn` and `draw_views`) without cards and without a menu of its own.
+Touch is read every 20 ms and given its meaning by the shared press reading (`boards/common/lvgl/src/press.c`): a tap, a swipe that turns the views, and a 5-second hold that opens the setup network, as on the CoreS3.
+A reading the touch controller does not answer counts as no finger on the glass.
+
+The loop never waits on the network.
+The worker (`main/worker.c`) sends the hub requests and sets the clock on two FreeRTOS tasks of its own, on the second core:
+
+- the hub lane runs the enrollment request, the status request and the clock, and is waited for as long as each takes, as on every board;
+- the views lane runs the views request, and the loop stops waiting for it `SG_HUBVIEWS_TIMEOUT_S` (5 s) after it was handed out.
+
+`sg_hub_views` bounds what it answers to those 5 seconds but not how long the call takes: a name lookup, a handshake or a peer that trickles its answer can hold it longer.
+At the deadline the flow is told the request did not get through and goes on to its next job on the hub lane; whatever the late call brings back is dropped, and a new views request is refused until it has returned.
+The rule is `main/worker_lane.c`, without FreeRTOS, and `tests/worker_lane_test.c` checks it on the host.
+
+The setup network (`main/setup_net.c`) runs on a task of its own, the CoreS3 board's session with the screen taken out, and the loop draws how it stands as a menu with one item that closes it (`main/setup_menu.c`, as the Linux board's).
+It opens by itself when no network is saved, or when the saved one does not come up within five minutes of starting (spec/device.md section 5).
+One network is saved.
+
+## Tests
+
+From this directory:
+
+```sh
+cc -Wall -Wextra -Werror -I main tests/worker_lane_test.c main/worker_lane.c -o /tmp/worker_lane_test && /tmp/worker_lane_test
+```
 
 ## Partition tables
 

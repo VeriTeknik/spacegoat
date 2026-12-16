@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# The board: its panel and touch, and the screens every LVGL board shares (../../common/lvgl), drawn in round mode.
-# Storage and the hub client are the shared sg_esp component (../../esp-common/sg_esp).
+# The board: its panel and touch, its loop with the worker and the setup network, and the screens and the press
+# reading every LVGL board shares (../../common/lvgl), drawn in round mode. Storage, the network, the setup network and
+# the hub client are the shared sg_esp component (../../esp-common/sg_esp).
 set(layer "${CMAKE_CURRENT_LIST_DIR}/../../common/lvgl")
 idf_component_register(
-  SRCS "app_main.c" "panel.c" "touch.c"
-       "${layer}/src/ui.c" "${layer}/src/view_draw.c" "../../common/sg_strings.c" "../../common/sg_status_view.c"
+  SRCS "app_main.c" "panel.c" "touch.c" "worker.c" "worker_lane.c" "setup_net.c" "setup_menu.c"
+       "${layer}/src/ui.c" "${layer}/src/press.c" "${layer}/src/view_draw.c" "../../common/sg_strings.c" "../../common/sg_status_view.c"
   INCLUDE_DIRS "." "${layer}/src" "../../common"
   PRIV_REQUIRES sg_core sg_esp lvgl esp_lcd esp_driver_spi esp_driver_i2c esp_driver_ledc esp_driver_gpio esp_timer
                 esp_psram)

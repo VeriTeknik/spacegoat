@@ -1,25 +1,44 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* DFRobot DFR1221, first step: the panel, LVGL and the touch controller. The shared "starting" screen is drawn in round
- * mode, and every touch is written to the console as "touch x y". The hub loop comes after (sg_flow, as the CoreS3
- * board), and so do the dial, sleep and tones. */
+/*
+ * SpaceGoat display device on the DFRobot DFR1221. This file is the board's loop: it gives the core a clock, random
+ * bytes, storage and a network, does the jobs the core's screen flow hands it and draws the screen the flow names,
+ * with the hub views in their turn (spec/device.md, "Screen flow" and "Views"). It is the Linux board's turn
+ * (boards/linux/src/app.c, sg_app_turn and draw_views) without cards and without a menu of its own; what is this
+ * board's own is the setup network, which the 5-second hold opens, as on the CoreS3.
+ *
+ * The loop never waits on the network: the hub requests and the clock run on the worker (worker.h), the setup
+ * network on a task of its own (setup_net.h). It turns every 20 ms whatever they do, so the screen, the flash of a
+ * new alert and the touch go on while a request hangs.
+ */
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_random.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
+#include "net.h"
 #include "panel.h"
+#include "press.h"
 #include "sdkconfig.h"
+#include "setup_menu.h"
+#include "setup_net.h"
 #include "sg/core.h"
+#include "sg_status_view.h"
 #include "storage.h"
 #include "touch.h"
 #include "ui.h"
+#include "view_draw.h"
+#include "worker.h"
 
 /* LVGL read the shared configuration (boards/common/lvgl/lv_conf.h), not a default of its own: only that one turns
  * TinyTTF on, and the screens need it. */
@@ -27,10 +46,63 @@ _Static_assert(LV_USE_TINY_TTF == 1, "LVGL is not built with boards/common/lvgl/
 
 static const char *TAG = "sg";
 
-static uint32_t tick_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+#define TURN_MS 20u
+/* A saved network that does not answer yet (a router that starts slower than this device after a power cut) is
+ * waited for this long after start before the setup network is offered in its place (spec/device.md section 5). */
+#define SAVED_NETWORK_WAIT_MS (300u * 1000u)
+/* How long the outcome of a setup session stands on the screen. */
+#define SETUP_NOTE_MS 5000u
+/* How long a hold waits for a views call that was given up on before the setup network opens anyway: opening it
+ * drops the station, which ends that call, and nothing new is sent after. */
+#define SETUP_LATE_CALL_WAIT_MS 10000u
 
-/* Opens storage beside whatever else the partition holds (our own namespace) and says how it went. Returns false when
- * the device must stop: with SG_DEV_KEEP_NVS a partition that cannot be read without erasing it is left alone. */
+/* The hub views the flow holds: its memory, given to it once, and written by it alone. */
+static sg_hubviews hub_views;
+
+static struct {
+  sg_identity id;
+  sg_flow flow;
+  char fingerprint[SG_FINGERPRINT_LEN + 1];
+  sg_lang lang;
+  sg_reason fatal; /* SG_REASON_NONE: the flow runs */
+  sg_text fatal_text;
+  int focus_secondary, covered;
+  char focus_company[SG_COMPANY_NAME_POINTS * 4 + 1];
+  sg_screen last_screen;
+  sg_flow_view view;
+  /* Views: the rotation and where its turn is, the view the last frame drew ("" when it drew another screen). */
+  sg_rotation rotation;
+  char view_id[SG_VIEW_ID_MAX + 1];
+  char drawn[SG_VIEW_ID_MAX + 16];
+  uint64_t started_ms; /* the views' clock starts here, so that it stays small enough for a float */
+  /* The setup network: asked for and not started yet (it waits for the worker), closed by the person and still
+   * closing, on the screen in the last turn; when the outcome stops being said; the last session whose outcome was
+   * read; and how the session stands (a copy, its password wiped after each turn). */
+  bool setup_wanted, setup_closing, setup_shown;
+  uint64_t setup_wanted_ms, note_until_ms;
+  uint32_t setup_session_read;
+  sg_setup_net_state setup;
+  /* At start: a saved network is waited for, then the setup network opens by itself, once. */
+  bool auto_setup_done;
+  uint64_t saved_wait_until_ms;
+  /* The finger, and what it did, until a turn takes it. */
+  sg_press finger;
+  sg_press_queue queue;
+  char screen_key[SG_VIEW_ID_MAX + 16 + SG_COMPANY_NAME_POINTS * 4 + 32];
+} app;
+
+static uint32_t tick_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+static uint64_t mono_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
+
+static uint8_t random_byte(void *ctx) {
+  uint8_t b;
+  (void)ctx;
+  esp_fill_random(&b, 1);
+  return b;
+}
+
+/* Opens storage beside whatever else the partition holds (our own namespace) and says how it went. False when the
+ * device must stop: with SG_DEV_KEEP_NVS a partition that cannot be read without erasing it is left alone. */
 static bool open_store(sg_lang *lang) {
   char lang_text[4];
   esp_err_t err = sg_store_init();
@@ -49,16 +121,380 @@ static bool open_store(sg_lang *lang) {
 #else
   ESP_LOGI(TAG, "store opened");
 #endif
-  /* Read only: nothing is written to storage at this step. */
   if (sg_store_get(SG_KEY_LANG, lang_text, sizeof lang_text) > 0 && strcmp(lang_text, "en") == 0) *lang = SG_LANG_EN;
   return true;
 }
 
-void app_main(void) {
-  sg_lang lang = SG_LANG_TR;
-  bool down_before = false;
-  int32_t x_before = -1, y_before = -1;
+/* The device key: loaded, or made once (the radio is on, so the hardware generator has entropy). False when it can
+ * be neither: the device stops on its storage screen. Per-key erases in our own namespace only. */
+static bool load_identity(void) {
+  uint8_t seed[33], check[33];
+  int stored = sg_store_get(SG_KEY_SEED, seed, sizeof seed);
+  /* A key is made only when there is none. A key that cannot be read stops the device: making a new one over it
+   * would turn a passing storage error into a different device. */
+  if (stored != 32 && stored != SG_STORE_ABSENT) return false;
+  if (stored == SG_STORE_ABSENT) {
+    /* A new key is a new device: what belonged to an earlier pairing goes first. */
+    if (sg_store_erase(SG_KEY_CONFIRMED) != ESP_OK || sg_store_erase(SG_KEY_DEVICE_ID) != ESP_OK ||
+        sg_store_erase(SG_KEY_CODE) != ESP_OK) return false;
+    esp_fill_random(seed, 32);
+    if (sg_store_set(SG_KEY_SEED, seed, 32) != ESP_OK || sg_store_get(SG_KEY_SEED, check, sizeof check) != 32 ||
+        memcmp(seed, check, 32) != 0) {
+      sg_wipe(seed, sizeof seed);
+      sg_wipe(check, sizeof check);
+      return false;
+    }
+    sg_wipe(check, sizeof check);
+    ESP_LOGI(TAG, "a new device key was made");
+  }
+  sg_identity_from_seed(&app.id, seed);
+  sg_wipe(seed, sizeof seed);
+  return true;
+}
 
+/* Everything before the first turn. On a fault `app.fatal` says why and the loop draws "stopped". */
+static void start(void) {
+  char code[SG_CODE_LEN + 2] = "", device_id[38] = "", confirmed[38] = "";
+  int have_code, have_id, have_confirmed, saved;
+  app.fatal = SG_REASON_STORAGE;
+  app.last_screen = SG_SCREEN_STARTING;
+  app.started_ms = mono_ms();
+  sg_rotation_init(&app.rotation);
+  if (!open_store(&app.lang)) return;
+  sg_view_set_lang(app.lang);
+  if (sg_net_init() != ESP_OK) {
+    ESP_LOGE(TAG, "the radio cannot be started");
+    app.fatal_text = SG_T_RADIO_FAULT;
+    return;
+  }
+  if (!load_identity()) return;
+  sg_fingerprint(app.id.public_key, app.fingerprint);
+  /* Absent is normal; unreadable is not, and is never taken for "not paired" or "not confirmed". */
+  have_code = sg_store_get(SG_KEY_CODE, code, sizeof code);
+  have_id = sg_store_get(SG_KEY_DEVICE_ID, device_id, sizeof device_id);
+  have_confirmed = sg_store_get(SG_KEY_CONFIRMED, confirmed, sizeof confirmed);
+  if (have_code == SG_STORE_FAULT || have_id == SG_STORE_FAULT || have_confirmed == SG_STORE_FAULT) return;
+  /* A value that is there but is not what was stored (cut short, or not a code or an id at all) is a fault too. */
+  if ((have_code != SG_STORE_ABSENT && !sg_is_pairing_code(code)) || (have_id != SG_STORE_ABSENT && !sg_is_device_id(device_id)) ||
+      (have_confirmed != SG_STORE_ABSENT && !sg_is_device_id(confirmed))) return;
+  /* The hold is not the flow's on this board: it opens the setup network. */
+  sg_flow_init(&app.flow, have_code > 0 ? code : NULL, have_id > 0 ? device_id : NULL, have_confirmed > 0 ? confirmed : NULL,
+               random_byte, NULL, 0);
+  sg_wipe(code, sizeof code);
+  /* Hub views in the device's language; read again when the setup network's form changes it. */
+  (void)sg_flow_views(&app.flow, &hub_views, app.lang == SG_LANG_EN ? "en" : "tr");
+  sg_worker_bind(&app.id, &app.flow);
+  sg_worker_start();
+  /* The setup network opens by itself only when there is no saved network, or the saved one does not come up
+   * within five minutes of starting (spec/device.md section 5). */
+  saved = sg_setup_net_join_saved();
+  if (saved < 0) return;
+  if (saved == 0) {
+    app.setup_wanted = true;
+    app.setup_wanted_ms = mono_ms();
+    app.auto_setup_done = true;
+  } else {
+    app.saved_wait_until_ms = mono_ms() + SAVED_NETWORK_WAIT_MS;
+  }
+  app.fatal = SG_REASON_NONE;
+  ESP_LOGI(TAG, "started: %s", saved ? "joining the saved network" : "no saved network, the setup network opens");
+}
+
+/* ---- the setup network ---- */
+
+static void apply_lang(const char *lang) {
+  sg_lang now = strcmp(lang, "en") == 0 ? SG_LANG_EN : SG_LANG_TR;
+  if (now == app.lang) return;
+  app.lang = now;
+  sg_view_set_lang(now);
+  /* Views held in the old language are dropped, and a request that is out is discarded. */
+  (void)sg_flow_views(&app.flow, &hub_views, now == SG_LANG_EN ? "en" : "tr");
+}
+
+/* True while the setup network has the screen: asked for, opening, open, being tried, or its outcome being said.
+ * While it does, the flow is not stepped: nothing is sent to the hub service and no status is shown. */
+static bool setup_has_screen(uint64_t now) {
+  bool running;
+  sg_wipe(&app.setup, sizeof app.setup);
+  sg_setup_net_get(&app.setup);
+  running = app.setup.running;
+  /* A session that ended: its outcome is read once. */
+  if (!running && app.setup.session != app.setup_session_read) {
+    app.setup_session_read = app.setup.session;
+    if (app.setup.phase == SG_SETUP_NET_FAULT) {
+      app.fatal = app.setup.fault_rng ? SG_REASON_RNG : SG_REASON_STORAGE;
+      ESP_LOGE(TAG, "the setup network stopped on a %s fault", app.setup.fault_rng ? "random generator" : "storage");
+    } else if (app.setup.phase == SG_SETUP_NET_JOINED || app.setup.phase == SG_SETUP_NET_UNAVAILABLE) {
+      app.note_until_ms = now + SETUP_NOTE_MS;
+      if (app.setup.phase == SG_SETUP_NET_JOINED) apply_lang(app.setup.lang);
+    }
+  }
+  if (!running) app.setup_closing = false;
+  /* The start's own wait for the saved network. */
+  if (!app.auto_setup_done) {
+    if (sg_net_connected()) app.auto_setup_done = true;
+    else if (now >= app.saved_wait_until_ms && !running && !app.setup_wanted) {
+      app.auto_setup_done = true;
+      app.setup_wanted = true;
+      app.setup_wanted_ms = now;
+      ESP_LOGI(TAG, "the saved network did not come up: the setup network opens");
+    }
+  }
+  /* Started only once the flow waits on nothing from the hub; a views call given up on is waited for a little,
+   * then cut by the station going down. */
+  if (app.setup_wanted && !running && !sg_worker_waiting() &&
+      (!sg_worker_running() || now - app.setup_wanted_ms >= SETUP_LATE_CALL_WAIT_MS)) {
+    if (sg_setup_net_start(app.fingerprint)) {
+      app.setup_wanted = false;
+      app.note_until_ms = 0;
+      sg_setup_net_get(&app.setup);
+      running = true;
+    }
+  }
+  if (app.note_until_ms && now >= app.note_until_ms) app.note_until_ms = 0;
+  if (app.setup_wanted) return true;
+  if (running && app.setup.phase == SG_SETUP_NET_TRYING) return true;
+  if (running && !app.setup_closing && (app.setup.phase == SG_SETUP_NET_OPENING || app.setup.phase == SG_SETUP_NET_OPEN)) return true;
+  return app.note_until_ms != 0;
+}
+
+/* ---- the turn ---- */
+
+static void fill_tick(sg_flow_tick *tick) {
+  memset(tick, 0, sizeof *tick);
+  tick->mono_ms = mono_ms();
+  tick->now_s = tick->mono_ms / 1000u;
+  tick->clock_known = sg_net_clock_known();
+  tick->wall_unix = tick->clock_known ? (uint64_t)time(NULL) : 0;
+  tick->net_up = sg_net_connected();
+  tick->jitter = esp_random();
+}
+
+/* What the person did, as one of the flow's inputs, on the screen that was last drawn. */
+static sg_input to_flow_input(const sg_raw_input *raw) {
+  if (raw->kind == SG_RAW_NONE) return SG_IN_NONE;
+  return sg_press_meaning(raw->kind, app.view.has_primary, app.view.has_secondary,
+                          raw->kind == SG_RAW_TOUCH ? sg_ui_button_at(raw->x, raw->y) : 0, &app.focus_secondary);
+}
+
+/* The flow counts its waits from the moment a job finished: the time is read again after the work. */
+static void finish(sg_job job, int ok) {
+  sg_flow_result result = {0};
+  sg_flow_tick after;
+  fill_tick(&after);
+  result.ok = ok;
+  sg_flow_done(&app.flow, job, &result, &after);
+}
+
+static void do_job(sg_job job) {
+  switch (job) {
+    case SG_JOB_NONE: break;
+    case SG_JOB_CLOCK:
+    case SG_JOB_ENROLL:
+    case SG_JOB_STATUS:
+    case SG_JOB_VIEWS:
+      /* Refused only while a views call given up on has not returned: this one did not get through. */
+      if (!sg_worker_submit(job)) finish(job, job != SG_JOB_CLOCK);
+      break;
+    case SG_JOB_STORE_CODE: finish(job, sg_store_set(SG_KEY_CODE, sg_flow_code(&app.flow), SG_CODE_LEN) == ESP_OK); break;
+    case SG_JOB_ERASE_CODE: finish(job, sg_store_erase(SG_KEY_CODE) == ESP_OK); break;
+    case SG_JOB_ERASE_CONFIRMED: finish(job, sg_store_erase(SG_KEY_CONFIRMED) == ESP_OK); break;
+    case SG_JOB_STORE_DEVICE_ID: finish(job, sg_store_set(SG_KEY_DEVICE_ID, sg_flow_device_id(&app.flow), 36) == ESP_OK); break;
+    case SG_JOB_STORE_CONFIRMED: finish(job, sg_store_set(SG_KEY_CONFIRMED, sg_flow_device_id(&app.flow), 36) == ESP_OK); break;
+    case SG_JOB_ERASE_PAIRING:
+      /* A spent code an earlier erase left behind goes first, then the confirmation, then the device id. */
+      finish(job, sg_store_erase(SG_KEY_CODE) == ESP_OK && sg_store_erase(SG_KEY_CONFIRMED) == ESP_OK &&
+                      sg_store_erase(SG_KEY_DEVICE_ID) == ESP_OK);
+      break;
+    case SG_JOB_WIPE_ALL: {
+      /* "Erased" is said only when it was. With SG_DEV_KEEP_NVS nothing is erased (sg_store_wipe refuses before it
+       * touches anything): the flow is told it failed and stops on its storage screen. */
+      esp_err_t err = sg_store_wipe();
+#if defined(CONFIG_SG_DEV_KEEP_NVS)
+      if (err == ESP_ERR_NOT_ALLOWED) ESP_LOGE(TAG, "reset refused: this build keeps NVS (SG_DEV_KEEP_NVS); nothing was erased");
+#endif
+      finish(job, err == ESP_OK);
+      if (err == ESP_OK) esp_restart();
+      break;
+    }
+  }
+}
+
+/* The status view, from the status the flow handed out: the flow's view is all a board reads of it. */
+static void status_view(const sg_status_body *body, sg_view *out) {
+  static sg_status s; /* a status is a little over 1 KB: kept off the stack, and wiped after use */
+  memset(&s, 0, sizeof s);
+  s.body = *body;
+  s.have = 1;
+  s.confirmed = 1;
+  s.view = SG_SVIEW_STATUS;
+  sg_view_from_status(&s, app.lang, out);
+  sg_wipe(&s, sizeof s);
+}
+
+/*
+ * The status screen as views (spec/device.md, section 10), as the Linux board draws it, without cards: the status,
+ * then the hub views the flow hands out, in the order the hub service sent them. Which stands is the core's rotation,
+ * asked on every frame with what is true now. Returns 1 when it drew the frame.
+ *
+ * Under a critical level the frame is the status screen (its items in turn, the flashing frame of a new alert) and
+ * nothing turns. Every other screen (pairing, the company question, "cannot be read", the setup network) is not this
+ * function's; the rotation is told that no status is fresh, so that it starts from the status when the status screen
+ * comes back.
+ */
+static int draw_views(const sg_flow_tick *tick, bool setup_on, int turn) {
+  static sg_view view; /* off the loop's stack, which TinyTTF needs */
+  const sg_status_body *body = !setup_on && app.view.screen == SG_SCREEN_STATUS ? app.view.status : NULL;
+  const char *hub_ids[SG_HUBVIEWS_MAX];
+  sg_rotation_live live = {NULL, 0, hub_ids, 0};
+  const sg_view *hub = NULL;
+  const char *id;
+  unsigned i, progress, index = 0, count = 0;
+  /* The hub views the flow just handed out, while their time stands. */
+  if (body && app.view.hub_views && tick->now_s < sg_flow_hub_shown_until(&app.flow))
+    for (i = 0; i < app.view.hub_count && i < SG_HUBVIEWS_MAX; i++) hub_ids[live.hub_count++] = app.view.hub_views[i].id;
+  id = sg_rotation_showing(&app.rotation, body ? body->level : SG_LEVEL_UNKNOWN, body ? 1 : 0, tick->mono_ms, turn, &live);
+  if (!body || body->level == SG_LEVEL_CRITICAL) return 0;
+  for (i = 0; i < live.hub_count && !hub; i++)
+    if (strcmp(app.view.hub_views[i].id, id) == 0) hub = &app.view.hub_views[i];
+  /* The rotation names only what it was given as live; a view that is not there is the status. A hub view is
+   * copied: what is drawn does not point into the flow's memory. */
+  if (hub) view = *hub;
+  else status_view(body, &view);
+  /* What the board's other screens say above everything, said here too. */
+  sg_view_set_notices(sg_text_of(app.lang, SG_T_DEV_MODE), NULL);
+  progress = sg_rotation_progress(&app.rotation, tick->mono_ms, &index, &count);
+  sg_view_draw(&view, body->level, body->company, (float)((double)(tick->mono_ms - app.started_ms) / 1000.0), progress, index, count);
+  snprintf(app.view_id, sizeof app.view_id, "%s", view.id);
+  snprintf(app.drawn, sizeof app.drawn, "view %s", view.id);
+  sg_wipe(&view, sizeof view);
+  return 1;
+}
+
+static void turn(const sg_raw_input *input) {
+  sg_ui_frame frame;
+  sg_flow_tick tick;
+  sg_job job;
+  bool setup_on, did = input->kind != SG_RAW_NONE;
+  int view_turn = 0; /* 1: the next view, -1: the previous one */
+
+  memset(&frame, 0, sizeof frame);
+  frame.lang = app.lang;
+  /* Stored secrets are not encrypted in any build yet (sg_store_is_secure), and this one may keep NVS besides. */
+  frame.dev_mode = 1;
+  if (app.fatal != SG_REASON_NONE) {
+    /* The device could not start, or stopped: the shared "stopped" screen, drawn without a flow. */
+    memset(&app.view, 0, sizeof app.view);
+    app.view.screen = SG_SCREEN_HALT;
+    app.view.reason = app.fatal;
+    app.view.remaining_s = -1;
+    frame.view = &app.view;
+    frame.fingerprint = "";
+    frame.halt_text = app.fatal_text;
+    sg_ui_draw(&frame);
+    snprintf(app.drawn, sizeof app.drawn, "screen halt");
+    return;
+  }
+
+  fill_tick(&tick);
+
+  /* A request that came back, or one the worker stopped waiting for. Its reply stays in the worker's buffers until
+   * the flow has read it. */
+  job = sg_worker_take();
+  if (job != SG_JOB_NONE) {
+    sg_flow_result result;
+    sg_worker_result(job, &result);
+    sg_flow_done(&app.flow, job, &result, &tick);
+    sg_worker_wipe(job);
+  }
+
+  setup_on = setup_has_screen(tick.mono_ms);
+  if (setup_on) {
+    /* The setup network has the screen and the finger. Its one item closes it; nothing else answers anything. */
+    bool closable = !app.note_until_ms && (app.setup_wanted || app.setup.phase == SG_SETUP_NET_OPENING || app.setup.phase == SG_SETUP_NET_OPEN);
+    if (did && input->kind == SG_RAW_TOUCH && closable && sg_ui_menu_item_at(input->x, input->y) == 0) {
+      /* Gone from this screen at once, not when the session has got round to closing. */
+      if (app.setup_wanted) {
+        app.setup_wanted = false;
+      } else {
+        sg_setup_net_close();
+        app.setup_closing = true;
+      }
+      setup_on = setup_has_screen(tick.mono_ms);
+    }
+    tick.input = SG_IN_NONE;
+  } else if (did && input->kind == SG_RAW_HOLD) {
+    /* Five seconds on the glass: the setup network, as on the CoreS3. Asked for now, started once the flow waits on
+     * nothing from the hub. Not while a session is still closing. */
+    if (!app.setup.running) {
+      app.setup_wanted = true;
+      app.setup_wanted_ms = tick.mono_ms;
+      app.auto_setup_done = true;
+      app.note_until_ms = 0;
+      setup_on = true;
+    }
+    tick.input = SG_IN_NONE;
+  } else if (did && app.view_id[0]) {
+    /* The views were on the glass: swipes turn them and are nothing to the flow. A tap is the status's (it silences
+     * reminders) only while the status view stands; on a hub view it does nothing. */
+    sg_input dir = sg_press_view_input(input->kind);
+    if (dir == SG_IN_PRIMARY) view_turn = 1;
+    else if (dir == SG_IN_SECONDARY) view_turn = -1;
+    tick.input = dir == SG_IN_NONE && strcmp(app.view_id, SG_VIEW_STATUS_ID) == 0 ? to_flow_input(input) : SG_IN_NONE;
+  } else {
+    tick.input = to_flow_input(input);
+  }
+  /* A finger still on the glass from the setup screens answers nothing on the flow's screen. */
+  if (app.setup_shown && !setup_on) sg_press_void_before(&app.finger, tick.mono_ms);
+  if (!setup_on) sg_setup_menu_forget();
+  app.setup_shown = setup_on;
+  {
+    /* The flow is told when the setup network stands in front of the status screen, and when it goes: while it
+     * stands no views request starts, and the answer to one that is out is not taken. */
+    int covered = setup_on || app.setup_wanted;
+    if (covered != app.covered) sg_flow_cover(&app.flow, covered);
+    app.covered = covered;
+  }
+  /* While the setup network has the screen the flow stands still: no request leaves. */
+  job = setup_on ? SG_JOB_NONE : sg_flow_step(&app.flow, &tick);
+  do_job(job);
+  /* No speaker on this board yet: the tones are taken, so that none is played late once there is one. */
+  (void)sg_flow_take_tones(&app.flow);
+
+  sg_flow_view_get(&app.flow, &tick, &app.view);
+  /* The focus starts on the safe button of every screen, and goes back to it when the question changes. */
+  if (app.view.screen != app.last_screen || strcmp(app.focus_company, app.view.company ? app.view.company : "") != 0) app.focus_secondary = 0;
+  app.last_screen = app.view.screen;
+  snprintf(app.focus_company, sizeof app.focus_company, "%s", app.view.company ? app.view.company : "");
+  frame.menu = setup_on ? sg_setup_menu(app.lang, &app.setup, app.setup_wanted) : NULL;
+  sg_wipe(app.setup.password, sizeof app.setup.password);
+  if (draw_views(&tick, setup_on, view_turn)) return;
+  frame.view = &app.view;
+  frame.fingerprint = app.fingerprint;
+  frame.wall_unix = tick.wall_unix;
+  frame.focus_secondary = app.focus_secondary;
+  sg_ui_draw(&frame);
+  /* Whatever comes back as views next is built anew, from the status view. */
+  sg_view_forget();
+  app.view_id[0] = 0;
+  snprintf(app.drawn, sizeof app.drawn, "screen %s %d", frame.menu ? "setup" : "flow", (int)app.view.screen);
+}
+
+/* What the finger did since the last look. A reading that fails counts as no finger on the glass: the controller
+ * does not answer while it sleeps, which is when nothing touches it. */
+static void read_finger(bool touch_ok) {
+  bool down = false;
+  int32_t x = 0, y = 0;
+  uint64_t now = mono_ms();
+  sg_raw_input in;
+  if (!touch_ok || !sg_touch_read(&down, &x, &y)) down = false;
+  in = sg_press_touch(&app.finger, down, x, y, now);
+  if (in.kind != SG_RAW_NONE) sg_press_queue_push(&app.queue, in, now);
+  in = sg_press_tick(&app.finger, now);
+  if (in.kind != SG_RAW_NONE) sg_press_queue_push(&app.queue, in, now);
+}
+
+void app_main(void) {
   lv_init();
   lv_tick_set_cb(tick_ms);
   lv_display_t *disp = sg_panel_start();
@@ -74,41 +510,50 @@ void app_main(void) {
   lv_obj_set_style_bg_color(ground, lv_color_hex(SG_UI_COLOR_BG), 0);
   lv_obj_set_style_bg_opa(ground, LV_OPA_COVER, 0);
 
-  const bool store_ok = open_store(&lang);
+  /* The shared "starting" screen while storage, the radio and the key come up. */
+  {
+    sg_flow_view starting;
+    sg_ui_frame frame;
+    memset(&starting, 0, sizeof starting);
+    starting.screen = SG_SCREEN_STARTING;
+    starting.remaining_s = -1;
+    memset(&frame, 0, sizeof frame);
+    frame.view = &starting;
+    frame.fingerprint = "";
+    frame.dev_mode = 1;
+    sg_ui_draw(&frame);
+    lv_timer_handler();
+  }
+
   esp_err_t touch_err = sg_touch_start();
   if (touch_err != ESP_OK) ESP_LOGE(TAG, "touch controller cannot be reached: %s", esp_err_to_name(touch_err));
-
-  sg_flow_view view;
-  memset(&view, 0, sizeof view);
-  view.screen = store_ok ? SG_SCREEN_STARTING : SG_SCREEN_HALT;
-  view.reason = store_ok ? SG_REASON_NONE : SG_REASON_STORAGE;
-  view.remaining_s = -1;
-  sg_ui_frame frame;
-  memset(&frame, 0, sizeof frame);
-  frame.view = &view;
-  frame.fingerprint = "";
-  frame.lang = lang;
-  /* Stored secrets are not encrypted in any build yet (sg_store_is_secure), and this one keeps NVS besides. */
-  frame.dev_mode = 1;
-  sg_ui_draw(&frame);
-  lv_timer_handler();
-  ESP_LOGI(TAG, "drawn: %s; free internal %u, PSRAM %u bytes; stack left %u bytes", store_ok ? "starting" : "stopped",
+  start();
+  ESP_LOGI(TAG, "loop: free internal %u, PSRAM %u bytes; main stack left %u bytes",
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
            (unsigned)uxTaskGetStackHighWaterMark(NULL));
 
+  uint64_t next_report_ms = mono_ms() + 60000u;
   for (;;) {
-    bool down;
-    int32_t x, y;
+    sg_raw_input input;
+    char key[sizeof app.screen_key];
+    read_finger(touch_err == ESP_OK);
+    input = sg_press_queue_pop(&app.queue);
+    turn(&input);
     lv_timer_handler();
-    /* A finger on the glass: its position, once for every place it moves to. */
-    if (touch_err == ESP_OK && sg_touch_read(&down, &x, &y)) {
-      if (down && (!down_before || x != x_before || y != y_before)) {
-        ESP_LOGI(TAG, "touch %ld %ld", (long)x, (long)y);
-        x_before = x;
-        y_before = y;
-      }
-      down_before = down;
+    /* A different screen is on the glass now: what was pressed before it was an answer to the one that went. */
+    snprintf(key, sizeof key, "%s|%d|%d|%s", app.drawn, (int)app.setup_shown, (int)app.setup.phase, app.focus_company);
+    if (strcmp(key, app.screen_key) != 0) {
+      memcpy(app.screen_key, key, sizeof key);
+      sg_press_queue_shown(&app.queue, mono_ms());
     }
-    vTaskDelay(pdMS_TO_TICKS(20));
+    if (mono_ms() >= next_report_ms && app.fatal == SG_REASON_NONE) {
+      /* Memory and stacks, once a minute: two secure channels can be open at once while a views call hangs. */
+      ESP_LOGI(TAG, "free internal %u (least %u), PSRAM %u; main stack left %u, worker stack left %u bytes",
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)uxTaskGetStackHighWaterMark(NULL),
+               sg_worker_stack_left());
+      next_report_ms = mono_ms() + 60000u;
+    }
+    vTaskDelay(pdMS_TO_TICKS(TURN_MS));
   }
 }

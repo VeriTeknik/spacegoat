@@ -1,0 +1,233 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+#include "setup_net.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "esp_random.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "net.h"
+#include "sg/core.h"
+#include "storage.h"
+
+static const char *TAG = "sg_setup";
+
+/* How long a network entered on the form is tried, as on the CoreS3 board. */
+#define TRY_MS 30000u
+
+static SemaphoreHandle_t lock;
+static sg_setup_net_state shared; /* under the lock */
+static volatile bool close_asked;
+static char session_name[32];
+
+static void publish(sg_setup_net_phase phase, const char *password, bool failed, uint64_t deadline_s) {
+  uint64_t now = sg_uptime_s();
+  xSemaphoreTake(lock, portMAX_DELAY);
+  shared.phase = phase;
+  snprintf(shared.name, sizeof shared.name, "%s", session_name);
+  sg_wipe(shared.password, sizeof shared.password);
+  if (password) snprintf(shared.password, sizeof shared.password, "%s", password);
+  shared.failed = failed;
+  shared.left_s = deadline_s > now ? (unsigned)(deadline_s - now) : 0;
+  xSemaphoreGive(lock);
+}
+
+static uint8_t random_byte(void *ctx) {
+  uint8_t b;
+  (void)ctx;
+  esp_fill_random(&b, 1);
+  return b;
+}
+
+/* A new password each time the network opens, from the pairing code alphabet, never stored: a photo of an earlier
+ * setup screen opens nothing later. */
+static bool new_password(char out[SG_SETUP_PASS_LEN + 1]) {
+  char a[SG_CODE_LEN + 1], b[SG_CODE_LEN + 1];
+  if (sg_pairing_code(random_byte, NULL, a) != 0 || sg_pairing_code(random_byte, NULL, b) != 0) return false;
+  memcpy(out, a, SG_CODE_LEN);
+  memcpy(out + SG_CODE_LEN, b, SG_SETUP_PASS_LEN - SG_CODE_LEN);
+  out[SG_SETUP_PASS_LEN] = 0;
+  sg_wipe(a, sizeof a);
+  sg_wipe(b, sizeof b);
+  return true;
+}
+
+/* The saved network, as the CoreS3 board reads it: one value, or the earlier firmware's two. 1, 0 or -1 (a fault). */
+static int saved_network(char ssid[SG_WIFI_SSID_MAX + 1], char password[SG_WIFI_PASS_MAX + 1]) {
+  uint8_t blob[SG_WIFI_PAIR_MAX + 1];
+  int len = sg_store_get(SG_KEY_WIFI, blob, sizeof blob), name_len, pass_len;
+  bool ok;
+  if (len == SG_STORE_FAULT) return -1;
+  if (len != SG_STORE_ABSENT) {
+    ok = sg_wifi_pair_unpack(blob, (size_t)len, ssid, password);
+    sg_wipe(blob, sizeof blob);
+    return ok ? 1 : -1;
+  }
+  name_len = sg_store_get(SG_KEY_SSID, ssid, SG_WIFI_SSID_MAX + 1);
+  if (name_len == SG_STORE_FAULT) return -1;
+  if (name_len <= 0) return 0;
+  pass_len = sg_store_get(SG_KEY_WIFI_PASS, password, SG_WIFI_PASS_MAX + 1);
+  if (pass_len == SG_STORE_FAULT) return -1;
+  if (pass_len == SG_STORE_ABSENT) {
+    /* A name whose password was never written is no network. */
+    sg_wipe(ssid, SG_WIFI_SSID_MAX + 1);
+    return 0;
+  }
+  return 1;
+}
+
+int sg_setup_net_join_saved(void) {
+  char ssid[SG_WIFI_SSID_MAX + 1], password[SG_WIFI_PASS_MAX + 1];
+  int saved = saved_network(ssid, password);
+  /* No wait: the network layer retries it, one second doubling to thirty, and the loop sees it come up. */
+  if (saved == 1) (void)sg_net_join(ssid, password, 0);
+  sg_wipe(ssid, sizeof ssid);
+  sg_wipe(password, sizeof password);
+  return saved;
+}
+
+/* A network entered on the form was joined: saved only now, name and password as one value, then the language. */
+static bool save_joined(const sg_setup_result *entered) {
+  uint8_t blob[SG_WIFI_PAIR_MAX];
+  size_t blob_len = sg_wifi_pair_pack(entered->ssid, entered->password, blob, sizeof blob);
+  esp_err_t saved = blob_len ? sg_store_set(SG_KEY_WIFI, blob, blob_len) : ESP_FAIL;
+  sg_wipe(blob, sizeof blob);
+  if (saved != ESP_OK || sg_store_set(SG_KEY_LANG, entered->lang, 2) != ESP_OK) return false;
+  /* The earlier firmware's two values go after: the one value above is read first. Per-key erases in our own
+   * namespace: never the partition. */
+  (void)sg_store_erase(SG_KEY_SSID);
+  (void)sg_store_erase(SG_KEY_WIFI_PASS);
+  return true;
+}
+
+static void end(sg_setup_net_phase phase) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  shared.phase = phase;
+  sg_wipe(shared.password, sizeof shared.password);
+  shared.running = false;
+  xSemaphoreGive(lock);
+}
+
+static void session(void *arg) {
+  char password[SG_SETUP_PASS_LEN + 1] = "";
+  sg_setup_result entered;
+  uint64_t deadline = sg_uptime_s() + SG_SETUP_WINDOW_S;
+  bool failed = false, joined = false;
+  sg_setup_net_phase outcome = SG_SETUP_NET_CLOSED;
+  (void)arg;
+
+  while (!joined && !close_asked && sg_uptime_s() < deadline) {
+    bool reopen = false;
+    /* A new password each time the network opens, also after a network that could not be joined: whoever learned
+     * the last one cannot come back with another network. */
+    if (!new_password(password)) {
+      outcome = SG_SETUP_NET_FAULT;
+      xSemaphoreTake(lock, portMAX_DELAY);
+      shared.fault_rng = true;
+      xSemaphoreGive(lock);
+      break;
+    }
+    sg_net_set_setup(true);
+    if (sg_setup_open(session_name, password, failed) != ESP_OK) {
+      sg_setup_close();
+      sg_net_set_setup(false);
+      outcome = SG_SETUP_NET_UNAVAILABLE;
+      ESP_LOGW(TAG, "the setup network cannot be opened");
+      break;
+    }
+    publish(SG_SETUP_NET_OPEN, password, failed, deadline);
+    while (!reopen && !close_asked && sg_uptime_s() < deadline) {
+      if (sg_setup_take(&entered)) {
+        /* Let the "saved" page reach the phone before its network goes away. */
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        sg_setup_close();
+        sg_net_set_setup(false);
+        publish(SG_SETUP_NET_TRYING, NULL, failed, deadline);
+        if (sg_net_join(entered.ssid, entered.password, TRY_MS)) {
+          if (!save_joined(&entered)) {
+            outcome = SG_SETUP_NET_FAULT;
+          } else {
+            xSemaphoreTake(lock, portMAX_DELAY);
+            snprintf(shared.joined, sizeof shared.joined, "%s", entered.ssid);
+            snprintf(shared.lang, sizeof shared.lang, "%s", strcmp(entered.lang, "en") == 0 ? "en" : "tr");
+            xSemaphoreGive(lock);
+            outcome = SG_SETUP_NET_JOINED;
+          }
+          joined = true;
+        } else {
+          sg_net_leave();
+          failed = true;
+        }
+        sg_wipe(&entered, sizeof entered);
+        reopen = true;
+      }
+      if (!reopen) {
+        publish(SG_SETUP_NET_OPEN, password, failed, deadline);
+        vTaskDelay(pdMS_TO_TICKS(100));
+      }
+    }
+    if (!reopen) {
+      sg_setup_close();
+      sg_net_set_setup(false);
+    }
+    if (outcome == SG_SETUP_NET_FAULT) break;
+  }
+  sg_wipe(password, sizeof password);
+  if (outcome != SG_SETUP_NET_JOINED && outcome != SG_SETUP_NET_FAULT) {
+    /* Closed, timed out or not opened: the screen is the flow's again at once, and the device goes back to the
+     * network it had (if it has one), without waiting for it. */
+    xSemaphoreTake(lock, portMAX_DELAY);
+    shared.phase = outcome;
+    sg_wipe(shared.password, sizeof shared.password);
+    xSemaphoreGive(lock);
+    if (sg_setup_net_join_saved() < 0) outcome = SG_SETUP_NET_FAULT;
+  }
+  ESP_LOGI(TAG, "setup session ended (%d)", (int)outcome);
+  end(outcome);
+  vTaskDelete(NULL);
+}
+
+bool sg_setup_net_start(const char *fingerprint) {
+  size_t len = strlen(fingerprint);
+  if (!lock) lock = xSemaphoreCreateMutex();
+  if (!lock) return false;
+  xSemaphoreTake(lock, portMAX_DELAY);
+  if (shared.running) {
+    xSemaphoreGive(lock);
+    return false;
+  }
+  /* "SpaceGoat-" and the last four digits of the fingerprint: tells two devices on one desk apart. */
+  snprintf(session_name, sizeof session_name, "SpaceGoat-%s", len >= 4 ? fingerprint + len - 4 : "0000");
+  {
+    uint32_t session_no = shared.session + 1;
+    memset(&shared, 0, sizeof shared);
+    shared.session = session_no;
+  }
+  shared.phase = SG_SETUP_NET_OPENING;
+  shared.running = true;
+  snprintf(shared.name, sizeof shared.name, "%s", session_name);
+  close_asked = false;
+  xSemaphoreGive(lock);
+  /* The httpd and the name server run on tasks of their own; this one opens, waits and joins, on the worker's core
+   * (worker.c), away from the loop's. */
+  if (xTaskCreatePinnedToCore(session, "sg_setup", 8192, NULL, 2, NULL, 1) != pdPASS) {
+    end(SG_SETUP_NET_UNAVAILABLE);
+    return false;
+  }
+  return true;
+}
+
+void sg_setup_net_close(void) { close_asked = true; }
+
+void sg_setup_net_get(sg_setup_net_state *out) {
+  if (!lock) {
+    memset(out, 0, sizeof *out);
+    return;
+  }
+  xSemaphoreTake(lock, portMAX_DELAY);
+  *out = shared;
+  xSemaphoreGive(lock);
+}
