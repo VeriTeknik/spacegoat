@@ -25,8 +25,10 @@ void sg_hub_status(const sg_identity *id, const char *device_id, sg_status_reply
  * `device_id`, signed as the status request, and fills `reply`; `body_buf` (SG_HUB_VIEWS_BUF bytes) holds the answer
  * body the reply points to. http_status 0: no answer (no network, a certificate that did not verify, a reply cut
  * short), or nothing sent (a path that is not a views path, a device id that is not one). Any status the hub service
- * answers is passed on as it is; the core reads it. The whole exchange (connecting, the secure channel, the request
- * and every read) ends within SG_HUBVIEWS_TIMEOUT_S; one that does not is no answer (http_status 0, no body). The
- * body is the company's: wipe it once the core has read it. */
+ * answers is passed on as it is; the core reads it. Each blocking step starts with at most what is left of
+ * SG_HUBVIEWS_TIMEOUT_S, counted from the call, and an answer not complete within it is no answer (http_status 0, no
+ * body). That is not a bound on how long the call takes: the name lookup, the secure channel and a peer that trickles
+ * its answer can hold it longer, so the caller must not wait on it; the board's worker owns the hard bound. The body
+ * is not NUL-terminated (read it by body_len) and is the company's: wipe it once the core has read it. */
 void sg_hub_views(const sg_identity *id, const char *device_id, const char *path, sg_hubviews_reply *reply, char *body_buf);
 #endif

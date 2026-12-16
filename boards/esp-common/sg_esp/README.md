@@ -31,5 +31,6 @@ cc -Wall -Wextra -Werror -DCONFIG_SG_HUB_URL='"https://hub.example.invalid"' -I 
 The storage test runs `storage.c` against stand-in NVS headers (`tests/stubs`) that count every call: a release build erases an unreadable partition and erases on reset, and a build with `SG_DEV_KEEP_NVS` never touches the flash for either.
 The hub client test runs `hub_client.c` against a stand-in HTTP client (`tests/stubs`) that plays one scripted answer.
 It checks that the views request is signed as the status request on its own path, that every status the hub service answers is passed on, that a reply not received whole is no answer, and that a body past `SG_HUBVIEWS_BODY_MAX` arrives one byte longer and is refused whole.
-On a fake clock it checks that the whole views exchange ends within `SG_HUBVIEWS_TIMEOUT_S`, no step being given more time than is left, and that one that does not is no answer.
+On a fake clock it checks that no step of the views request is given more than is left of `SG_HUBVIEWS_TIMEOUT_S`, and that an answer not complete within it is no answer.
+That bounds the outcome, not how long the call takes: in ESP-IDF a slow peer, the name lookup and the secure channel can hold it longer, so the board's worker owns the hard bound.
 It cannot check the secure channel or real network timing: those are the device run's.

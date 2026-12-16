@@ -63,9 +63,12 @@ static int budget_left_ms(int64_t start_us, uint32_t budget_ms) {
  * One signed request. `body` may be NULL for a request without one. At most `cap` bytes of the answer are kept in
  * `body_buf` (cap + 1 bytes): one more than the core reads, so that a longer body is seen as longer.
  * `label` names the request in the log; nothing else about it is logged.
- * `budget_ms` 0: each operation has OPERATION_TIMEOUT_MS and the whole has no limit. Otherwise the whole of it,
- * signing, connecting, the secure channel, the request and every read, ends within `budget_ms`: each blocking step is
- * given at most what is left, and a request that runs out of it is no answer (SG_TRANSPORT_NETWORK, nothing kept).
+ * `budget_ms` 0: each operation has OPERATION_TIMEOUT_MS and the whole has no limit. Otherwise each blocking step
+ * (connecting with the secure channel, the headers, every read) starts with at most what is left of `budget_ms`,
+ * counted from the call, and an answer not complete within it is no answer (SG_TRANSPORT_NETWORK, nothing kept).
+ * This bounds the outcome, not the duration: ESP-IDF gives every esp_transport_read inside one fetch_headers or read
+ * call the whole timeout again, the name lookup has no timeout, and the handshake is not held to one, so a slow peer
+ * can keep the call past `budget_ms`. The caller must not wait on it.
  */
 /* Gives the client's next blocking step at most what is left of the budget; 0 when nothing is. */
 static int with_budget(esp_http_client_handle_t client, int64_t start_us, uint32_t budget_ms) {
@@ -96,6 +99,8 @@ static void exchange(const sg_identity *id, const char *label, esp_http_client_m
 
   cfg.url = url;
   cfg.method = method;
+  /* With a budget this is what is left of it, not 10 s: esp-tls sets the socket's receive and send timeouts from it
+   * once, at connect (esp_tls.c, SO_RCVTIMEO and SO_SNDTIMEO), so no single wait on the socket is longer. */
   cfg.timeout_ms = OPERATION_TIMEOUT_MS;
   if (budget_ms && (cfg.timeout_ms = budget_left_ms(start_us, budget_ms)) == 0) return;
   cfg.disable_auto_redirect = true; /* the signed headers would go with a redirect */
@@ -132,13 +137,9 @@ static void exchange(const sg_identity *id, const char *label, esp_http_client_m
     esp_http_client_cleanup(client);
     return;
   }
-  if (budget_ms && !with_budget(client, start_us, budget_ms)) {
-    ESP_LOGW(TAG, "%s: out of time", label);
-    esp_http_client_close(client);
-    esp_http_client_cleanup(client);
-    return;
-  }
-  if ((body_len && esp_http_client_write(client, body, (int)body_len) != (int)body_len) ||
+  /* With a budget, the write and the headers each start with what is left of it; none left is a failed request. */
+  if ((budget_ms && !with_budget(client, start_us, budget_ms)) ||
+      (body_len && esp_http_client_write(client, body, (int)body_len) != (int)body_len) ||
       (budget_ms && !with_budget(client, start_us, budget_ms)) || esp_http_client_fetch_headers(client) < 0) {
     ESP_LOGW(TAG, "%s: request failed", label);
     esp_http_client_close(client);

@@ -43,7 +43,7 @@ static struct {
   size_t fail_after; /* a read error once this many body bytes went out; (size_t)-1: none */
   int cut_short;     /* the connection closes before the whole body arrived */
   const char *retry_after;
-  int64_t headers_us, read_us; /* how long the headers and each read take on the fake clock */
+  int64_t open_us, headers_us, read_us; /* how long the headers and each read take on the fake clock */
   /* record */
   int inits, opens, cleanups;
   char url[512];
@@ -53,7 +53,7 @@ static struct {
   char principal[64], key_id[32], timestamp[32], signature[100];
   int content_type;
   size_t sent;
-  int set_timeouts, reads;
+  int set_timeouts, fetches, reads;
   int over_budget;        /* a timeout set past what was left of the views budget */
   esp_http_client_event_t ev;
   http_event_handle_cb handler;
@@ -111,6 +111,7 @@ esp_err_t esp_http_client_open(esp_http_client_handle_t client, int write_len) {
   (void)client;
   http.opens++;
   http.write_len = write_len;
+  now_us += http.open_us;
   return http.open_err;
 }
 
@@ -120,6 +121,7 @@ int esp_http_client_write(esp_http_client_handle_t client, const char *buffer, i
 }
 
 int64_t esp_http_client_fetch_headers(esp_http_client_handle_t client) {
+  http.fetches++;
   if (http.retry_after && http.handler) {
     http.ev.event_id = HTTP_EVENT_ON_HEADER;
     http.ev.client = client;
@@ -210,7 +212,7 @@ int main(void) {
   uint8_t seed[32];
   sg_hubviews_reply r;
   sg_hubviews held;
-  static const int statuses[] = {200, 304, 400, 401, 403, 404, 429, 500, 503};
+  static const int statuses[] = {200, 301, 302, 304, 400, 401, 403, 404, 429, 500, 503};
   size_t i;
   char *big;
 
@@ -237,6 +239,7 @@ int main(void) {
     views(SG_HUBVIEWS_PATH "tr", &r);
     CHECK(r.http_status == statuses[i]);
     CHECK(r.body == buf && r.body_len == 2);
+    CHECK(http.redirects_off && http.inits == 1); /* a redirect is passed on, never followed */
   }
 
   /* No answer: http_status 0, no body. A connection that failed, a certificate that did not verify, a reply that
@@ -286,8 +289,7 @@ int main(void) {
     }
   }
 
-  /* The whole exchange ends within SG_HUBVIEWS_TIMEOUT_S. Within it, an answer is taken, and no step is given more
-   * time than is left. */
+  /* SG_HUBVIEWS_TIMEOUT_S: an answer complete within it is taken, and no step is given more time than is left. */
   big = padded_body(2000);
   script(200, big, 2000);
   http.headers_us = 1000000;
@@ -307,6 +309,11 @@ int main(void) {
   http.read_us = 3000000;
   views(SG_HUBVIEWS_PATH "tr", &r);
   CHECK(r.http_status == 0 && r.body == NULL && r.body_len == 0);
+  /* A connection and secure channel that took the whole budget: no header is fetched and nothing is read. */
+  script(200, BODY_V1, sizeof BODY_V1 - 1);
+  http.open_us = 5000000;
+  views(SG_HUBVIEWS_PATH "tr", &r);
+  CHECK(r.http_status == 0 && r.body == NULL && http.fetches == 0 && http.reads == 0 && http.inits == http.cleanups);
   /* Headers that arrive past the budget: no read is made. */
   script(200, BODY_V1, sizeof BODY_V1 - 1);
   http.headers_us = 6000000;
