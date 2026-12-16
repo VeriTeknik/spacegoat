@@ -7,13 +7,13 @@ What is here:
 
 | Part | File |
 |---|---|
-| The screens, drawn with LVGL from the core's screen flow | `src/ui.c` |
+| The screens, drawn with LVGL from the core's screen flow (shared by every LVGL board) | `../common/lvgl/src/ui.c` |
 | The setup network: the form and its lines (`src/setup_form.c`), the service (`src/setup_daemon.c`) | `sg-setup` |
 | The loop: clock, random bytes, storage, the hub; one worker thread for requests | `src/app.c` |
 | Storage: small files in one directory of the device's own user | `src/store.c` |
 | The two signed requests, over libcurl | `src/hub.c` |
 | The device itself: the machine's own screen, as a service | `src/main_drm.c`, `src/backend_drm.c` |
-| Keyboards, a single button, touch screens | `src/input_evdev.c`; what a press means, by its length: `src/press.c` |
+| Keyboards, a single button, touch screens | `src/input_evdev.c`; what a press means, by its length: `../common/lvgl/src/press.c` |
 | The sounds | `src/tone_alsa.c` |
 | Cards: the service that takes them, the command that sends them, a sender for any number | `src/cards_daemon.c`, `src/card_cli.c`, `tools/sg-send-number` |
 | The service unit, an example configuration, the installer | `deploy/` |
@@ -33,8 +33,8 @@ cmake -S . -B build-sdl -DSG_BACKEND=sdl && cmake --build build-sdl
 ```
 
 Needs CMake, a C compiler, libcurl and, for the window, SDL2; LVGL's build files also ask for a C++ compiler, though nothing of it is used here.
-On Debian and Raspberry Pi OS: `apt install gcc g++ make cmake libcurl4-openssl-dev`. LVGL is fetched at a pinned commit ([`third_party/`](third_party/README.md)).
-The two fonts are built into the program: IBM Plex Sans for every text, Space Grotesk (a subset) for a view's eyebrow and line; both under the SIL Open Font License 1.1, whose texts are next to them in `third_party/fonts/`.
+On Debian and Raspberry Pi OS: `apt install gcc g++ make cmake libcurl4-openssl-dev`. LVGL is fetched at a pinned commit ([`../common/lvgl/`](../common/lvgl/README.md)).
+The two fonts are built into the program: IBM Plex Sans for every text, Space Grotesk (a subset) for a view's eyebrow and line; both under the SIL Open Font License 1.1, whose texts are next to them in [`../common/lvgl/fonts/`](../common/lvgl/fonts/).
 
 ## On a device (Raspberry Pi OS Bookworm, 64-bit, Lite)
 

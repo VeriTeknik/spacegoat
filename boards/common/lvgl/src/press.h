@@ -14,7 +14,8 @@
 #define SG_PRESS_H
 #include <stdint.h>
 
-#include "app.h"
+#include "sg/core.h"
+#include "sg_raw_input.h"
 
 #define SG_PRESS_LONG_MS 1000u
 #define SG_PRESS_HOLD_MS 5000u

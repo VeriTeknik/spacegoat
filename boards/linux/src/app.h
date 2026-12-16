@@ -9,22 +9,8 @@
 #include <stdint.h>
 
 #include "hub.h"
+#include "sg_raw_input.h"
 #include "sg_strings.h"
-
-/* What an input device saw. The loop turns it into one of the flow's four inputs. */
-typedef enum {
-  SG_RAW_NONE,
-  SG_RAW_FOCUS_NEXT,   /* a keyboard's arrows or Tab */
-  SG_RAW_SELECT,       /* Enter */
-  SG_RAW_TAP,          /* the space bar */
-  SG_RAW_HOLD,         /* five seconds, on any device */
-  SG_RAW_TOUCH,        /* a touch or a click at x, y */
-  SG_RAW_BUTTON_SHORT, /* a single button: move the focus, or a tap where there is nothing to choose */
-  SG_RAW_BUTTON_LONG,  /* a single button held for a second: choose */
-  SG_RAW_SWIPE_NEXT,   /* a finger drawn across a touch screen from right to left */
-  SG_RAW_SWIPE_PREV    /* and from left to right */
-} sg_raw_kind;
-typedef struct { sg_raw_kind kind; int32_t x, y; } sg_raw_input;
 
 typedef struct {
   char state_dir[256];

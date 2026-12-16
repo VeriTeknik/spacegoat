@@ -3,11 +3,11 @@
  * A view is left for every other screen the device has and entered again, many times, at two sizes: LVGL says nothing
  * at error level. A canvas (the view's cloud, the setup network's QR code) is deleted on every such change, and LVGL
  * 9.6.0 reads the first byte of its draw buffer field as an image source when it does: one canvas address in sixteen
- * gave "invalid magic" (cmake/lvgl-canvas-cache-drop.cmake). The heap is shifted between rounds so that the canvases
- * land at many addresses. The test says how many landed where the unpatched library logs, goes on past its rounds
- * until a view canvas and a QR code have (at most ROUNDS_MAX), and fails when none did rather than pass untried. That
- * takes the allocator of the C library the device runs (glibc, Linux): elsewhere (macOS) the blocks may never land
- * there, and the test then says SKIPPED on one line, loudly, instead of failing; on Linux it fails.
+ * gave "invalid magic" (boards/common/lvgl/cmake/lvgl-canvas-cache-drop.cmake). The heap is shifted between rounds so
+ * that the canvases land at many addresses. The test says how many landed where the unpatched library logs, goes on
+ * past its rounds until a view canvas and a QR code have (at most ROUNDS_MAX), and fails when none did rather than pass
+ * untried. That takes the allocator of the C library the device runs (glibc, Linux): elsewhere (macOS) the blocks may
+ * never land there, and the test then says SKIPPED on one line, loudly, instead of failing; on Linux it fails.
  */
 #include <stdint.h>
 #include <stdio.h>
