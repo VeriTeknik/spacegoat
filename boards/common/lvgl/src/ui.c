@@ -52,10 +52,14 @@ typedef struct {
   char badge[TEXT_MAX]; /* "cards from the network are on" */
 } model;
 
+/* Set before sg_ui_create, which clears everything else. */
+static int round_display;
+
 static struct {
   lv_display_t *disp;
-  lv_obj_t *root;
-  int32_t w, h;
+  lv_obj_t *root;  /* the screen; on a round display the square in its circle, a child of the screen */
+  int32_t w, h;    /* the root's size */
+  int32_t x, y;    /* where the root stands on the screen */
   lv_font_t *font[2][5]; /* [density][small, text, title, big, tiny] */
   lv_font_t *display[2][3]; /* the display face: [density][small, text, title] */
   lv_font_t *list[SG_UI_LIST_SIZES];
@@ -74,6 +78,16 @@ static int32_t px(int32_t n) {
   return v > 0 ? v : 1;
 }
 
+void sg_ui_set_round(int round) { round_display = round != 0; }
+
+/* The side of the largest square inside the circle a display of `w` by `h` holds: floor(min(w, h) / sqrt(2)). */
+static int32_t square_in_circle(int32_t w, int32_t h) {
+  const int64_t d = w < h ? w : h, twice = d * d;
+  int64_t s = 0;
+  while (2 * (s + 1) * (s + 1) <= twice) s++;
+  return (int32_t)s;
+}
+
 int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len) {
   static const int32_t sizes[2][5] = {{12, 15, 20, 34, 10}, {11, 13, 17, 28, 9}};
   int d, i;
@@ -81,6 +95,12 @@ int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len) {
   ui.disp = disp;
   ui.w = lv_display_get_horizontal_resolution(disp);
   ui.h = lv_display_get_vertical_resolution(disp);
+  if (round_display) {
+    const int32_t side = square_in_circle(ui.w, ui.h);
+    ui.x = (ui.w - side) / 2;
+    ui.y = (ui.h - side) / 2;
+    ui.w = ui.h = side;
+  }
   static const int32_t list_sizes[SG_UI_LIST_SIZES] = {12, 11, 10, 9, 8, 7, 6};
   for (d = 0; d < 2; d++) {
     for (i = 0; i < 5; i++) {
@@ -99,6 +119,15 @@ int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len) {
     if (!ui.list[i]) return -1;
   }
   ui.root = lv_display_get_screen_active(disp);
+  if (round_display) {
+    /* The screen shows what the board draws beneath it; everything of this layer is in the square. */
+    lv_obj_t *screen = ui.root;
+    lv_obj_remove_style_all(screen);
+    lv_obj_set_scrollable(screen, false);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_TRANSP, 0);
+    ui.root = lv_obj_create(screen);
+    sg_ui_clean_root();
+  }
   return 0;
 }
 
@@ -502,8 +531,8 @@ static int fits_in(lv_obj_t *obj, const lv_area_t *within, const char **where) {
 }
 
 static int fits(const char **where) {
-  lv_area_t screen = {0, 0, ui.w - 1, ui.h - 1};
-  return fits_in(ui.root, &screen, where);
+  lv_area_t room = {ui.x, ui.y, ui.x + ui.w - 1, ui.y + ui.h - 1};
+  return fits_in(ui.root, &room, where);
 }
 
 /* `density` 0: the usual sizes; 1: smaller letters; 2: smaller letters, a smaller code, and a name cut to what fits. */
@@ -512,12 +541,8 @@ static void build(const model *m, int density) {
   const lv_font_t *small = ui.font[d][F_SMALL], *body = ui.font[d][F_TEXT], *title = ui.font[d][F_TITLE], *big = ui.font[d][F_BIG];
   lv_obj_t *root = ui.root, *column, *gap;
   int i;
-  lv_obj_clean(root);
+  sg_ui_clean_root();
   ui.primary = ui.secondary = NULL;
-  plain(root);
-  lv_obj_set_clickable(root, true); /* a pointer device reports where the screen was touched */
-  lv_obj_set_style_bg_color(root, lv_color_hex(COLOR_BG), 0);
-  lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
   /* The frame of a fresh alert takes its room whether it is lit or not: lighting it moves nothing. */
   lv_obj_set_style_border_width(root, px(4), 0);
   /* A card has a frame of its own, in no status colour, for as long as it stands. */
@@ -542,7 +567,7 @@ static void build(const model *m, int density) {
       lv_obj_t *row = lv_obj_create(root), *code;
       /* The code and, around it, the light border a reader needs: four of its squares on every side. The text
        * this code holds always makes 33 squares a side. */
-      int32_t whole = lv_display_get_vertical_resolution(ui.disp) * (density >= 2 ? 42 : 52) / 100;
+      int32_t whole = ui.h * (density >= 2 ? 42 : 52) / 100;
       int32_t square = whole / 41 > 0 ? whole / 41 : 1, side = square * 33;
       plain(row);
       lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
@@ -763,6 +788,24 @@ int sg_ui_take(sg_ui_owner who) {
 }
 
 lv_obj_t *sg_ui_root(void) { return ui.root; }
+
+void sg_ui_clean_root(void) {
+  lv_obj_t *root = ui.root;
+  if (!root) return;
+  lv_obj_clean(root);
+  plain(root);
+  lv_obj_set_clickable(root, true); /* a pointer device reports where the screen was touched */
+  lv_obj_set_style_bg_color(root, lv_color_hex(COLOR_BG), 0);
+  if (round_display) {
+    /* The square in the circle, as it is on every build: nothing of a style survives plain(). Transparent, for
+     * whatever the board draws beneath it. */
+    lv_obj_set_pos(root, ui.x, ui.y);
+    lv_obj_set_size(root, ui.w, ui.h);
+    lv_obj_set_style_bg_opa(root, LV_OPA_TRANSP, 0);
+  } else {
+    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+  }
+}
 
 void sg_ui_size(int32_t *w, int32_t *h) {
   *w = ui.w;

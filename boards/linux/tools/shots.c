@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * Draws every screen at several sizes and in every language, without a window, and fails when anything on a screen
- * does not fit. With a directory as its argument it also writes each screen there as a PPM image, to be looked at.
+ * does not fit. One size is a round display: there nothing may reach out of its circle. With a directory as its
+ * argument it also writes each screen there as a PPM image, to be looked at.
  *   shots [out-dir]
  */
 #include <math.h>
@@ -518,12 +519,91 @@ static void count_hues(const uint8_t *rgb, int w, int h, const lv_area_t *a, int
   }
 }
 
-/* The cloud's room: right of the texts, as high as they stand. */
-static int cloud_room(lv_display_t *disp, int w, lv_area_t *a) {
+/* The area everything is drawn in, on the screen: the whole screen, or on a round display the square in its circle. */
+static lv_area_t room_of(void) {
+  lv_area_t a;
+  lv_obj_update_layout(sg_ui_root());
+  lv_obj_get_coords(sg_ui_root(), &a);
+  return a;
+}
+
+/* The cloud's room: right of the texts, as high as they stand, to the right edge of what is drawn. */
+static int cloud_room(lv_display_t *disp, lv_area_t *a) {
   lv_area_t texts;
   if (!the_one(disp, "texts", &texts)) return 0;
-  *a = (lv_area_t){texts.x2 + 2, texts.y1, w - 1, texts.y2};
+  *a = (lv_area_t){texts.x2 + 2, texts.y1, room_of().x2, texts.y2};
   return 1;
+}
+
+/* A round display: everything drawn stands inside its circle (spec/device.md, section 10.3). Set while one is drawn. */
+static int round_now;
+
+/* Whether the point is inside the circle the display of that size holds. */
+static int in_circle(int32_t x, int32_t y, int w, int h) {
+  const double r = (w < h ? w : h) / 2.0, dx = x - w / 2.0, dy = y - h / 2.0;
+  return dx * dx + dy * dy <= r * r;
+}
+
+/* The first visible thing under `obj` with a corner outside the circle; NULL when there is none. */
+static lv_obj_t *outside_circle(lv_obj_t *obj, int w, int h) {
+  uint32_t i, n = lv_obj_get_child_count(obj);
+  lv_area_t a;
+  if (lv_obj_is_hidden(obj)) return NULL;
+  lv_obj_get_coords(obj, &a);
+  /* The corners of its outermost pixels, on their outer edges. */
+  if (!in_circle(a.x1, a.y1, w, h) || !in_circle(a.x2 + 1, a.y1, w, h) || !in_circle(a.x1, a.y2 + 1, w, h) || !in_circle(a.x2 + 1, a.y2 + 1, w, h))
+    return obj;
+  for (i = 0; i < n; i++) {
+    lv_obj_t *hit = outside_circle(lv_obj_get_child(obj, (int32_t)i), w, h);
+    if (hit) return hit;
+  }
+  return NULL;
+}
+
+/* On a round display: nothing on the screen reaches out of the circle, and the screen and the square everything is
+ * drawn in are transparent, for the board's own drawing beneath them. Faults are printed with `what`; their number. */
+static int round_checks(lv_display_t *disp, const char *what, int w, int h) {
+  lv_obj_t *screen = lv_display_get_screen_active(disp), *root = sg_ui_root(), *hit = NULL;
+  uint32_t i, n = lv_obj_get_child_count(screen);
+  int faults = 0;
+  if (!round_now) return 0;
+  lv_obj_update_layout(screen);
+  for (i = 0; i < n && !hit; i++) hit = outside_circle(lv_obj_get_child(screen, (int32_t)i), w, h);
+  if (hit) {
+    const char *name = lv_obj_get_user_data(hit);
+    lv_area_t a;
+    lv_obj_get_coords(hit, &a);
+    printf("OUT OF THE CIRCLE %dx%d %s: %s at %d,%d-%d,%d\n", w, h, what, name ? name : hit == root ? "the root" : "an unnamed object", (int)a.x1,
+           (int)a.y1, (int)a.x2, (int)a.y2);
+    faults++;
+  }
+  if (root == screen || lv_obj_get_style_bg_opa(screen, 0) != LV_OPA_TRANSP || lv_obj_get_style_bg_opa(root, 0) != LV_OPA_TRANSP) {
+    printf("A ROUND SCREEN HIDES WHAT IS BENEATH IT %dx%d %s\n", w, h, what);
+    faults++;
+  }
+  return faults;
+}
+
+/* On a round display: what is on the screen after drawing only what changed is what drawing it all again shows. The
+ * square sits away from the screen's corner, so an area of the square marked for drawing as if it were the screen's
+ * leaves a trace. Faults are printed with `what`; their number. */
+static int trace_checks(lv_display_t *disp, uint8_t *rgb, const char *what, int w, int h) {
+  const size_t bytes = (size_t)w * (size_t)h * 3u;
+  uint8_t *step;
+  int faults = 0;
+  if (!round_now) return 0;
+  step = malloc(bytes);
+  if (!step) return 1;
+  lv_refr_now(disp);
+  memcpy(step, rgb, bytes);
+  lv_obj_invalidate(lv_display_get_screen_active(disp));
+  lv_refr_now(disp);
+  if (memcmp(step, rgb, bytes) != 0) {
+    printf("A ROUND SCREEN KEEPS A TRACE OF WHAT WAS BEFORE %dx%d %s\n", w, h, what);
+    faults++;
+  }
+  free(step);
+  return faults;
 }
 
 #define VIEW_T 4.25f
@@ -546,6 +626,7 @@ static int check_view(lv_display_t *disp, const sg_view *v, sg_level level, cons
     printf("DOES NOT FIT %dx%d %s view %s: %s\n", w, h, lang == SG_LANG_EN ? "en" : "tr", what, where);
     failures++;
   }
+  failures += round_checks(disp, what, w, h);
   for (i = 0; i < sizeof always / sizeof always[0]; i++) {
     if (!sg_ui_has(always[i])) {
       printf("A VIEW WITHOUT ITS %s %dx%d %s\n", always[i], w, h, what);
@@ -822,12 +903,12 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
       sg_view_forget();
       sg_view_draw(&views[1], SG_LEVEL_CALM, "Example Ltd", 2.0f, 250, 1, 3);
       lv_refr_now(disp);
-      if (cloud_room(disp, w, &room)) count_hues(rgb, w, h, &room, 24, &still);
+      if (cloud_room(disp, &room)) count_hues(rgb, w, h, &room, 24, &still);
       sg_view_forget();
       sg_view_draw(&views[3], SG_LEVEL_CALM, "Example Ltd", 2.0f - 4.0f / 30.0f, 250, 1, 3);
       for (frame = 3; frame-- > 0;) sg_view_draw(&views[1], SG_LEVEL_CALM, "Example Ltd", 2.0f - (float)frame / 30.0f, 250, 1, 3);
       lv_refr_now(disp);
-      if (cloud_room(disp, w, &room)) count_hues(rgb, w, h, &room, 24, &moving);
+      if (cloud_room(disp, &room)) count_hues(rgb, w, h, &room, 24, &moving);
       if (!still.all || moving.all * 5 < still.all * 8) {
         printf("THE CLOUD LEAVES NO TRAIL %dx%d: %u lit pixels on the way, %u standing still\n", w, h, moving.all, still.all);
         failures++;
@@ -964,7 +1045,8 @@ static int list_faults(lv_display_t *disp, const uint8_t *rgb, const sg_view *v,
   const unsigned n = sg_shape_labels(v, VIEW_T, labels);
   lv_obj_t *names[SG_SHAPE_LABELS_MAX], *values[SG_SHAPE_LABELS_MAX];
   lv_area_t list = {w, h, -1, -1}, texts, a, marks[SG_SHAPE_LABELS_MAX];
-  int32_t box[4], room[4], x1 = w, y1 = h, x2 = -1, y2 = -1;
+  int32_t box[4], room[4], x1 = w, y1 = h, x2 = -1, y2 = -1, drawn_h, mid_x;
+  lv_area_t drawn;
   int faults = 0;
   unsigned k, t;
   if (collect(lv_display_get_screen_active(disp), "list-name", names, SG_SHAPE_LABELS_MAX, 0) != n ||
@@ -997,13 +1079,18 @@ static int list_faults(lv_display_t *disp, const uint8_t *rgb, const sg_view *v,
     }
   }
   sg_view_draw(v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 300, 0, 3);
-  if ((y2 - y1 + 1) * 100 < 40 * h || x1 < w / 2 || x1 <= texts.x2 || x2 >= w || y1 < room[1] || y2 > room[3] ||
+  /* Measured against what is drawn in: the whole screen, or on a round display the square in its circle. */
+  drawn = room_of();
+  drawn_h = lv_area_get_height(&drawn);
+  mid_x = drawn.x1 + lv_area_get_width(&drawn) / 2;
+  if ((y2 - y1 + 1) * 100 < 40 * drawn_h || x1 < mid_x || x1 <= texts.x2 || x2 > drawn.x2 || y1 < room[1] || y2 > room[3] ||
       intersect(&(lv_area_t){x1, y1, x2, y2}, &list)) {
     printf("THE SHAPE IS NOT LARGE AND ON THE RIGHT %dx%d %s: %d,%d-%d,%d (%d%% of the height), texts end at %d, list %d,%d-%d,%d\n", w, h, what,
-           (int)x1, (int)y1, (int)x2, (int)y2, (int)((y2 - y1 + 1) * 100 / h), (int)texts.x2, (int)list.x1, (int)list.y1, (int)list.x2, (int)list.y2);
+           (int)x1, (int)y1, (int)x2, (int)y2, (int)((y2 - y1 + 1) * 100 / drawn_h), (int)texts.x2, (int)list.x1, (int)list.y1, (int)list.x2,
+           (int)list.y2);
     faults++;
   }
-  if (list.x1 <= texts.x2 || list.x1 < w / 2 || list.x2 >= w) {
+  if (list.x1 <= texts.x2 || list.x1 < mid_x || list.x2 > drawn.x2) {
     printf("THE LIST IS NOT IN THE RIGHT HALF %dx%d %s\n", w, h, what);
     faults++;
   }
@@ -1048,7 +1135,7 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
       lv_refr_now(disp);
       if (the_one(disp, "dot", &a)) count_hues(rgb, w, h, &a, 24, &dot);
       if (the_one(disp, "eyebrow", &a)) count_hues(rgb, w, h, &a, 24, &eyebrow);
-      if (cloud_room(disp, w, &a)) count_hues(rgb, w, h, &a, 60, &cloud);
+      if (cloud_room(disp, &a)) count_hues(rgb, w, h, &a, 60, &cloud);
       if (!dot.all || !eyebrow.all || !cloud.all || dot.neutral != dot.all || eyebrow.neutral != eyebrow.all || cloud.neutral != cloud.all) {
         printf("UNKNOWN IS NOT GREY %dx%d %s: dot %u/%u, eyebrow %u/%u, cloud %u/%u neutral\n", w, h, ln, dot.neutral, dot.all, eyebrow.neutral,
                eyebrow.all, cloud.neutral, cloud.all);
@@ -1063,7 +1150,7 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
       (*drawn)++;
       lv_refr_now(disp);
       if (the_one(disp, "eyebrow", &a)) count_hues(rgb, w, h, &a, 24, &eyebrow);
-      if (cloud_room(disp, w, &a)) count_hues(rgb, w, h, &a, 60, &cloud);
+      if (cloud_room(disp, &a)) count_hues(rgb, w, h, &a, 60, &cloud);
       if (!eyebrow.all || !cloud.all || eyebrow.neutral || cloud.neutral || eyebrow.blue != eyebrow.all || cloud.blue != cloud.all) {
         printf("THE GREY CHECK IS BLIND %dx%d %s: a local view's eyebrow %u/%u and cloud %u/%u neutral, %u and %u blue\n", w, h, ln,
                eyebrow.neutral, eyebrow.all, cloud.neutral, cloud.all, eyebrow.blue, cloud.blue);
@@ -1286,7 +1373,7 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
     sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 0, 0, 1);
     (*drawn)++;
     lv_refr_now(disp);
-    if (cloud_room(disp, w, &a)) {
+    if (cloud_room(disp, &a)) {
       for (y = a.y1 + 1; y < a.y2; y++) {
         for (x = a.x1 + 1; x < a.x2; x++) {
           const uint8_t *p = rgb + 3 * (y * w + x);
@@ -1419,7 +1506,7 @@ static int hub_view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const
         sg_view_forget();
         failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 4, name, w, h, lang, drawn);
         lv_refr_now(disp);
-        if (cloud_room(disp, w, &room)) {
+        if (cloud_room(disp, &room)) {
           if (f == 2) save(dir, name, rgb, w, h);
           hues_in(rgb, w, h, room.x1, room.y1, room.x2, room.y2, n);
           failures += hues_are(n, fill_hue(tone, fills[f]), tone_hue(tone), name, w, h);
@@ -1489,7 +1576,7 @@ static int hub_view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const
   sg_view_forget();
   failures += check_view(disp, &v, SG_LEVEL_CRITICAL, "Example Ltd", 3, "local ring 95", w, h, SG_LANG_EN, drawn);
   lv_refr_now(disp);
-  if (cloud_room(disp, w, &room)) {
+  if (cloud_room(disp, &room)) {
     hues_in(rgb, w, h, room.x1, room.y1, room.x2, room.y2, n);
     failures += hues_are(n, HUE_BLUE, HUE_BLUE, "local ring 95", w, h);
   }
@@ -1508,7 +1595,8 @@ static void lvgl_said(int w, int h, const char *left, const char *entered) {
 }
 
 int main(int argc, char **argv) {
-  static const int sizes[][2] = {{320, 240}, {800, 480}, {1024, 768}, {1920, 1080}};
+  /* Width, height, and whether the display is round. */
+  static const int sizes[][3] = {{320, 240, 0}, {800, 480, 0}, {1024, 768, 0}, {1920, 1080, 0}, {360, 360, 1}};
   static shot shots[96];
   size_t count = make_shots(shots), ttf_len = sg_font_ttf_len, i, k;
   const void *ttf = sg_font_ttf;
@@ -1519,7 +1607,16 @@ int main(int argc, char **argv) {
     int w = sizes[k][0], h = sizes[k][1];
     uint8_t *rgb = calloc((size_t)(w * h), 3);
     lv_display_t *disp = sg_backend_headless(w, h, rgb);
+    round_now = sizes[k][2];
+    sg_ui_set_round(round_now);
     if (!rgb || !disp || sg_ui_create(disp, ttf, ttf_len) != 0) { fprintf(stderr, "cannot make a %dx%d display\n", w, h); return 2; }
+    if (round_now) {
+      /* As a round board's screen: only what changed is drawn again, so that an area marked in the wrong place shows. */
+      lv_display_set_render_mode(disp, LV_DISPLAY_RENDER_MODE_PARTIAL);
+      /* What a round board draws beneath the screens (its dial), as plain black. */
+      lv_obj_set_style_bg_color(lv_display_get_layer_bottom(disp), lv_color_black(), 0);
+      lv_obj_set_style_bg_opa(lv_display_get_layer_bottom(disp), LV_OPA_COVER, 0);
+    }
     for (dev = 0; dev < 2; dev++)
     for (lang = 0; lang < SG_LANG_COUNT; lang++) {
       for (i = 0; i < count; i++) {
@@ -1550,6 +1647,11 @@ int main(int argc, char **argv) {
         if (sg_ui_overflowing(where, sizeof where)) {
           printf("DOES NOT FIT %dx%d %s%s %s: %s\n", w, h, lang == SG_LANG_EN ? "en" : "tr", dev ? " dev" : "", s->name, where);
           failures++;
+        }
+        {
+          char what[96];
+          snprintf(what, sizeof what, "%s%s %s", lang == SG_LANG_EN ? "en" : "tr", dev ? " dev" : "", s->name);
+          failures += round_checks(disp, what, w, h);
         }
         /* What must be whole is whole: the item line always ends in its time, the code and the fingerprint are
          * never cut, and a letter the font does not have is a question mark, not an empty box. */
@@ -1624,6 +1726,17 @@ int main(int argc, char **argv) {
     lvgl_said(w, h, "the views", "the views (polish)");
     failures += hub_view_checks(disp, rgb, w, h, argc > 1 ? argv[1] : NULL, &drawn);
     lvgl_said(w, h, "the views (polish)", "the hub views");
+    if (round_now) {
+      /* The cloud of a view, drawn frame by frame, and then a screen in place of the view. */
+      sg_view views[16];
+      shape_views(views, SG_LANG_EN);
+      sg_view_forget();
+      sg_view_draw(&views[3], SG_LEVEL_CALM, "Example Ltd", VIEW_T, 300, 0, 3);
+      lv_refr_now(disp);
+      sg_view_draw(&views[3], SG_LEVEL_CALM, "Example Ltd", VIEW_T + 1.0f / 30.0f, 300, 0, 3);
+      drawn += 2;
+      failures += trace_checks(disp, rgb, "a view's next frame", w, h);
+    }
     {
       /* The screens take the display back from the views, and nothing of a view stays behind. */
       sg_ui_frame frame;
@@ -1640,11 +1753,15 @@ int main(int argc, char **argv) {
         printf("THE STATUS SCREEN DOES NOT TAKE THE DISPLAY BACK FROM A VIEW %dx%d\n", w, h);
         failures++;
       }
+      failures += round_checks(disp, shots[13].name, w, h);
+      failures += trace_checks(disp, rgb, "a screen after a view", w, h);
     }
     lv_display_delete(disp);
     lvgl_said(w, h, last, "no display");
     last = "nothing";
   }
+  round_now = 0;
+  sg_ui_set_round(0);
   {
     /* The check itself is checked: something added to a full screen that cannot fit must be reported. */
     uint8_t *rgb = calloc(320 * 240, 3);

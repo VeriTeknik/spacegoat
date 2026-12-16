@@ -559,6 +559,7 @@ Its `kind` names the shape, and it carries exactly the fields its kind lists bel
 - A `service` view is drawn in the colour of its tone, and each `constellation` node of a hub view in the colour of its own `tone`. In a hub view, a `fill` of 75 or more draws the filled part of its shape in the attention colour, and 90 or more in the problem colour; the thresholds are the device's and are the same for every shape.
 - A `local` view is drawn in light and dark blue only. It never uses green, amber or red, and a `fill` does not change its colour, whatever its value: a card cannot take the face or the colours of a level.
 - A dot in the top left corner of every view shows the company's level, drawn by the device from the status it read. It is the same on every view, whatever the view's own colour, and no local view can change it.
+  On a round screen the corner is that of the largest square inside the circle.
 - Colour alone carries no meaning: a level is also said in words.
 
 ### 10.4 The face

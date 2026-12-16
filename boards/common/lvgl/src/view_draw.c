@@ -549,11 +549,7 @@ static void build(const text_model *m, int density) {
   const int32_t column_w = w * COLUMN_SHARE / 100 - edge;
   const lv_font_t *line_letters;
   unsigned i;
-  lv_obj_clean(root);
-  plain(root);
-  lv_obj_set_clickable(root, true); /* a pointer device reports where the screen was touched */
-  lv_obj_set_style_bg_color(root, lv_color_hex(SG_UI_COLOR_BG), 0);
-  lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+  sg_ui_clean_root();
   for (i = 0; i < SG_SHAPE_LABELS_MAX; i++) vd.marks[i] = NULL;
   for (i = 0; i < SG_VIEW_SEGMENTS_MAX; i++) vd.fills[i] = NULL;
 
@@ -830,21 +826,26 @@ static void place_marks(const sg_view *v, float t) {
   vd.shape_count = i;
 }
 
+/* A box of the root as it stands on the screen (they differ on a round display, where the root is the square in the
+ * circle). */
+static void on_screen(const box *b, int32_t out[4]) {
+  lv_area_t at;
+  lv_obj_get_coords(sg_ui_root(), &at);
+  out[0] = b->x1 + at.x1;
+  out[1] = b->y1 + at.y1;
+  out[2] = b->x2 + at.x1;
+  out[3] = b->y2 + at.y1;
+}
+
 int sg_view_shape_box(unsigned k, int32_t out[4]) {
   if (k >= vd.shape_count) return 0;
-  out[0] = vd.shapes[k].x1;
-  out[1] = vd.shapes[k].y1;
-  out[2] = vd.shapes[k].x2;
-  out[3] = vd.shapes[k].y2;
+  on_screen(&vd.shapes[k], out);
   return 1;
 }
 
 int sg_view_shape_room(int32_t out[4]) {
   if (!vd.listed) return 0;
-  out[0] = vd.shape_room.x1;
-  out[1] = vd.shape_room.y1;
-  out[2] = vd.shape_room.x2;
-  out[3] = vd.shape_room.y2;
+  on_screen(&vd.shape_room, out);
   return 1;
 }
 
@@ -984,7 +985,14 @@ static void draw_cloud(const sg_view *v, float t) {
   vd.settled = 1;
   vd.last_t = t;
   vd.last_source = v->source;
-  /* Only what changed is drawn again: outside every room the cloud has been in, the canvas stays black. */
+  /* Only what changed is drawn again: outside every room the cloud has been in, the canvas stays black. The rooms are
+   * on the canvas; LVGL takes the area on the screen (they differ on a round display, where the canvas is the square
+   * in the circle). */
+  {
+    lv_area_t at;
+    lv_obj_get_coords(vd.canvas, &at);
+    lv_area_move(&changed, at.x1, at.y1);
+  }
   lv_obj_invalidate_area(vd.canvas, &changed);
 }
 
