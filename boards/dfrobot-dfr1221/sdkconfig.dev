@@ -9,3 +9,6 @@ CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 # Never erase NVS: the device keeps another program's settings there, beside this firmware's own namespace.
 CONFIG_SG_DEV_KEEP_NVS=y
+# The radio's calibration is not stored: the PHY layer would otherwise write its own NVS namespace ("phy") whenever
+# the stored calibration is missing or fails its check. It calibrates in full at every start instead.
+CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n

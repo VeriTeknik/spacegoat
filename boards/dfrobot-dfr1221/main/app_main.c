@@ -425,8 +425,9 @@ static void turn(const sg_raw_input *input) {
     tick.input = SG_IN_NONE;
   } else if (did && input->kind == SG_RAW_HOLD) {
     /* Five seconds on the glass: the setup network, as on the CoreS3. Asked for now, started once the flow waits on
-     * nothing from the hub. Not while a session is still closing. */
-    if (!app.setup.running) {
+     * nothing from the hub. Not while a session is still closing, and never on the "stopped" screen: nothing leaves
+     * it (spec/device.md 8.2), a refused device and a refused reset included. */
+    if (!app.setup.running && app.view.screen != SG_SCREEN_HALT) {
       app.setup_wanted = true;
       app.setup_wanted_ms = tick.mono_ms;
       app.auto_setup_done = true;

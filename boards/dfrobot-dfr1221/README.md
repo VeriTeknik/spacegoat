@@ -81,13 +81,15 @@ idf.py -B build-prod -D SDKCONFIG=build-prod/sdkconfig -D SDKCONFIG_DEFAULTS="sd
 ### Development image
 
 `sdkconfig.dev` selects `partitions-dev.csv`, the flash settings of the device's own bootloader and application (DIO, 80 MHz, 16 MB), and `SG_DEV_KEEP_NVS`: the firmware opens its own NVS namespace beside whatever else the partition holds and never erases the partition.
+It also turns off `ESP_PHY_CALIBRATION_AND_DATA_STORAGE`: with it on, the radio layer writes calibration data to a namespace of its own (`phy`), outside ours, whenever the stored data is missing or fails its check.
+The radio calibrates in full at every start instead.
 A partition it cannot read without erasing it stops the device with a storage fault ("storage cannot be read without erasing it, and this build keeps NVS (SG_DEV_KEEP_NVS): stopped" on the console); one it can read is opened ("store opened, NVS kept").
 
 Build it in its own build directory and sdkconfig, and check the result before writing anything:
 
 ```sh
 idf.py -B build-dev -D SDKCONFIG=build-dev/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.dev;sdkconfig.prod.local" build
-grep -qx 'CONFIG_SG_DEV_KEEP_NVS=y' build-dev/sdkconfig && grep -qx 'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-dev.csv"' build-dev/sdkconfig && echo keep-nvs on, device table
+grep -qx 'CONFIG_SG_DEV_KEEP_NVS=y' build-dev/sdkconfig && grep -qx '# CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE is not set' build-dev/sdkconfig && grep -qx 'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-dev.csv"' build-dev/sdkconfig && echo keep-nvs on, no phy calibration stored, device table
 ```
 
 A fragment only fills an sdkconfig that does not exist yet: added to a build directory whose sdkconfig was already written, it changes nothing, and the option stays off.
