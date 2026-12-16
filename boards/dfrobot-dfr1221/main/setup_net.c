@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "freertos/FreeRTOS.h"
@@ -103,6 +104,15 @@ static bool save_joined(const sg_setup_result *entered) {
   return true;
 }
 
+/* Internal memory, said before the network opens and after it closed: both from this task, whose own stack is in both
+ * figures, so the two are comparable, and from the second session on they should be within a few hundred bytes. */
+static void say_memory(const char *when) {
+  ESP_LOGI(TAG, "%s: free internal %u, largest block %u, PSRAM %u bytes", when,
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+}
+
 static void end(sg_setup_net_phase phase) {
   xSemaphoreTake(lock, portMAX_DELAY);
   shared.phase = phase;
@@ -118,6 +128,7 @@ static void session(void *arg) {
   bool failed = false, joined = false;
   sg_setup_net_phase outcome = SG_SETUP_NET_CLOSED;
   (void)arg;
+  say_memory("setup before open");
 
   while (!joined && !close_asked && sg_uptime_s() < deadline) {
     bool reopen = false;
@@ -176,6 +187,10 @@ static void session(void *arg) {
     if (outcome == SG_SETUP_NET_FAULT) break;
   }
   sg_wipe(password, sizeof password);
+  /* The name server's and the web server's tasks end on their own: their stacks are given back by the idle task. */
+  vTaskDelay(pdMS_TO_TICKS(200));
+  say_memory(joined ? "setup after close (station joined)" : "setup after close");
+  ESP_LOGI(TAG, "setup task stack left %u bytes", (unsigned)uxTaskGetStackHighWaterMark(NULL));
   if (outcome != SG_SETUP_NET_JOINED && outcome != SG_SETUP_NET_FAULT) {
     /* Closed, timed out or not opened: the screen is the flow's again at once, and the device goes back to the
      * network it had (if it has one), without waiting for it. */

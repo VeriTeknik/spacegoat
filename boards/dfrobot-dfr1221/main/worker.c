@@ -6,9 +6,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "hub_client.h"
@@ -26,6 +29,12 @@ static const char *TAG = "sg_worker";
  * secure handshake's arithmetic never holds a frame up. */
 #define WORKER_CORE 1
 #define WORKER_PRIORITY 2
+/* Both stacks are in PSRAM, off the internal memory the radio, the setup network and the draw buffers need. A task
+ * with its stack there must never reach the flash itself (no NVS, no partition read): the flash driver turns the
+ * cache off and asserts that the caller's stack is internal (spi_flash/cache_utils.c). These two tasks only speak to
+ * the hub and the time server; every NVS read and write is the loop's. Neither task ever ends, so no
+ * vTaskDeleteWithCaps is needed. Back to MALLOC_CAP_INTERNAL here, should a job ever need the flash. */
+#define WORKER_STACK_CAPS MALLOC_CAP_SPIRAM
 
 static const sg_identity *identity;
 static const sg_flow *bound_flow;
@@ -38,7 +47,8 @@ static TaskHandle_t hub_task, views_task;
  * by its own task, never read. What a request is sent with is copied at submit: after a call was given up on, the
  * flow may have moved on, and the late call still reads what it was given.
  */
-static struct {
+/* The two lanes' buffers are replies from the hub (no key material): in PSRAM. */
+static EXT_RAM_BSS_ATTR struct {
   sg_lane lane;
   sg_job job;
   uint32_t ticket;
@@ -49,7 +59,7 @@ static struct {
   char enroll_body[SG_HUB_BODY_BUF], status_body[SG_HUB_STATUS_BUF];
 } hub;
 
-static struct {
+static EXT_RAM_BSS_ATTR struct {
   sg_lane lane;
   uint32_t ticket;
   char device_id[37], path[SG_HUB_VIEWS_PATH_MAX + 1];
@@ -116,8 +126,10 @@ void sg_worker_start(void) {
   sg_lane_init(&hub.lane);
   sg_lane_init(&views.lane);
   lock = xSemaphoreCreateMutex();
-  if (!lock || xTaskCreatePinnedToCore(hub_loop, "sg_hub", WORKER_STACK, NULL, WORKER_PRIORITY, &hub_task, WORKER_CORE) != pdPASS ||
-      xTaskCreatePinnedToCore(views_loop, "sg_views", WORKER_STACK, NULL, WORKER_PRIORITY, &views_task, WORKER_CORE) != pdPASS) {
+  if (!lock || xTaskCreatePinnedToCoreWithCaps(hub_loop, "sg_hub", WORKER_STACK, NULL, WORKER_PRIORITY, &hub_task, WORKER_CORE,
+                                                 WORKER_STACK_CAPS) != pdPASS ||
+      xTaskCreatePinnedToCoreWithCaps(views_loop, "sg_views", WORKER_STACK, NULL, WORKER_PRIORITY, &views_task, WORKER_CORE,
+                                      WORKER_STACK_CAPS) != pdPASS) {
     ESP_LOGE(TAG, "the worker cannot be started");
     abort();
   }

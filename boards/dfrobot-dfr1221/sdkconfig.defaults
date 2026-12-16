@@ -9,6 +9,20 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
+# Internal memory is about 340 KB, and the radio, the setup network's server, the secure channel's buffers and the
+# draw buffers (panel.c, internal and DMA capable by their own request) all need it. Everything that may live in PSRAM
+# goes there:
+# - every C library allocation tries PSRAM first, whatever its size (LVGL's objects, TinyTTF's glyph caches, small
+#   strings). What must be internal asks for it (task stacks and FreeRTOS objects, DMA buffers), and 32 KB stay held
+#   for those requests (CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL, its default).
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
+# - the radio's and the IP stack's buffers, internal only when PSRAM is full.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# - the secure channel's record buffers and certificate parsing (two channels can be open at once).
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# - .bss marked for it: the IP stack's and the radio's own, and this board's large buffers (EXT_RAM_BSS_ATTR in
+#   main/, main/linker.lf for the screen layer's).
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 # LVGL draws on this task, and a TrueType glyph is rasterised on its stack.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=20480

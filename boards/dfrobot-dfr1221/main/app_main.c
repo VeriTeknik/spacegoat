@@ -18,6 +18,7 @@
 #include <time.h>
 
 #include "esp_err.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -56,8 +57,9 @@ static const char *TAG = "sg";
  * drops the station, which ends that call, and nothing new is sent after. */
 #define SETUP_LATE_CALL_WAIT_MS 10000u
 
-/* The hub views the flow holds: its memory, given to it once, and written by it alone. */
-static sg_hubviews hub_views;
+/* The hub views the flow holds: its memory, given to it once, and written by it alone. In PSRAM, as are the status
+ * and the view below: none is touched with the cache off. `app` stays internal: it holds the device's identity. */
+static EXT_RAM_BSS_ATTR sg_hubviews hub_views;
 
 static struct {
   sg_identity id;
@@ -322,7 +324,7 @@ static void do_job(sg_job job) {
 
 /* The status view, from the status the flow handed out: the flow's view is all a board reads of it. */
 static void status_view(const sg_status_body *body, sg_view *out) {
-  static sg_status s; /* a status is a little over 1 KB: kept off the stack, and wiped after use */
+  static EXT_RAM_BSS_ATTR sg_status s; /* a status is a little over 1 KB: kept off the stack, and wiped after use */
   memset(&s, 0, sizeof s);
   s.body = *body;
   s.have = 1;
@@ -343,7 +345,7 @@ static void status_view(const sg_status_body *body, sg_view *out) {
  * comes back.
  */
 static int draw_views(const sg_flow_tick *tick, bool setup_on, int turn) {
-  static sg_view view; /* off the loop's stack, which TinyTTF needs */
+  static EXT_RAM_BSS_ATTR sg_view view; /* off the loop's stack, which TinyTTF needs */
   const sg_status_body *body = !setup_on && app.view.screen == SG_SCREEN_STATUS ? app.view.status : NULL;
   const char *hub_ids[SG_HUBVIEWS_MAX];
   sg_rotation_live live = {NULL, 0, hub_ids, 0};
@@ -529,8 +531,9 @@ void app_main(void) {
   esp_err_t touch_err = sg_touch_start();
   if (touch_err != ESP_OK) ESP_LOGE(TAG, "touch controller cannot be reached: %s", esp_err_to_name(touch_err));
   start();
-  ESP_LOGI(TAG, "loop: free internal %u, PSRAM %u bytes; main stack left %u bytes",
-           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+  ESP_LOGI(TAG, "loop: free internal %u (largest block %u), PSRAM %u bytes; main stack left %u bytes",
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
            (unsigned)uxTaskGetStackHighWaterMark(NULL));
 
   uint64_t next_report_ms = mono_ms() + 60000u;
@@ -549,8 +552,9 @@ void app_main(void) {
     }
     if (mono_ms() >= next_report_ms && app.fatal == SG_REASON_NONE) {
       /* Memory and stacks, once a minute: two secure channels can be open at once while a views call hangs. */
-      ESP_LOGI(TAG, "free internal %u (least %u), PSRAM %u; main stack left %u, worker stack left %u bytes",
+      ESP_LOGI(TAG, "free internal %u (least %u, largest block %u), PSRAM %u; main stack left %u, worker stack left %u bytes",
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)uxTaskGetStackHighWaterMark(NULL),
                sg_worker_stack_left());
       next_report_ms = mono_ms() + 60000u;

@@ -8,7 +8,8 @@ idf_component_register(
        "${layer}/src/ui.c" "${layer}/src/press.c" "${layer}/src/view_draw.c" "../../common/sg_strings.c" "../../common/sg_status_view.c"
   INCLUDE_DIRS "." "${layer}/src" "../../common"
   PRIV_REQUIRES sg_core sg_esp lvgl esp_lcd esp_driver_spi esp_driver_i2c esp_driver_ledc esp_driver_gpio esp_timer
-                esp_psram)
+                esp_psram
+  LDFRAGMENTS "linker.lf")
 
 # The fonts are built into the program (boards/common/lvgl/fonts), under the names the screen layer declares.
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)

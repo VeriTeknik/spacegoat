@@ -40,6 +40,14 @@ The setup network (`main/setup_net.c`) runs on a task of its own, the CoreS3 boa
 It opens by itself when no network is saved, or when the saved one does not come up within five minutes of starting (spec/device.md section 5).
 One network is saved.
 
+### Memory
+
+Internal memory is what runs out first: the radio, the setup network's web server, two secure channels and the draw buffers all need it.
+Everything that may live in the 8 MB of PSRAM goes there (`sdkconfig.defaults`): every C library allocation tries PSRAM first, the radio's, the IP stack's and mbedTLS's buffers go there, and so do the large buffers marked with `EXT_RAM_BSS_ATTR` and the screen layer's two statics (`main/linker.lf`).
+The two worker tasks have their stacks in PSRAM, so they must never reach the flash: every NVS read and write is the loop's or the setup task's, whose stacks stay internal.
+The draw buffers (`main/panel.c`) and the device identity (`app` in `main/app_main.c`) stay internal.
+The log says internal free memory and its largest block at start, once a minute, and before and after each setup session, with the setup task's stack left.
+
 ## Tests
 
 From this directory:
