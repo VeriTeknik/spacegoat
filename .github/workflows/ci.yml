@@ -196,7 +196,7 @@ jobs:
       - name: The vendored font is the recorded one
         working-directory: boards/common/lvgl/fonts
         run: sha256sum -c SHA256SUMS
-      # LVGL is fetched as the archive of the commit pinned in CMakeLists.txt and checked against its digest there.
+      # LVGL is fetched as the archive of the commit pinned in boards/common/lvgl/cmake/lvgl-pin.cmake and checked against its digest there.
       - name: Every screen fits at every size and in every language, LVGL logs no error; the file store keeps its promises
         # libcurl's headers are needed to build the board's loop.
         working-directory: boards/linux

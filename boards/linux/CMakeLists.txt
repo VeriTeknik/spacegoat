@@ -7,13 +7,13 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(SG_BACKEND "headless" CACHE STRING "headless, sdl or drm")
 
-# LVGL, pinned to the commit of release v9.6.0 and to the digest of its archive: what is fetched is checked before it
-# is built, then fixed (boards/common/lvgl/cmake/lvgl-canvas-cache-drop.cmake says what and why). A local checkout can be given with
-# -DSG_LVGL_DIR=...; it must carry the fix, and the build stops when it does not.
+# LVGL, pinned to the commit of release v9.6.0 and to the digest of its archive (boards/common/lvgl/cmake/lvgl-pin.cmake):
+# what is fetched is checked before it is built, then fixed (boards/common/lvgl/cmake/lvgl-canvas-cache-drop.cmake says
+# what and why). A local checkout can be given with -DSG_LVGL_DIR=...; it must carry the fix, and the build stops when
+# it does not.
 # The screen layer every LVGL board shares: the screens, the fonts, LVGL's configuration and its fix.
 set(SG_LVGL_LAYER ${CMAKE_CURRENT_SOURCE_DIR}/../common/lvgl)
-set(SG_LVGL_COMMIT 80ca777e37a2b176770726a02e07a6fb79ef0b39)
-set(SG_LVGL_SHA256 1c10f77b8e5e7776366d56de5645958f3312b3926b71a2a811d819fc0ad0cbaa)
+include(${SG_LVGL_LAYER}/cmake/lvgl-pin.cmake)
 set(LV_BUILD_CONF_PATH ${SG_LVGL_LAYER}/lv_conf.h CACHE PATH "" FORCE)
 set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
 set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
