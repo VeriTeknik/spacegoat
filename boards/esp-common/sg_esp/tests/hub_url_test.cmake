@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Host check of the hub origin rule (main/hub_url.cmake). Run: cmake -P tests/hub_url_test.cmake
-include("${CMAKE_CURRENT_LIST_DIR}/../main/hub_url.cmake")
+# Host check of the hub origin rule (hub_url.cmake). Run from boards/esp-common/sg_esp: cmake -P tests/hub_url_test.cmake
+include("${CMAKE_CURRENT_LIST_DIR}/../hub_url.cmake")
 
 set(failures 0)
 foreach(url

@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * Host check of the saved network's one stored value (main/wifi_pair.c): what is packed reads back the same, at the
+ * Host check of the saved network's one stored value (../esp-common/sg_esp/wifi_pair.c): what is packed reads back the same, at the
  * longest name and password and with no password; what does not fit the form is not packed; and a stored value that
  * is cut short, too long or holds a NUL is not read as a network.
  * Build: see the CI job, or
- *   cc -Wall -Wextra -Werror -I main tests/wifi_pair_test.c main/wifi_pair.c -o /tmp/wpt && /tmp/wpt
+ *   cc -Wall -Wextra -Werror -I ../esp-common/sg_esp tests/wifi_pair_test.c ../esp-common/sg_esp/wifi_pair.c -o /tmp/wpt && /tmp/wpt
  */
 #include <stdio.h>
 #include <string.h>

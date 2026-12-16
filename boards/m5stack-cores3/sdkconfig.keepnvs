@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# A development build that never erases NVS (SG_DEV_KEEP_NVS), for a device whose key and pairing must survive.
+# Only fills a new sdkconfig: build it in its own directory and check the result before flashing (README, "SG_DEV_KEEP_NVS").
+CONFIG_SG_DEV_KEEP_NVS=y

@@ -119,7 +119,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          cc -Wall -Wextra -Werror -O2 -I main -I ../../core/include tests/face_layout_test.c main/face_layout.c ../../core/src/sg_face.c main/third_party/u8g2_fonts/sg_fonts.c -lm -o /tmp/face_layout_test
+          cc -Wall -Wextra -Werror -O2 -I main -I ../esp-common/sg_esp -I ../../core/include tests/face_layout_test.c ../esp-common/sg_esp/face_layout.c ../../core/src/sg_face.c main/third_party/u8g2_fonts/sg_fonts.c -lm -o /tmp/face_layout_test
           /tmp/face_layout_test
           cc -Wall -Wextra -Werror -I main -I ../common -I ../../core/include -I ../../core/third_party/monocypher tests/status_line_width.c ../common/sg_status_view.c ../common/sg_strings.c ../../core/src/*.c ../../core/third_party/monocypher/monocypher.c ../../core/third_party/monocypher/monocypher-ed25519.c main/third_party/u8g2_fonts/sg_fonts.c -lm -o /tmp/status_line_width
           /tmp/status_line_width
@@ -128,8 +128,24 @@ jobs:
         shell: bash
         run: |
           set -eu
-          cc -Wall -Wextra -Werror -I main tests/wifi_pair_test.c main/wifi_pair.c -o /tmp/wifi_pair_test
+          cc -Wall -Wextra -Werror -I ../esp-common/sg_esp tests/wifi_pair_test.c ../esp-common/sg_esp/wifi_pair.c -o /tmp/wifi_pair_test
           /tmp/wifi_pair_test
+      - name: Storage erases an unreadable partition and on reset, and a build that keeps NVS never does
+        working-directory: boards/esp-common/sg_esp
+        shell: bash
+        run: |
+          set -eu
+          cc -Wall -Wextra -Werror -I tests/stubs -I . tests/storage_keep_nvs_test.c storage.c -o /tmp/storage_test
+          /tmp/storage_test
+          cc -Wall -Wextra -Werror -DCONFIG_SG_DEV_KEEP_NVS=1 -I tests/stubs -I . tests/storage_keep_nvs_test.c storage.c -o /tmp/storage_keep_nvs_test
+          /tmp/storage_keep_nvs_test
+      - name: The views request is signed as the status request, passes every status on and refuses a body past its bound
+        working-directory: boards/esp-common/sg_esp
+        shell: bash
+        run: |
+          set -eu
+          cc -Wall -Wextra -Werror -DCONFIG_SG_HUB_URL='"https://hub.example.invalid"' -I tests/stubs -I . -I ../../../core/include -I ../../../core/third_party/monocypher tests/hub_client_test.c hub_client.c ../../../core/src/*.c ../../../core/third_party/monocypher/monocypher.c ../../../core/third_party/monocypher/monocypher-ed25519.c -lm -o /tmp/hub_client_test
+          /tmp/hub_client_test
       - name: Build
         working-directory: boards/m5stack-cores3
         shell: bash
@@ -138,8 +154,17 @@ jobs:
           . "$IDF_PATH/export.sh" >/dev/null
           printf 'CONFIG_SG_HUB_URL="https://hub.example.invalid"\n' > sdkconfig.ci
           idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci" build
-      - name: The hub origin rule takes https://host[:port] and nothing else
+      - name: Build, development option that keeps NVS
         working-directory: boards/m5stack-cores3
+        shell: bash
+        run: |
+          set -eu
+          . "$IDF_PATH/export.sh" >/dev/null
+          # Its own build directory and sdkconfig: the one the build above wrote would otherwise win over the fragment.
+          idf.py -B build-keepnvs -D SDKCONFIG=build-keepnvs/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci;sdkconfig.keepnvs" build
+          grep -qx 'CONFIG_SG_DEV_KEEP_NVS=y' build-keepnvs/sdkconfig
+      - name: The hub origin rule takes https://host[:port] and nothing else
+        working-directory: boards/esp-common/sg_esp
         shell: bash
         run: |
           set -eu

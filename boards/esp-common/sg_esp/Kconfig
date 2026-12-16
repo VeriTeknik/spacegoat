@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+menu "SpaceGoat ESP platform"
+
+config SG_HUB_URL
+    string "Hub service origin (https://host[:port], no path)"
+    default ""
+    help
+        The one origin this device talks to. There is no default: an official build sets it.
+        It must start with https://; the build refuses anything else.
+
+config SG_NTP_SERVER
+    string "Time server (SNTP)"
+    default "pool.ntp.org"
+    help
+        The only address the device contacts besides the hub service.
+
+config SG_SECURE_STORAGE
+    bool "Encrypt stored secrets (burns one eFuse key block; cannot be undone)"
+    default n
+    help
+        Encrypts NVS with a key derived from an HMAC key in eFuse. Turning this on writes that key to an eFuse
+        block on first start. That cannot be undone. Read boards/m5stack-cores3/README.md before enabling it.
+        Off, the device shows a development-mode banner on every screen: its key and the network password are
+        readable by anyone who can read its flash. On, the banner stays as well, until this option has been
+        exercised on a board.
+
+config SG_DEV_EXTRA_CA
+    string "DEVELOPMENT: trust this CA file instead of the built-in roots (PEM path)"
+    default ""
+    depends on !SG_SECURE_STORAGE
+    help
+        For a test hub service on a developer's machine. Verification stays on; only the trusted root changes.
+        A relative path is read from the board's directory. The device shows the development-mode banner.
+
+config SG_DEV_SETUP_TRACE
+    bool "DEVELOPMENT: log what phones ask the setup network for"
+    default n
+    depends on !SG_SECURE_STORAGE
+    help
+        Writes each name question and each page request on the setup network to the console, with the host name
+        and the start of the browser name. For finding out why a form opens late; never in a build that leaves
+        your desk.
+
+config SG_DEV_KEEP_NVS
+    bool "Development: never erase NVS"
+    default n
+    depends on !SG_SECURE_STORAGE
+    help
+        For a development device whose NVS holds a key and a pairing that must survive every build.
+        The firmware never erases the NVS partition: a partition it cannot read (full, or in a newer format)
+        stops the device with a storage fault instead of starting it empty, and reset is refused with the same
+        fault, before anything is erased. The device shows the development-mode banner.
+
+endmenu

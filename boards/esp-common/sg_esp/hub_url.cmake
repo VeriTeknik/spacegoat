@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Whether a hub origin is https://host[:port] and nothing else: a host of dot-separated labels (letters, digits and
 # inner hyphens, 1 to 63 characters each, 253 in all) and a port from 1 to 65535 without a leading zero. Used by
-# main/CMakeLists.txt when the project is configured, and by tests/hub_url_test.cmake.
+# this component's CMakeLists.txt when the project is configured, and by tests/hub_url_test.cmake.
 function(sg_hub_url_valid url out)
   set(${out} FALSE PARENT_SCOPE)
   if(NOT url MATCHES "^https://([A-Za-z0-9.-]+)(:([0-9]+))?$")

@@ -10,6 +10,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "net.h"
 #include "sdkconfig.h"
 
@@ -47,14 +48,40 @@ static esp_err_t on_event(esp_http_client_event_t *event) {
   return ESP_OK;
 }
 
+/* The per-operation limit of every request: connecting, the secure channel, each read. */
+#define OPERATION_TIMEOUT_MS 10000
+
+/* Milliseconds left of a `budget_ms` budget that started at `start_us`, rounded up; 0 when it is spent. */
+static int budget_left_ms(int64_t start_us, uint32_t budget_ms) {
+  int64_t left_us = (int64_t)budget_ms * 1000 - (esp_timer_get_time() - start_us);
+  if (left_us <= 0) return 0;
+  left_us = (left_us + 999) / 1000;
+  return left_us < OPERATION_TIMEOUT_MS ? (int)left_us : OPERATION_TIMEOUT_MS;
+}
+
 /*
  * One signed request. `body` may be NULL for a request without one. At most `cap` bytes of the answer are kept in
  * `body_buf` (cap + 1 bytes): one more than the core reads, so that a longer body is seen as longer.
  * `label` names the request in the log; nothing else about it is logged.
+ * `budget_ms` 0: each operation has OPERATION_TIMEOUT_MS and the whole has no limit. Otherwise each blocking step
+ * (connecting with the secure channel, the headers, every read) starts with at most what is left of `budget_ms`,
+ * counted from the call, and an answer not complete within it is no answer (SG_TRANSPORT_NETWORK, nothing kept).
+ * This bounds the outcome, not the duration: ESP-IDF gives every esp_transport_read inside one fetch_headers or read
+ * call the whole timeout again, the name lookup has no timeout, and the handshake is not held to one, so a slow peer
+ * can keep the call past `budget_ms`. The caller must not wait on it.
  */
+/* Gives the client's next blocking step at most what is left of the budget; 0 when nothing is. */
+static int with_budget(esp_http_client_handle_t client, int64_t start_us, uint32_t budget_ms) {
+  int left = budget_left_ms(start_us, budget_ms);
+  if (left == 0) return 0;
+  esp_http_client_set_timeout_ms(client, left);
+  return 1;
+}
+
 static void exchange(const sg_identity *id, const char *label, esp_http_client_method_t method, const char *method_name,
                      const char *path, const char *url, const char *principal, const char *body, size_t body_len,
-                     char *body_buf, size_t cap, exchange_result *result) {
+                     char *body_buf, size_t cap, uint32_t budget_ms, exchange_result *result) {
+  const int64_t start_us = budget_ms ? esp_timer_get_time() : 0;
   char timestamp[24], signature[87];
   esp_http_client_config_t cfg = {0};
   esp_http_client_handle_t client;
@@ -72,7 +99,10 @@ static void exchange(const sg_identity *id, const char *label, esp_http_client_m
 
   cfg.url = url;
   cfg.method = method;
-  cfg.timeout_ms = 10000;
+  /* With a budget this is what is left of it, not 10 s: esp-tls sets the socket's receive and send timeouts from it
+   * once, at connect (esp_tls.c, SO_RCVTIMEO and SO_SNDTIMEO), so no single wait on the socket is longer. */
+  cfg.timeout_ms = OPERATION_TIMEOUT_MS;
+  if (budget_ms && (cfg.timeout_ms = budget_left_ms(start_us, budget_ms)) == 0) return;
   cfg.disable_auto_redirect = true; /* the signed headers would go with a redirect */
   cfg.max_redirection_count = 0;
   cfg.keep_alive_enable = false;
@@ -107,14 +137,26 @@ static void exchange(const sg_identity *id, const char *label, esp_http_client_m
     esp_http_client_cleanup(client);
     return;
   }
-  if ((body_len && esp_http_client_write(client, body, (int)body_len) != (int)body_len) || esp_http_client_fetch_headers(client) < 0) {
+  /* With a budget, the write and the headers each start with what is left of it; none left is a failed request. */
+  if ((budget_ms && !with_budget(client, start_us, budget_ms)) ||
+      (body_len && esp_http_client_write(client, body, (int)body_len) != (int)body_len) ||
+      (budget_ms && !with_budget(client, start_us, budget_ms)) || esp_http_client_fetch_headers(client) < 0) {
     ESP_LOGW(TAG, "%s: request failed", label);
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
     return;
   }
   while (received < cap + 1) {
-    int n = esp_http_client_read(client, body_buf + received, (int)(cap + 1 - received));
+    int n;
+    if (budget_ms && !with_budget(client, start_us, budget_ms)) {
+      /* No answer within the budget: what was read of it is not kept. */
+      ESP_LOGW(TAG, "%s: out of time", label);
+      esp_http_client_close(client);
+      esp_http_client_cleanup(client);
+      sg_wipe(body_buf, cap + 1);
+      return;
+    }
+    n = esp_http_client_read(client, body_buf + received, (int)(cap + 1 - received));
     if (n < 0) {
       /* A reply cut short is not a reply. */
       ESP_LOGW(TAG, "%s: reply not read", label);
@@ -126,8 +168,10 @@ static void exchange(const sg_identity *id, const char *label, esp_http_client_m
     if (n == 0) break;
     received += (size_t)n;
   }
-  /* A connection closed before the announced length arrived, short of the cap, is also not a reply. */
-  if (received <= cap && !esp_http_client_is_complete_data_received(client)) {
+  /* A connection closed before the announced length arrived, short of the cap, is also not a reply; nor is one whose
+   * last read ended past the budget. */
+  if ((received <= cap && !esp_http_client_is_complete_data_received(client)) ||
+      (budget_ms && budget_left_ms(start_us, budget_ms) == 0)) {
     ESP_LOGW(TAG, "%s: reply incomplete", label);
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
@@ -155,7 +199,7 @@ void sg_hub_enroll(const sg_identity *id, const char *code, sg_enroll_reply *rep
   body_len = sg_enroll_body(public_key, code, body, sizeof body);
   if (body_len == 0) return;
   exchange(id, "enroll", HTTP_METHOD_POST, "POST", ENROLL_PATH, CONFIG_SG_HUB_URL ENROLL_PATH, "device-enroll", body, body_len,
-           body_buf, SG_ENROLL_BODY_MAX, &result);
+           body_buf, SG_ENROLL_BODY_MAX, 0, &result);
   sg_wipe(body, sizeof body);
   reply->transport = result.transport;
   if (result.transport != SG_TRANSPORT_OK) return;
@@ -173,11 +217,33 @@ void sg_hub_status(const sg_identity *id, const char *device_id, sg_status_reply
   body_buf[0] = 0;
   if (sg_device_principal(device_id, principal) != 0) return;
   exchange(id, "status", HTTP_METHOD_GET, "GET", SG_STATUS_PATH, CONFIG_SG_HUB_URL SG_STATUS_PATH, principal, NULL, 0, body_buf,
-           SG_STATUS_BODY_MAX, &result);
+           SG_STATUS_BODY_MAX, 0, &result);
   reply->transport = result.transport;
   if (result.transport != SG_TRANSPORT_OK) return;
   reply->http_status = result.http_status;
   reply->body = body_buf;
   reply->body_len = result.received;
   reply->retry_after_s = result.retry_after_s;
+}
+
+void sg_hub_views(const sg_identity *id, const char *device_id, const char *path, sg_hubviews_reply *reply, char *body_buf) {
+  char principal[SG_DEVICE_PRINCIPAL_LEN + 1];
+  char url[sizeof CONFIG_SG_HUB_URL + SG_HUB_VIEWS_PATH_MAX];
+  exchange_result result;
+  int n;
+
+  memset(reply, 0, sizeof *reply);
+  body_buf[0] = 0;
+  if (!path || strncmp(path, SG_HUBVIEWS_PATH, sizeof SG_HUBVIEWS_PATH - 1) != 0 || strlen(path) > SG_HUB_VIEWS_PATH_MAX ||
+      sg_device_principal(device_id, principal) != 0)
+    return;
+  /* The URL names the path that is signed, whole: one cut short would name another resource. */
+  n = snprintf(url, sizeof url, "%s%s", CONFIG_SG_HUB_URL, path);
+  if (n < 0 || (size_t)n >= sizeof url) return;
+  exchange(id, "views", HTTP_METHOD_GET, "GET", path, url, principal, NULL, 0, body_buf, SG_HUBVIEWS_BODY_MAX,
+           SG_HUBVIEWS_TIMEOUT_S * 1000u, &result);
+  if (result.transport != SG_TRANSPORT_OK) return;
+  reply->http_status = result.http_status;
+  reply->body = body_buf;
+  reply->body_len = result.received;
 }

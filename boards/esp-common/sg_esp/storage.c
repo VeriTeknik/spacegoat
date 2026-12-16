@@ -22,10 +22,16 @@ esp_err_t sg_store_init(void) {
   /* With CONFIG_NVS_ENCRYPTION the same call opens the partition encrypted. */
   esp_err_t err = nvs_flash_init();
   if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+#if defined(CONFIG_SG_DEV_KEEP_NVS)
+    /* A development build that keeps NVS leaves a partition it cannot read as it is: the key and the pairing in it
+     * are worth more than a start, and the caller stops on a storage fault. */
+    return ESP_ERR_INVALID_STATE;
+#else
     /* A partition this firmware cannot read (other layout, or plain data under an encrypted build): start empty.
      * The device is then a new device with a new key. */
     err = nvs_flash_erase();
     if (err == ESP_OK) err = nvs_flash_init();
+#endif
   }
   return err;
 }
@@ -82,6 +88,10 @@ esp_err_t sg_store_erase(sg_store_key key) {
 }
 
 esp_err_t sg_store_wipe(void) {
+#if defined(CONFIG_SG_DEV_KEEP_NVS)
+  /* A development build that keeps NVS refuses before it reaches the flash: not even the key is erased. */
+  return ESP_ERR_NOT_ALLOWED;
+#else
   /* The key first, on its own: a partition erase cut short by a power cut leaves some pages as they were, and the
    * next start must not find the old key in them. With the key gone it makes a new one, and erases every pairing
    * value before it does (load_identity). A key that cannot be erased stops the wipe with nothing touched. */
@@ -94,4 +104,5 @@ esp_err_t sg_store_wipe(void) {
   err = nvs_flash_erase();
   if (err != ESP_OK) return err;
   return nvs_flash_init();
+#endif
 }
