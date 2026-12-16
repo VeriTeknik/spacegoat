@@ -96,6 +96,124 @@ static struct {
 static uint32_t tick_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static uint64_t mono_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
 
+/*
+ * Development only (CONFIG_SG_DEV_INPUT_TRACE, set in sdkconfig.dev): the way from the finger to the setup session,
+ * written to the console link by link, so that a tap the device did not take shows where it was lost. A finger that
+ * comes down and lifts, each touch reading that failed while it was down, each input the queue drops, each input a
+ * turn takes and where it sends it (with the setup phase, whether the item was closable and where the item is), and
+ * each change in how the setup session stands. Once a minute: touch readings that worked and that failed, and the
+ * slowest turn. Kinds, positions, phases and times only: never the setup state itself, its password, its name or a
+ * menu line.
+ */
+#if CONFIG_SG_DEV_INPUT_TRACE
+static struct {
+  unsigned reads_ok, reads_failed, failed_down, slow_turns;
+  uint64_t worst_turn_ms;
+  bool last_read_ok, have, running, wanted, closing, on, note;
+  int phase;
+  uint32_t session;
+} trace;
+
+static const char *trace_kind(sg_raw_kind kind) {
+  static const char *const names[] = {"none", "focus", "select", "tap", "hold", "touch", "short", "long", "swipe-next", "swipe-prev"};
+  return (unsigned)kind < sizeof names / sizeof names[0] ? names[kind] : "?";
+}
+
+/* The first object the screen layer named `name`, depth first: for a menu, "choice" is its first item, the one the
+ * hit test asks about. Every object the screen layers make is named with a string (ui.c, view_draw.c). */
+static lv_obj_t *trace_find(lv_obj_t *obj, const char *name) {
+  uint32_t i, n;
+  const char *own;
+  if (!obj) return NULL;
+  own = lv_obj_get_user_data(obj);
+  if (own && strcmp(own, name) == 0) return obj;
+  n = lv_obj_get_child_count(obj);
+  for (i = 0; i < n; i++) {
+    lv_obj_t *hit = trace_find(lv_obj_get_child(obj, (int32_t)i), name);
+    if (hit) return hit;
+  }
+  return NULL;
+}
+
+static void trace_route(const sg_raw_input *in, const char *route, int closable, int hit) {
+  lv_obj_t *item = trace_find(sg_ui_root(), "choice");
+  lv_area_t a = {0, 0, -1, -1};
+  if (item) lv_obj_get_coords(item, &a);
+  ESP_LOGI(TAG, "trace: input %s at %d,%d -> %s (setup phase %d, running %d, wanted %d, closing %d, note %d, closable %d, "
+                "hit %d, item %d,%d-%d,%d, drawn \"%s\")",
+           trace_kind(in->kind), (int)in->x, (int)in->y, route, (int)app.setup.phase, (int)app.setup.running,
+           (int)app.setup_wanted, (int)app.setup_closing, app.note_until_ms != 0, closable, hit, (int)a.x1, (int)a.y1,
+           (int)a.x2, (int)a.y2, app.drawn);
+}
+
+static void trace_setup(bool on) {
+  bool running = app.setup.running, note = app.note_until_ms != 0;
+  if (trace.have && trace.phase == (int)app.setup.phase && trace.running == running && trace.session == app.setup.session &&
+      trace.wanted == app.setup_wanted && trace.closing == app.setup_closing && trace.on == on && trace.note == note)
+    return;
+  trace.have = true;
+  trace.phase = (int)app.setup.phase;
+  trace.running = running;
+  trace.session = app.setup.session;
+  trace.wanted = app.setup_wanted;
+  trace.closing = app.setup_closing;
+  trace.on = on;
+  trace.note = note;
+  ESP_LOGI(TAG, "trace: setup session %u phase %d, running %d, wanted %d, closing %d, note %d, has the screen %d",
+           (unsigned)app.setup.session, (int)app.setup.phase, (int)running, (int)app.setup_wanted, (int)app.setup_closing,
+           (int)note, (int)on);
+}
+
+/* One reading of the controller, and what it made of the finger. */
+static void trace_finger(bool read_ok, bool was_down, uint64_t since_ms, sg_raw_input made, uint64_t now) {
+  if (read_ok) trace.reads_ok++;
+  else trace.reads_failed++;
+  /* A controller asleep fails every reading, so failures alone say nothing: the first after a reading that worked does. */
+  if (!read_ok && trace.last_read_ok)
+    ESP_LOGI(TAG, "trace: touch readings fail from here (%s)", esp_err_to_name(sg_touch_trace_last()));
+  trace.last_read_ok = read_ok;
+  if (!read_ok && was_down) {
+    trace.failed_down++;
+    ESP_LOGI(TAG, "trace: a touch reading failed while the finger was down: taken as a lift");
+  }
+  if (!was_down && app.finger.down)
+    ESP_LOGI(TAG, "trace: finger down at %d,%d (setup shown %d, phase %d)", (int)app.finger.x, (int)app.finger.y,
+             (int)app.setup_shown, (int)app.setup.phase);
+  if (was_down && !app.finger.down)
+    ESP_LOGI(TAG, "trace: finger up after %u ms, made %s at %d,%d", (unsigned)(now - since_ms), trace_kind(made.kind),
+             (int)made.x, (int)made.y);
+}
+
+/* What the queue let go of without a turn taking it: made before the screen that is up now. */
+static void trace_popped(unsigned before, const sg_raw_input *in) {
+  unsigned taken = in->kind != SG_RAW_NONE ? 1u : 0u, gone = before - app.queue.count;
+  if (gone > taken)
+    ESP_LOGI(TAG, "trace: the queue dropped %u input(s) made before the screen up since %llu ms", gone - taken,
+             (unsigned long long)app.queue.shown_ms);
+}
+
+static void trace_turn(uint64_t took_ms) {
+  if (took_ms > trace.worst_turn_ms) trace.worst_turn_ms = took_ms;
+  if (took_ms > 100u) trace.slow_turns++;
+  if (took_ms > 500u) ESP_LOGI(TAG, "trace: a turn took %llu ms (drawn \"%s\")", (unsigned long long)took_ms, app.drawn);
+}
+
+static void trace_minute(void) {
+  unsigned bus, outside;
+  esp_err_t last_bus;
+  sg_touch_trace_take(&bus, &last_bus, &outside);
+  ESP_LOGI(TAG, "trace: touch readings %u ok, %u failed (%u I2C, last %s; %u outside the panel; %u with the finger down); "
+                "slowest turn %llu ms, %u over 100 ms",
+           trace.reads_ok, trace.reads_failed, bus, esp_err_to_name(last_bus), outside, trace.failed_down,
+           (unsigned long long)trace.worst_turn_ms, trace.slow_turns);
+  trace.reads_ok = trace.reads_failed = trace.failed_down = trace.slow_turns = 0;
+  trace.worst_turn_ms = 0;
+}
+#define TRACE(call) call
+#else
+#define TRACE(call) ((void)0)
+#endif
+
 static uint8_t random_byte(void *ctx) {
   uint8_t b;
   (void)ctx;
@@ -254,10 +372,13 @@ static bool setup_has_screen(uint64_t now) {
     }
   }
   if (app.note_until_ms && now >= app.note_until_ms) app.note_until_ms = 0;
-  if (app.setup_wanted) return true;
-  if (running && app.setup.phase == SG_SETUP_NET_TRYING) return true;
-  if (running && !app.setup_closing && (app.setup.phase == SG_SETUP_NET_OPENING || app.setup.phase == SG_SETUP_NET_OPEN)) return true;
-  return app.note_until_ms != 0;
+  {
+    bool on = app.setup_wanted || (running && app.setup.phase == SG_SETUP_NET_TRYING) ||
+              (running && !app.setup_closing && (app.setup.phase == SG_SETUP_NET_OPENING || app.setup.phase == SG_SETUP_NET_OPEN)) ||
+              app.note_until_ms != 0;
+    TRACE(trace_setup(on));
+    return on;
+  }
 }
 
 /* ---- the turn ---- */
@@ -414,7 +535,9 @@ static void turn(const sg_raw_input *input) {
   if (setup_on) {
     /* The setup network has the screen and the finger. Its one item closes it; nothing else answers anything. */
     bool closable = !app.note_until_ms && (app.setup_wanted || app.setup.phase == SG_SETUP_NET_OPENING || app.setup.phase == SG_SETUP_NET_OPEN);
-    if (did && input->kind == SG_RAW_TOUCH && closable && sg_ui_menu_item_at(input->x, input->y) == 0) {
+    int hit = did && input->kind == SG_RAW_TOUCH ? sg_ui_menu_item_at(input->x, input->y) : -1;
+    if (did && input->kind == SG_RAW_TOUCH && closable && hit == 0) {
+      TRACE(trace_route(input, app.setup_wanted ? "setup: closed before it started" : "setup: close asked", closable, hit));
       /* Gone from this screen at once, not when the session has got round to closing. */
       if (app.setup_wanted) {
         app.setup_wanted = false;
@@ -423,12 +546,16 @@ static void turn(const sg_raw_input *input) {
         app.setup_closing = true;
       }
       setup_on = setup_has_screen(tick.mono_ms);
+    } else if (did) {
+      TRACE(trace_route(input, !closable ? "setup: nothing to close now" : input->kind != SG_RAW_TOUCH ? "setup: not a touch" : "setup: not on the item",
+                        closable, hit));
     }
     tick.input = SG_IN_NONE;
   } else if (did && input->kind == SG_RAW_HOLD) {
     /* Five seconds on the glass: the setup network, as on the CoreS3. Asked for now, started once the flow waits on
      * nothing from the hub. Not while a session is still closing, and never on the "stopped" screen: nothing leaves
      * it (spec/device.md 8.2), a refused device and a refused reset included. */
+    TRACE(trace_route(input, !app.setup.running && app.view.screen != SG_SCREEN_HALT ? "hold: setup asked for" : "hold: nothing (a session still closing, or stopped)", 0, -1));
     if (!app.setup.running && app.view.screen != SG_SCREEN_HALT) {
       app.setup_wanted = true;
       app.setup_wanted_ms = tick.mono_ms;
@@ -444,8 +571,10 @@ static void turn(const sg_raw_input *input) {
     if (dir == SG_IN_PRIMARY) view_turn = 1;
     else if (dir == SG_IN_SECONDARY) view_turn = -1;
     tick.input = dir == SG_IN_NONE && strcmp(app.view_id, SG_VIEW_STATUS_ID) == 0 ? to_flow_input(input) : SG_IN_NONE;
+    TRACE(trace_route(input, view_turn ? "views: turned" : tick.input != SG_IN_NONE ? "views: to the flow" : "views: nothing", 0, -1));
   } else {
     tick.input = to_flow_input(input);
+    TRACE(if (did) trace_route(input, tick.input != SG_IN_NONE ? "flow" : "flow: nothing", 0, -1));
   }
   /* A finger still on the glass from the setup screens answers nothing on the flow's screen. */
   if (app.setup_shown && !setup_on) sg_press_void_before(&app.finger, tick.mono_ms);
@@ -486,14 +615,21 @@ static void turn(const sg_raw_input *input) {
 /* What the finger did since the last look. A reading that fails counts as no finger on the glass: the controller
  * does not answer while it sleeps, which is when nothing touches it. */
 static void read_finger(bool touch_ok) {
-  bool down = false;
+  bool down = false, read_ok;
   int32_t x = 0, y = 0;
   uint64_t now = mono_ms();
   sg_raw_input in;
-  if (!touch_ok || !sg_touch_read(&down, &x, &y)) down = false;
+#if CONFIG_SG_DEV_INPUT_TRACE
+  bool was_down = app.finger.down;
+  uint64_t since_ms = app.finger.since_ms;
+#endif
+  read_ok = touch_ok && sg_touch_read(&down, &x, &y);
+  if (!read_ok) down = false;
   in = sg_press_touch(&app.finger, down, x, y, now);
+  TRACE(trace_finger(read_ok, was_down, since_ms, in, now));
   if (in.kind != SG_RAW_NONE) sg_press_queue_push(&app.queue, in, now);
   in = sg_press_tick(&app.finger, now);
+  TRACE(if (in.kind != SG_RAW_NONE) ESP_LOGI(TAG, "trace: held 5 s: hold"));
   if (in.kind != SG_RAW_NONE) sg_press_queue_push(&app.queue, in, now);
 }
 
@@ -540,10 +676,17 @@ void app_main(void) {
   for (;;) {
     sg_raw_input input;
     char key[sizeof app.screen_key];
+#if CONFIG_SG_DEV_INPUT_TRACE
+    uint64_t turn_start = mono_ms();
+    unsigned queued;
+#endif
     read_finger(touch_err == ESP_OK);
+    TRACE(queued = app.queue.count);
     input = sg_press_queue_pop(&app.queue);
+    TRACE(trace_popped(queued, &input));
     turn(&input);
     lv_timer_handler();
+    TRACE(trace_turn(mono_ms() - turn_start));
     /* A different screen is on the glass now: what was pressed before it was an answer to the one that went. */
     snprintf(key, sizeof key, "%s|%d|%d|%s", app.drawn, (int)app.setup_shown, (int)app.setup.phase, app.focus_company);
     if (strcmp(key, app.screen_key) != 0) {
@@ -557,6 +700,7 @@ void app_main(void) {
                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)uxTaskGetStackHighWaterMark(NULL),
                sg_worker_stack_left());
+      TRACE(trace_minute());
       next_report_ms = mono_ms() + 60000u;
     }
     vTaskDelay(pdMS_TO_TICKS(TURN_MS));

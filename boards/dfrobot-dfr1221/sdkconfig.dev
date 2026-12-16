@@ -12,3 +12,5 @@ CONFIG_SG_DEV_KEEP_NVS=y
 # The radio's calibration is not stored: the PHY layer would otherwise write its own NVS namespace ("phy") whenever
 # the stored calibration is missing or fails its check. It calibrates in full at every start instead.
 CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n
+# Development only: the finger, where each input went, and the setup session, on the console (main/Kconfig.projbuild).
+CONFIG_SG_DEV_INPUT_TRACE=y

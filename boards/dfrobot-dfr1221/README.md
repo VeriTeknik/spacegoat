@@ -93,6 +93,10 @@ idf.py -B build-prod -D SDKCONFIG=build-prod/sdkconfig -D SDKCONFIG_DEFAULTS="sd
 `sdkconfig.dev` selects `partitions-dev.csv`, the flash settings of the device's own bootloader and application (DIO, 80 MHz, 16 MB), and `SG_DEV_KEEP_NVS`: the firmware opens its own NVS namespace beside whatever else the partition holds and never erases the partition.
 It also turns off `ESP_PHY_CALIBRATION_AND_DATA_STORAGE`: with it on, the radio layer writes calibration data to a namespace of its own (`phy`), outside ours, whenever the stored data is missing or fails its check.
 The radio calibrates in full at every start instead.
+It also turns on `SG_DEV_INPUT_TRACE` (`main/Kconfig.projbuild`): lines starting with `trace:` follow a finger from the controller to the setup session.
+They say when a finger comes down and lifts, each touch reading that fails while it is down, each input the queue drops, each input a turn takes and where it goes, and each change in how the setup session stands.
+They carry kinds, positions, phases and times, never a password or a network's name.
+The product configuration leaves the option off.
 A partition it cannot read without erasing it stops the device with a storage fault ("storage cannot be read without erasing it, and this build keeps NVS (SG_DEV_KEEP_NVS): stopped" on the console); one it can read is opened ("store opened, NVS kept").
 
 Build it in its own build directory and sdkconfig, and check the result before writing anything:

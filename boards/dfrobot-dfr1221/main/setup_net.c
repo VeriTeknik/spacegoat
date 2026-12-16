@@ -7,6 +7,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -23,6 +24,15 @@ static SemaphoreHandle_t lock;
 static sg_setup_net_state shared; /* under the lock */
 static volatile bool close_asked;
 static char session_name[32];
+
+/* Development only (CONFIG_SG_DEV_INPUT_TRACE, main/Kconfig.projbuild): when the close is asked for and when the
+ * session sees it, in milliseconds since start as the log's own stamps. Never the password or the network's name. */
+#if CONFIG_SG_DEV_INPUT_TRACE
+#define SETUP_TRACE(...) ESP_LOGI(TAG, __VA_ARGS__)
+#else
+#define SETUP_TRACE(...) ((void)0)
+#endif
+#define TRACE_MS() ((unsigned long long)(esp_timer_get_time() / 1000))
 
 static void publish(sg_setup_net_phase phase, const char *password, bool failed, uint64_t deadline_s) {
   uint64_t now = sg_uptime_s();
@@ -127,7 +137,12 @@ static void session(void *arg) {
   uint64_t deadline = sg_uptime_s() + SG_SETUP_WINDOW_S;
   bool failed = false, joined = false;
   sg_setup_net_phase outcome = SG_SETUP_NET_CLOSED;
+  uint32_t no;
   (void)arg;
+  xSemaphoreTake(lock, portMAX_DELAY);
+  no = shared.session;
+  xSemaphoreGive(lock);
+  (void)no; /* only the trace names the session */
   say_memory("setup before open");
 
   while (!joined && !close_asked && sg_uptime_s() < deadline) {
@@ -150,6 +165,7 @@ static void session(void *arg) {
       break;
     }
     publish(SG_SETUP_NET_OPEN, password, failed, deadline);
+    SETUP_TRACE("trace: session %u open at %llu ms, close already asked %d", (unsigned)no, TRACE_MS(), (int)close_asked);
     while (!reopen && !close_asked && sg_uptime_s() < deadline) {
       if (sg_setup_take(&entered)) {
         /* Let the "saved" page reach the phone before its network goes away. */
@@ -180,6 +196,8 @@ static void session(void *arg) {
         vTaskDelay(pdMS_TO_TICKS(100));
       }
     }
+    SETUP_TRACE("trace: session %u leaves the open network at %llu ms: %s", (unsigned)no, TRACE_MS(),
+                reopen ? "a form was taken" : close_asked ? "close asked" : "time is up");
     if (!reopen) {
       sg_setup_close();
       sg_net_set_setup(false);
@@ -235,7 +253,10 @@ bool sg_setup_net_start(const char *fingerprint) {
   return true;
 }
 
-void sg_setup_net_close(void) { close_asked = true; }
+void sg_setup_net_close(void) {
+  close_asked = true;
+  SETUP_TRACE("trace: close asked at %llu ms", TRACE_MS());
+}
 
 void sg_setup_net_get(sg_setup_net_state *out) {
   if (!lock) {

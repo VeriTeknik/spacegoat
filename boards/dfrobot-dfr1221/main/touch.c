@@ -21,6 +21,23 @@
 
 static i2c_master_dev_handle_t dev;
 
+#if CONFIG_SG_DEV_INPUT_TRACE
+static unsigned trace_bus_errors, trace_outside;
+static esp_err_t trace_last_bus_error = ESP_OK, trace_last = ESP_OK;
+#define TOUCH_FAILED(err) (trace_last = (err), (err) == ESP_ERR_INVALID_SIZE ? (void)trace_outside++ : (void)(trace_bus_errors++, trace_last_bus_error = (err)))
+
+void sg_touch_trace_take(unsigned *bus_errors, esp_err_t *last_bus_error, unsigned *outside) {
+  *bus_errors = trace_bus_errors;
+  *last_bus_error = trace_last_bus_error;
+  *outside = trace_outside;
+  trace_bus_errors = trace_outside = 0;
+}
+
+esp_err_t sg_touch_trace_last(void) { return trace_last; }
+#else
+#define TOUCH_FAILED(err) ((void)0)
+#endif
+
 esp_err_t sg_touch_start(void) {
   const gpio_config_t reset = {.pin_bit_mask = 1ULL << PIN_RESET, .mode = GPIO_MODE_OUTPUT};
   esp_err_t err = gpio_config(&reset);
@@ -58,14 +75,21 @@ bool sg_touch_read(bool *down, int32_t *x, int32_t *y) {
   const uint8_t reg = REG_FINGERS;
   uint8_t b[5];
   int32_t px, py;
-  if (!dev || i2c_master_transmit_receive(dev, &reg, 1, b, sizeof b, TIMEOUT_MS) != ESP_OK) return false;
+  esp_err_t err = dev ? i2c_master_transmit_receive(dev, &reg, 1, b, sizeof b, TIMEOUT_MS) : ESP_ERR_INVALID_STATE;
+  if (err != ESP_OK) {
+    TOUCH_FAILED(err);
+    return false;
+  }
   if ((b[0] & 0x0F) == 0) {
     *down = false;
     return true;
   }
   px = ((b[1] & 0x0F) << 8) | b[2];
   py = ((b[3] & 0x0F) << 8) | b[4];
-  if (px >= SIDE || py >= SIDE) return false;
+  if (px >= SIDE || py >= SIDE) {
+    TOUCH_FAILED(ESP_ERR_INVALID_SIZE);
+    return false;
+  }
   *down = true;
   *x = px;
   *y = py;
