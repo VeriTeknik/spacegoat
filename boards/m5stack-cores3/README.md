@@ -39,11 +39,16 @@ The device talks to that one origin, verifies its certificate against the built-
 A relative `SG_DEV_EXTRA_CA` path is read from this directory.
 Any development option, and `SG_SECURE_STORAGE` being off, puts an orange banner on every screen: "Development mode: storage not encrypted".
 
-For a device whose key and pairing must survive every flash, add the `sdkconfig.keepnvs` fragment:
+For a device whose key and pairing must survive every flash, build with the `sdkconfig.keepnvs` fragment in its own build directory and sdkconfig, and check the result before flashing:
 
 ```sh
-idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.local;sdkconfig.keepnvs" build
+idf.py -B build-keepnvs -D SDKCONFIG=build-keepnvs/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.local;sdkconfig.keepnvs" build
+grep -qx 'CONFIG_SG_DEV_KEEP_NVS=y' build-keepnvs/sdkconfig && echo keep-nvs on
+idf.py -B build-keepnvs -D SDKCONFIG=build-keepnvs/sdkconfig flash
 ```
+
+A fragment only fills an sdkconfig that does not exist yet: added to a build directory whose sdkconfig was already written, it changes nothing, and the option stays off.
+Do not flash when the check prints nothing.
 
 ## What it stores
 
