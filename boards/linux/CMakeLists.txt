@@ -8,11 +8,13 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(SG_BACKEND "headless" CACHE STRING "headless, sdl or drm")
 
 # LVGL, pinned to the commit of release v9.6.0 and to the digest of its archive: what is fetched is checked before it
-# is built, then fixed (cmake/lvgl-canvas-cache-drop.cmake says what and why). A local checkout can be given with
+# is built, then fixed (boards/common/lvgl/cmake/lvgl-canvas-cache-drop.cmake says what and why). A local checkout can be given with
 # -DSG_LVGL_DIR=...; it must carry the fix, and the build stops when it does not.
+# The screen layer every LVGL board shares: the screens, the fonts, LVGL's configuration and its fix.
+set(SG_LVGL_LAYER ${CMAKE_CURRENT_SOURCE_DIR}/../common/lvgl)
 set(SG_LVGL_COMMIT 80ca777e37a2b176770726a02e07a6fb79ef0b39)
 set(SG_LVGL_SHA256 1c10f77b8e5e7776366d56de5645958f3312b3926b71a2a811d819fc0ad0cbaa)
-set(LV_BUILD_CONF_PATH ${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h CACHE PATH "" FORCE)
+set(LV_BUILD_CONF_PATH ${SG_LVGL_LAYER}/lv_conf.h CACHE PATH "" FORCE)
 set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
 set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(CONFIG_LV_USE_THORVG OFF CACHE BOOL "" FORCE)
@@ -21,7 +23,7 @@ if(SG_BACKEND STREQUAL "sdl")
 elseif(SG_BACKEND STREQUAL "drm")
   add_compile_definitions(SG_BACKEND_DRM)
 endif()
-set(SG_LVGL_FIX ${CMAKE_CURRENT_SOURCE_DIR}/cmake/lvgl-canvas-cache-drop.cmake)
+set(SG_LVGL_FIX ${SG_LVGL_LAYER}/cmake/lvgl-canvas-cache-drop.cmake)
 if(SG_LVGL_DIR)
   execute_process(COMMAND ${CMAKE_COMMAND} -DLVGL=${SG_LVGL_DIR} -DCHECK=1 -P ${SG_LVGL_FIX} RESULT_VARIABLE SG_LVGL_FIXED)
   if(NOT SG_LVGL_FIXED EQUAL 0)
@@ -44,26 +46,26 @@ target_include_directories(sg_core PUBLIC ${ROOT}/core/include PRIVATE ${ROOT}/c
 target_link_libraries(sg_core PUBLIC m)
 
 # The font is built into the program: a device has no source tree to read it from.
-set(SG_FONT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/IBMPlexSans.ttf)
+set(SG_FONT ${SG_LVGL_LAYER}/fonts/IBMPlexSans.ttf)
 set(SG_FONT_C ${CMAKE_CURRENT_BINARY_DIR}/sg_font_ttf.c)
 add_custom_command(OUTPUT ${SG_FONT_C}
-  COMMAND ${CMAKE_COMMAND} -DIN=${SG_FONT} -DOUT=${SG_FONT_C} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
-  DEPENDS ${SG_FONT} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
-# The face of the views' eyebrow and line (third_party/README.md: a subset of it).
-set(SG_DISPLAY_FONT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/SpaceGrotesk-Medium-subset.ttf)
+  COMMAND ${CMAKE_COMMAND} -DIN=${SG_FONT} -DOUT=${SG_FONT_C} -P ${SG_LVGL_LAYER}/cmake/embed.cmake
+  DEPENDS ${SG_FONT} ${SG_LVGL_LAYER}/cmake/embed.cmake VERBATIM)
+# The face of the views' eyebrow and line (boards/common/lvgl/README.md: a subset of it).
+set(SG_DISPLAY_FONT ${SG_LVGL_LAYER}/fonts/SpaceGrotesk-Medium-subset.ttf)
 set(SG_DISPLAY_FONT_C ${CMAKE_CURRENT_BINARY_DIR}/sg_display_ttf.c)
 add_custom_command(OUTPUT ${SG_DISPLAY_FONT_C}
-  COMMAND ${CMAKE_COMMAND} -DIN=${SG_DISPLAY_FONT} -DOUT=${SG_DISPLAY_FONT_C} -DNAME=sg_display_ttf -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
-  DEPENDS ${SG_DISPLAY_FONT} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
+  COMMAND ${CMAKE_COMMAND} -DIN=${SG_DISPLAY_FONT} -DOUT=${SG_DISPLAY_FONT_C} -DNAME=sg_display_ttf -P ${SG_LVGL_LAYER}/cmake/embed.cmake
+  DEPENDS ${SG_DISPLAY_FONT} ${SG_LVGL_LAYER}/cmake/embed.cmake VERBATIM)
 # LVGL's log callback (lv_conf.h, LV_LOG_PRINT_CB): LVGL itself calls it, so whatever links LVGL links it too.
-add_library(sg_lvgl_log STATIC src/lvgl_log.c)
-target_include_directories(sg_lvgl_log PUBLIC src)
+add_library(sg_lvgl_log STATIC ${SG_LVGL_LAYER}/src/lvgl_log.c)
+target_include_directories(sg_lvgl_log PUBLIC ${SG_LVGL_LAYER}/src)
 target_link_libraries(sg_lvgl_log PRIVATE lvgl)
 target_compile_options(sg_lvgl_log PRIVATE -Wall -Wextra -Werror -Wshadow)
 target_link_libraries(lvgl PUBLIC sg_lvgl_log)
-add_library(sg_ui STATIC src/ui.c src/view_draw.c src/backend_headless.c ${SG_FONT_C} ${SG_DISPLAY_FONT_C} ${ROOT}/boards/common/sg_strings.c
+add_library(sg_ui STATIC ${SG_LVGL_LAYER}/src/ui.c ${SG_LVGL_LAYER}/src/view_draw.c src/backend_headless.c ${SG_FONT_C} ${SG_DISPLAY_FONT_C} ${ROOT}/boards/common/sg_strings.c
   ${ROOT}/boards/common/sg_status_view.c)
-target_include_directories(sg_ui PUBLIC src ${ROOT}/boards/common)
+target_include_directories(sg_ui PUBLIC ${SG_LVGL_LAYER}/src src ${ROOT}/boards/common)
 target_link_libraries(sg_ui PUBLIC sg_core lvgl)
 target_compile_options(sg_ui PRIVATE -Wall -Wextra -Werror -Wshadow)
 
@@ -82,7 +84,7 @@ target_link_libraries(sg_hub PUBLIC sg_core CURL::libcurl)
 add_executable(hub_url_test tests/hub_url_test.c)
 target_link_libraries(hub_url_test sg_hub)
 target_compile_options(hub_url_test PRIVATE -Wall -Wextra -Werror -Wshadow)
-add_library(sg_board STATIC src/store.c src/app.c src/press.c src/config.c src/net_address.c)
+add_library(sg_board STATIC src/store.c src/app.c ${SG_LVGL_LAYER}/src/press.c src/config.c src/net_address.c)
 target_include_directories(sg_board PUBLIC src)
 target_compile_options(sg_board PRIVATE -Wall -Wextra -Werror -Wshadow)
 target_link_libraries(sg_board PUBLIC sg_core sg_hub sg_ui sg_setup_form CURL::libcurl Threads::Threads)
@@ -144,7 +146,7 @@ target_compile_options(update_slots_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 # no default: the file is named on every build that makes the updater, -DSG_RELEASE_KEYS=<file> (the published test
 # pair is release-keys/test.keys). Without it the updater's targets stop with that message; the display builds as before.
 set(SG_RELEASE_KEYS "" CACHE FILEPATH "release public keys, one `<id> ed25519:<base64url>` per line; required for sg-update")
-set(SG_UPDATE_SRC src/update_main.c src/config.c src/press.c ${ROOT}/boards/common/sg_strings.c)
+set(SG_UPDATE_SRC src/update_main.c src/config.c ${SG_LVGL_LAYER}/src/press.c ${ROOT}/boards/common/sg_strings.c)
 find_package(PkgConfig QUIET)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PkgConfig_FOUND)
   pkg_check_modules(SYSTEMD IMPORTED_TARGET libsystemd)
@@ -158,7 +160,7 @@ if(SG_RELEASE_KEYS)
   # The updater with a stand-in for RAUC, for tests/update_app_test.py only: never installed.
   add_executable(sg-update-standin ${SG_UPDATE_SRC} tests/update_standin.c)
   add_dependencies(sg-update-standin sg_release_keys)
-  target_include_directories(sg-update-standin PRIVATE src ${ROOT}/boards/common ${CMAKE_CURRENT_BINARY_DIR}/release-keys)
+  target_include_directories(sg-update-standin PRIVATE src ${SG_LVGL_LAYER}/src ${ROOT}/boards/common ${CMAKE_CURRENT_BINARY_DIR}/release-keys)
   target_compile_definitions(sg-update-standin PRIVATE SG_UPDATE_STANDIN)
   target_link_libraries(sg-update-standin sg_update_flow sg_hub)
   target_compile_options(sg-update-standin PRIVATE -Wall -Wextra -Werror -Wshadow)
@@ -167,7 +169,7 @@ if(SG_RELEASE_KEYS)
   if(SYSTEMD_FOUND)
     add_executable(sg-update ${SG_UPDATE_SRC} src/update_rauc.c)
     add_dependencies(sg-update sg_release_keys)
-    target_include_directories(sg-update PRIVATE src ${ROOT}/boards/common ${CMAKE_CURRENT_BINARY_DIR}/release-keys)
+    target_include_directories(sg-update PRIVATE src ${SG_LVGL_LAYER}/src ${ROOT}/boards/common ${CMAKE_CURRENT_BINARY_DIR}/release-keys)
     target_link_libraries(sg-update sg_update_flow sg_hub PkgConfig::SYSTEMD)
     target_compile_options(sg-update PRIVATE -Wall -Wextra -Werror -Wshadow)
     target_compile_definitions(sg-update PRIVATE _GNU_SOURCE)

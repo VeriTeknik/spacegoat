@@ -48,7 +48,7 @@ VIEWS_LIMIT_S = 5  # the whole views exchange (spec/device.md, 7.7)
 VIEWS_PACE_S = 30  # the pace of the three-view body the cases serve
 HOLD_S = 2 * VIEWS_PACE_S + 30  # held views are dropped this long after the last answer taken
 VIEW_TIME_S = 5  # how long each view stands in the cases' rotation lines
-LVGL_ERROR = "lvgl-error "  # how the display starts a line LVGL said at error level (src/lvgl_log.h)
+LVGL_ERROR = "lvgl-error "  # how the display starts a line LVGL said at error level (boards/common/lvgl/src/lvgl_log.h)
 failures = 0
 displays = []  # every display started, judged for what LVGL said when all are over
 

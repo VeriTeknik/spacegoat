@@ -536,6 +536,7 @@ static const sg_ui_menu *setup_build(void) {
     m->lines[2] = app.setup.password;
     m->lines[3] = app.setup_text[1];
     m->big_line = 2;
+    m->whole_lines = 1u << 1; /* the network's name, typed by hand on some phones */
     m->qr = app.setup_qr;
     m->items[0] = sg_text_of(lang, SG_T_RESET_NO);
     m->count = 1;

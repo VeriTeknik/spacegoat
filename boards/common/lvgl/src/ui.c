@@ -47,15 +47,20 @@ typedef struct {
   int is_card, bar;
   /* The menu. */
   int is_menu, menu_count, menu_focus, menu_big;
+  unsigned menu_whole; /* the lines never broken across lines */
   char menu_items[SG_UI_MENU_ITEMS][TEXT_MAX];
   char menu_qr[TEXT_MAX];
   char badge[TEXT_MAX]; /* "cards from the network are on" */
 } model;
 
+/* Set before sg_ui_create, which clears everything else. */
+static int round_display;
+
 static struct {
   lv_display_t *disp;
-  lv_obj_t *root;
-  int32_t w, h;
+  lv_obj_t *root;  /* the screen; on a round display the square in its circle, a child of the screen */
+  int32_t w, h;    /* the root's size */
+  int32_t x, y;    /* where the root stands on the screen */
   lv_font_t *font[2][5]; /* [density][small, text, title, big, tiny] */
   lv_font_t *display[2][3]; /* the display face: [density][small, text, title] */
   lv_font_t *list[SG_UI_LIST_SIZES];
@@ -74,6 +79,16 @@ static int32_t px(int32_t n) {
   return v > 0 ? v : 1;
 }
 
+void sg_ui_set_round(int round) { round_display = round != 0; }
+
+/* The side of the largest square inside the circle a display of `w` by `h` holds: floor(min(w, h) / sqrt(2)). */
+static int32_t square_in_circle(int32_t w, int32_t h) {
+  const int64_t d = w < h ? w : h, twice = d * d;
+  int64_t s = 0;
+  while (2 * (s + 1) * (s + 1) <= twice) s++;
+  return (int32_t)s;
+}
+
 int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len) {
   static const int32_t sizes[2][5] = {{12, 15, 20, 34, 10}, {11, 13, 17, 28, 9}};
   int d, i;
@@ -81,6 +96,12 @@ int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len) {
   ui.disp = disp;
   ui.w = lv_display_get_horizontal_resolution(disp);
   ui.h = lv_display_get_vertical_resolution(disp);
+  if (round_display) {
+    const int32_t side = square_in_circle(ui.w, ui.h);
+    ui.x = (ui.w - side) / 2;
+    ui.y = (ui.h - side) / 2;
+    ui.w = ui.h = side;
+  }
   static const int32_t list_sizes[SG_UI_LIST_SIZES] = {12, 11, 10, 9, 8, 7, 6};
   for (d = 0; d < 2; d++) {
     for (i = 0; i < 5; i++) {
@@ -99,6 +120,15 @@ int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len) {
     if (!ui.list[i]) return -1;
   }
   ui.root = lv_display_get_screen_active(disp);
+  if (round_display) {
+    /* The screen shows what the board draws beneath it; everything of this layer is in the square. */
+    lv_obj_t *screen = ui.root;
+    lv_obj_remove_style_all(screen);
+    lv_obj_set_scrollable(screen, false);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_TRANSP, 0);
+    ui.root = lv_obj_create(screen);
+    sg_ui_clean_root();
+  }
   return 0;
 }
 
@@ -190,6 +220,7 @@ static void describe(const sg_ui_frame *fr, model *m) {
     put(m->title, fr->menu->title);
     for (i = 0; i < SG_UI_MENU_LINES && i < LINES; i++) if (fr->menu->lines[i]) put(m->body[i], fr->menu->lines[i]);
     m->menu_big = fr->menu->big_line;
+    m->menu_whole = fr->menu->whole_lines;
     m->menu_count = fr->menu->count > SG_UI_MENU_ITEMS ? SG_UI_MENU_ITEMS : fr->menu->count;
     for (i = 0; i < m->menu_count; i++) put(m->menu_items[i], fr->menu->items[i]);
     m->menu_focus = fr->menu->focus;
@@ -502,8 +533,24 @@ static int fits_in(lv_obj_t *obj, const lv_area_t *within, const char **where) {
 }
 
 static int fits(const char **where) {
-  lv_area_t screen = {0, 0, ui.w - 1, ui.h - 1};
-  return fits_in(ui.root, &screen, where);
+  lv_area_t room = {ui.x, ui.y, ui.x + ui.w - 1, ui.y + ui.h - 1};
+  return fits_in(ui.root, &room, where);
+}
+
+/* Whether every line of a menu that is never broken (and its big line) stands on one line beside the code in `row`:
+ * the room the row leaves the code, against the line as wide as its font draws it. */
+static int whole_beside(const model *m, lv_obj_t *row, lv_obj_t *code, const lv_font_t *font, const lv_font_t *big) {
+  int32_t room;
+  int i;
+  lv_obj_update_layout(ui.root);
+  room = lv_obj_get_content_width(row) - lv_obj_get_width(code) - lv_obj_get_style_pad_column(row, 0);
+  for (i = 0; i < SG_UI_MENU_LINES; i++) {
+    lv_point_t size;
+    if (!m->body[i][0] || (i != m->menu_big && !(m->menu_whole & (1u << i)))) continue;
+    lv_text_get_size(&size, m->body[i], i == m->menu_big ? big : font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    if (size.x > room) return 0;
+  }
+  return 1;
 }
 
 /* `density` 0: the usual sizes; 1: smaller letters; 2: smaller letters, a smaller code, and a name cut to what fits. */
@@ -512,12 +559,8 @@ static void build(const model *m, int density) {
   const lv_font_t *small = ui.font[d][F_SMALL], *body = ui.font[d][F_TEXT], *title = ui.font[d][F_TITLE], *big = ui.font[d][F_BIG];
   lv_obj_t *root = ui.root, *column, *gap;
   int i;
-  lv_obj_clean(root);
+  sg_ui_clean_root();
   ui.primary = ui.secondary = NULL;
-  plain(root);
-  lv_obj_set_clickable(root, true); /* a pointer device reports where the screen was touched */
-  lv_obj_set_style_bg_color(root, lv_color_hex(COLOR_BG), 0);
-  lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
   /* The frame of a fresh alert takes its room whether it is lit or not: lighting it moves nothing. */
   lv_obj_set_style_border_width(root, px(4), 0);
   /* A card has a frame of its own, in no status colour, for as long as it stands. */
@@ -542,7 +585,7 @@ static void build(const model *m, int density) {
       lv_obj_t *row = lv_obj_create(root), *code;
       /* The code and, around it, the light border a reader needs: four of its squares on every side. The text
        * this code holds always makes 33 squares a side. */
-      int32_t whole = lv_display_get_vertical_resolution(ui.disp) * (density >= 2 ? 42 : 52) / 100;
+      int32_t whole = ui.h * (density >= 2 ? 42 : 52) / 100;
       int32_t square = whole / 41 > 0 ? whole / 41 : 1, side = square * 33;
       plain(row);
       lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
@@ -564,11 +607,19 @@ static void build(const model *m, int density) {
       lv_obj_set_flex_flow(lines, LV_FLEX_FLOW_COLUMN);
       lv_obj_set_flex_align(lines, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
       lv_obj_set_style_pad_row(lines, px(density ? 2 : 4), 0);
+      if (!whole_beside(m, row, code, density ? small : body, title)) {
+        /* A line that is never broken does not fit beside the code (a small display): the lines go below it, across
+         * the whole width. */
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(row, px(density ? 2 : 4), 0);
+        lv_obj_set_flex_grow(lines, 0);
+        lv_obj_set_width(lines, lv_pct(100));
+      }
     }
     for (i = 0; i < SG_UI_MENU_LINES; i++) {
       if (!m->body[i][0]) continue;
       /* A secret to be read off the screen is large and never cut; the rest is small print. */
-      text(lines, i == m->menu_big ? "secret" : "body", m->body[i], i == m->menu_big ? title : (density ? small : body),
+      text(lines, i == m->menu_big ? "secret" : m->menu_whole & (1u << i) ? "whole" : "body", m->body[i], i == m->menu_big ? title : (density ? small : body),
            i == m->menu_big ? COLOR_TEXT : COLOR_DIM);
     }
     gap = lv_obj_create(root);
@@ -763,6 +814,24 @@ int sg_ui_take(sg_ui_owner who) {
 }
 
 lv_obj_t *sg_ui_root(void) { return ui.root; }
+
+void sg_ui_clean_root(void) {
+  lv_obj_t *root = ui.root;
+  if (!root) return;
+  lv_obj_clean(root);
+  plain(root);
+  lv_obj_set_clickable(root, true); /* a pointer device reports where the screen was touched */
+  lv_obj_set_style_bg_color(root, lv_color_hex(COLOR_BG), 0);
+  if (round_display) {
+    /* The square in the circle, as it is on every build: nothing of a style survives plain(). Transparent, for
+     * whatever the board draws beneath it. */
+    lv_obj_set_pos(root, ui.x, ui.y);
+    lv_obj_set_size(root, ui.w, ui.h);
+    lv_obj_set_style_bg_opa(root, LV_OPA_TRANSP, 0);
+  } else {
+    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+  }
+}
 
 void sg_ui_size(int32_t *w, int32_t *h) {
   *w = ui.w;

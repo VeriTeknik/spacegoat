@@ -169,7 +169,7 @@ jobs:
         with:
           persist-credentials: false
       - name: The vendored font is the recorded one
-        working-directory: boards/linux/third_party/fonts
+        working-directory: boards/common/lvgl/fonts
         run: sha256sum -c SHA256SUMS
       # LVGL is fetched as the archive of the commit pinned in CMakeLists.txt and checked against its digest there.
       - name: Every screen fits at every size and in every language, LVGL logs no error; the file store keeps its promises

@@ -18,6 +18,9 @@ typedef struct {
   const char *title;
   const char *lines[SG_UI_MENU_LINES]; /* NULL: none. lines[big_line] is drawn large (a secret to be read off) */
   int big_line;                        /* -1: none */
+  /* Bit i: lines[i] holds a name a person types (the setup network's) and is never broken across lines. The big line
+   * never is either. */
+  unsigned whole_lines;
   const char *items[SG_UI_MENU_ITEMS];
   int count, focus;
   const char *qr; /* not NULL: this text as a QR code beside the lines (the setup network, for a phone to read) */
@@ -37,6 +40,10 @@ typedef struct {
   sg_text halt_text;   /* on the "stopped" screen: a text of the board's own in place of the reason; 0: none */
 } sg_ui_frame;
 
+/* A round display (called before sg_ui_create; 0, the default: a rectangular one). Everything is then drawn inside the
+ * largest square the circle holds, centred: sg_ui_root is that square and sg_ui_size its side. The square and the
+ * screen around it are transparent, so that a board may draw beneath them on LVGL's bottom layer. */
+void sg_ui_set_round(int round);
 /* `ttf` must stay valid for as long as the display does. Returns 0, or -1 when the font cannot be used. */
 int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len);
 /* Builds the screen again only when something on it changed. */
@@ -76,13 +83,16 @@ typedef enum { SG_UI_OWNER_NONE, SG_UI_OWNER_SCREENS, SG_UI_OWNER_VIEWS } sg_ui_
 /* Takes the screen for `who`. 1 when it was not `who`'s: it is empty now, and everything is to be built again. */
 int sg_ui_take(sg_ui_owner who);
 lv_obj_t *sg_ui_root(void);
+/* Empties the root and gives it its own look again (black; on a round display the transparent square in the circle):
+ * what a drawer does first on every build. */
+void sg_ui_clean_root(void);
 void sg_ui_size(int32_t *w, int32_t *h);
 /* `n` pixels of a 320x240 display, at this display's size. */
 int32_t sg_ui_px(int32_t n);
 typedef enum { SG_UI_FONT_SMALL, SG_UI_FONT_TEXT, SG_UI_FONT_TITLE, SG_UI_FONT_BIG, SG_UI_FONT_TINY } sg_ui_font_role;
 /* `density` 0: the usual sizes; anything else: the smaller ones. */
 const lv_font_t *sg_ui_font(int density, sg_ui_font_role role);
-/* The display face (third_party/fonts), for the eyebrow and the line of a view: the same sizes as sg_ui_font for
+/* The display face (boards/common/lvgl/fonts), for the eyebrow and the line of a view: the same sizes as sg_ui_font for
  * SG_UI_FONT_SMALL, _TEXT and _TITLE (any other role: sg_ui_font's). A letter it does not have is drawn in the plain
  * face, so whatever sg_ui_drawable lets through is drawn. */
 const lv_font_t *sg_ui_display_font(int density, sg_ui_font_role role);
@@ -94,7 +104,7 @@ const lv_font_t *sg_ui_list_font(unsigned step);
 /* A text made drawable as a name is: one code point for each code point, a letter the font lacks a question mark. */
 void sg_ui_drawable(char *out, size_t cap, const char *text);
 
-/* The font, built into the program (third_party/fonts): no file to find on the device. */
+/* The font, built into the program (boards/common/lvgl/fonts): no file to find on the device. */
 extern const unsigned char sg_font_ttf[];
 extern const size_t sg_font_ttf_len;
 extern const unsigned char sg_display_ttf[];
