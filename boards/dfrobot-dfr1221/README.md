@@ -2,7 +2,7 @@
 # DFRobot DFR1221
 
 The display device firmware for the DFRobot DFR1221 (ESP32-S3, 16 MB flash, 8 MB octal PSRAM, a 360x360 round touch screen).
-It is the thin layer around [`core/`](../../core/), as the [CoreS3 board](../m5stack-cores3/) is: storage, network, clock and the HTTPS client are the shared ESP32 platform layer ([`sg_esp`](../esp-common/sg_esp/), with the core as [`sg_core`](../esp-common/sg_core/)), and the screens are the ones every LVGL board shares ([`common/lvgl`](../common/lvgl/)), drawn in round mode: everything stands in the square inside the circle.
+It is the thin layer around [`core/`](../../core/), as the [CoreS3 board](../m5stack-cores3/) is: storage, network, clock and the HTTPS client are the shared ESP32 platform layer ([`sg_esp`](../esp-common/sg_esp/), with the core as [`sg_core`](../esp-common/sg_core/)), and the screens are the ones every LVGL board shares ([`common/lvgl`](../common/lvgl/)), drawn in round mode: the screens take the whole circle, with letters sized by it, and the views the rectangle their two columns need inside it.
 
 > **Status: development.**
 > It runs the core's screen flow: it pairs, reads the status and the hub views and turns them, and opens the setup network.

@@ -108,6 +108,7 @@ typedef enum {
   SG_T_VIEW_FIG_MONITORED, /* figure labels: at most 12 code points */
   SG_T_VIEW_FIG_REACHABLE,
   SG_T_VIEW_FIG_UNREACHABLE,
+  SG_T_NO_NETWORK_SETUP_HINT, /* a device whose setup network a five-second hold on the screen opens */
   SG_T_COUNT
 } sg_text;
 

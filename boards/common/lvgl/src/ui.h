@@ -38,12 +38,18 @@ typedef struct {
   const sg_ui_menu *menu; /* not NULL: the menu is on the screen */
   int net_open;           /* cards from the network are on: said on every screen */
   sg_text halt_text;   /* on the "stopped" screen: a text of the board's own in place of the reason; 0: none */
+  sg_text no_network_hint; /* on the "no network" screen: how this board gets a network; 0: the host's (its
+                              operating system sets the network up) */
 } sg_ui_frame;
 
 /* A round display (called before sg_ui_create; 0, the default: a rectangular one). Everything is then drawn inside the
- * largest square the circle holds, centred: sg_ui_root is that square and sg_ui_size its side. The square and the
- * screen around it are transparent, so that a board may draw beneath them on LVGL's bottom layer. */
+ * circle, centred on the screen, with letters sized by the circle's diameter. The screens take the whole circle:
+ * sg_ui_root is the circle's square, and every line of their column is as wide as the circle is where that line
+ * stands. The views take the rectangle their two columns need inside it, and sg_ui_root and sg_ui_size are that
+ * rectangle while they draw. The root and the screen around it are transparent, so that a board may draw beneath
+ * them on LVGL's bottom layer. */
 void sg_ui_set_round(int round);
+int sg_ui_is_round(void);
 /* `ttf` must stay valid for as long as the display does. Returns 0, or -1 when the font cannot be used. */
 int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len);
 /* Builds the screen again only when something on it changed. */
@@ -83,9 +89,11 @@ typedef enum { SG_UI_OWNER_NONE, SG_UI_OWNER_SCREENS, SG_UI_OWNER_VIEWS } sg_ui_
 /* Takes the screen for `who`. 1 when it was not `who`'s: it is empty now, and everything is to be built again. */
 int sg_ui_take(sg_ui_owner who);
 lv_obj_t *sg_ui_root(void);
-/* Empties the root and gives it its own look again (black; on a round display the transparent square in the circle):
- * what a drawer does first on every build. */
+/* Empties the root and gives it its own look again (black; on a round display transparent, and where it stands for
+ * whoever now draws: the circle for the screens, the views' rectangle in it for the views): what a drawer does first
+ * on every build. */
 void sg_ui_clean_root(void);
+/* The root's size for whoever now draws (on a round display the views' room is not the screens'). */
 void sg_ui_size(int32_t *w, int32_t *h);
 /* `n` pixels of a 320x240 display, at this display's size. */
 int32_t sg_ui_px(int32_t n);

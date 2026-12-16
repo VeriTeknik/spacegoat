@@ -505,6 +505,8 @@ static void turn(const sg_raw_input *input) {
   frame.lang = app.lang;
   /* Stored secrets are not encrypted in any build yet (sg_store_is_secure), and this one may keep NVS besides. */
   frame.dev_mode = 1;
+  /* No cable and no operating system here: the network comes from the setup network a five-second hold opens. */
+  frame.no_network_hint = SG_T_NO_NETWORK_SETUP_HINT;
   if (app.fatal != SG_REASON_NONE) {
     /* The device could not start, or stopped: the shared "stopped" screen, drawn without a flow. */
     memset(&app.view, 0, sizeof app.view);
@@ -638,8 +640,8 @@ void app_main(void) {
   lv_tick_set_cb(tick_ms);
   lv_display_t *disp = sg_panel_start();
   sg_panel_backlight(CONFIG_SG_BACKLIGHT_LEVEL);
-  /* The screens stand in the square inside the circle and leave the rest of the screen transparent: beneath them the
-   * bottom layer is the round screen's ground, dark, or text on the glass's undefined pixels would be unreadable. */
+  /* The screens stand in the circle and leave what they do not draw transparent: beneath them the bottom layer is the
+   * round screen's ground, dark, or text on the glass's undefined pixels would be unreadable. */
   sg_ui_set_round(1);
   if (sg_ui_create(disp, sg_font_ttf, sg_font_ttf_len) != 0) {
     ESP_LOGE(TAG, "the screen layer cannot be made (fonts)");

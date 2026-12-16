@@ -520,7 +520,8 @@ static void count_hues(const uint8_t *rgb, int w, int h, const lv_area_t *a, int
   }
 }
 
-/* The area everything is drawn in, on the screen: the whole screen, or on a round display the square in its circle. */
+/* The area everything is drawn in, on the screen: the whole screen, or on a round display the root (the circle's square
+ * for the screens, the views' rectangle in the circle for the views). */
 static lv_area_t room_of(void) {
   lv_area_t a;
   lv_obj_update_layout(sg_ui_root());
@@ -572,8 +573,10 @@ static int whole_checks(lv_display_t *disp, const char *what, int w, int h) {
   return faults;
 }
 
-/* A round display: everything drawn stands inside its circle (spec/device.md, section 10.3). Set while one is drawn. */
+/* A round display: everything drawn stands inside its circle (spec/device.md, section 10.3). Set while one is drawn,
+ * with the pixels it is drawn into. */
 static int round_now;
+static const uint8_t *rgb_now;
 
 /* Whether the point is inside the circle the display of that size holds. */
 static int in_circle(int32_t x, int32_t y, int w, int h) {
@@ -586,10 +589,14 @@ static int in_circle(int32_t x, int32_t y, int w, int h) {
 static lv_obj_t *outside_circle(lv_obj_t *obj, int w, int h) {
   uint32_t i, n = lv_obj_get_child_count(obj);
   lv_area_t a;
+  const int side = w < h ? w : h;
   if (lv_obj_is_hidden(obj)) return NULL;
   lv_obj_get_coords(obj, &a);
-  /* The corners of its outermost pixels, on their outer edges. */
-  if (!in_circle(a.x1, a.y1, w, h) || !in_circle(a.x2 + 1, a.y1, w, h) || !in_circle(a.x1, a.y2 + 1, w, h) || !in_circle(a.x2 + 1, a.y2 + 1, w, h))
+  /* The corners of its outermost pixels, on their outer edges. A root that is the circle itself (round, as large
+   * as the circle and on it) is inside it whatever its box's corners; what is in it is asked all the same. */
+  if (!(obj == sg_ui_root() && lv_obj_get_style_radius(obj, 0) == LV_RADIUS_CIRCLE && a.x1 == (w - side) / 2 && a.y1 == (h - side) / 2 &&
+        lv_area_get_width(&a) == side && lv_area_get_height(&a) == side) &&
+      (!in_circle(a.x1, a.y1, w, h) || !in_circle(a.x2 + 1, a.y1, w, h) || !in_circle(a.x1, a.y2 + 1, w, h) || !in_circle(a.x2 + 1, a.y2 + 1, w, h)))
     return obj;
   for (i = 0; i < n; i++) {
     lv_obj_t *hit = outside_circle(lv_obj_get_child(obj, (int32_t)i), w, h);
@@ -598,7 +605,7 @@ static lv_obj_t *outside_circle(lv_obj_t *obj, int w, int h) {
   return NULL;
 }
 
-/* On a round display: nothing on the screen reaches out of the circle, and the screen and the square everything is
+/* On a round display: nothing on the screen reaches out of the circle, and the screen and the root everything is
  * drawn in are transparent, for the board's own drawing beneath them. Faults are printed with `what`; their number. */
 static int round_checks(lv_display_t *disp, const char *what, int w, int h) {
   lv_obj_t *screen = lv_display_get_screen_active(disp), *root = sg_ui_root(), *hit = NULL;
@@ -623,7 +630,7 @@ static int round_checks(lv_display_t *disp, const char *what, int w, int h) {
 }
 
 /* On a round display: what is on the screen after drawing only what changed is what drawing it all again shows. The
- * square sits away from the screen's corner, so an area of the square marked for drawing as if it were the screen's
+ * views' rectangle sits away from the screen's corner, so an area of it marked for drawing as if it were the screen's
  * leaves a trace. Faults are printed with `what`; their number. */
 static int trace_checks(lv_display_t *disp, uint8_t *rgb, const char *what, int w, int h) {
   const size_t bytes = (size_t)w * (size_t)h * 3u;
@@ -641,6 +648,160 @@ static int trace_checks(lv_display_t *disp, uint8_t *rgb, const char *what, int 
     faults++;
   }
   free(step);
+  return faults;
+}
+
+/* On a round display: every pixel outside the circle is what the board draws beneath the screens (here black). The
+ * boxes round_checks reads do not show a letter or a ring drawn past its box; the pixels do. */
+static int pixel_checks(lv_display_t *disp, const uint8_t *rgb, const char *what, int w, int h) {
+  int x, y;
+  if (!round_now) return 0;
+  lv_refr_now(disp);
+  for (y = 0; y < h; y++)
+    for (x = 0; x < w; x++) {
+      const uint8_t *p = rgb + ((size_t)y * (size_t)w + (size_t)x) * 3u;
+      if ((p[0] || p[1] || p[2]) && !in_circle(x, y, w, h) && !in_circle(x + 1, y, w, h) && !in_circle(x, y + 1, w, h) && !in_circle(x + 1, y + 1, w, h)) {
+        printf("A ROUND SCREEN DRAWS OUTSIDE ITS CIRCLE %dx%d %s: at %d,%d\n", w, h, what, x, y);
+        return 1;
+      }
+    }
+  return 0;
+}
+
+/* On a round display of 360 px, the letters are sized by the circle (the owner, 16.12.2026: the square's letters were
+ * ant writing): no label's line is lower than the smallest letters' (13 px, a line of 16), and a screen that says
+ * little (no network, offline) says it in its first sizes (a title of 30 px, a line of 39; text of 22 px, 28). */
+#define ROUND_LINE_MIN 16
+#define LINES_MAX 8
+#define ROUND_TITLE_LINE 39
+#define ROUND_TEXT_LINE 28
+static lv_obj_t *small_label(lv_obj_t *obj) {
+  uint32_t i, n = lv_obj_get_child_count(obj);
+  if (lv_obj_check_type(obj, &lv_label_class) && lv_font_get_line_height(lv_obj_get_style_text_font(obj, 0)) < ROUND_LINE_MIN) return obj;
+  for (i = 0; i < n; i++) {
+    lv_obj_t *hit = small_label(lv_obj_get_child(obj, (int32_t)i));
+    if (hit) return hit;
+  }
+  return NULL;
+}
+
+static int letter_checks(const char *what, const char *name, int w, int h) {
+  lv_obj_t *hit, *found[LINES_MAX];
+  unsigned i, n;
+  int faults = 0;
+  if (!round_now || w != 360) return 0;
+  hit = small_label(sg_ui_root());
+  if (hit) {
+    printf("LETTERS TOO SMALL FOR THE CIRCLE %dx%d %s: %s, a line of %d px\n", w, h, what, (const char *)lv_obj_get_user_data(hit),
+           (int)lv_font_get_line_height(lv_obj_get_style_text_font(hit, 0)));
+    faults++;
+  }
+  if (strcmp(name, "no-network") != 0 && strcmp(name, "offline-unreachable") != 0 && strcmp(name, "device-no-network") != 0) return faults;
+  n = collect(sg_ui_root(), "title", found, LINES_MAX, 0);
+  for (i = 0; i < n && i < LINES_MAX; i++)
+    if (lv_font_get_line_height(lv_obj_get_style_text_font(found[i], 0)) < ROUND_TITLE_LINE) {
+      printf("A SHORT SCREEN'S TITLE IS SMALL %dx%d %s\n", w, h, what);
+      faults++;
+    }
+  n = collect(sg_ui_root(), "body", found, LINES_MAX, 0);
+  for (i = 0; i < n && i < LINES_MAX; i++)
+    if (lv_font_get_line_height(lv_obj_get_style_text_font(found[i], 0)) < ROUND_TEXT_LINE) {
+      printf("A SHORT SCREEN'S TEXT IS SMALL %dx%d %s\n", w, h, what);
+      faults++;
+    }
+  return faults;
+}
+
+/* The top of `obj` on the screen, or -1 when there is no such object. */
+static int32_t top_of(const char *name, lv_area_t *a) {
+  lv_obj_t *found[1];
+  if (collect(sg_ui_root(), name, found, 1, 0) < 1) return -1;
+  lv_obj_get_coords(found[0], a);
+  return a->y1;
+}
+
+static int write_frame(lv_display_t *disp, const uint8_t *rgb, const char *dir, const char *name, int w, int h) {
+  char path[512];
+  FILE *f;
+  if (!dir) return 0;
+  lv_refr_now(disp);
+  snprintf(path, sizeof path, "%s/%dx%d-%s.ppm", dir, w, h, name);
+  f = fopen(path, "wb");
+  if (!f) { fprintf(stderr, "cannot write %s\n", path); return 1; }
+  fprintf(f, "P6\n%d %d\n255\n", w, h);
+  fwrite(rgb, 3, (size_t)(w * h), f);
+  fclose(f);
+  return 0;
+}
+
+/* The screens of a round board as the DFR1221 draws them: always in development mode (its storage is not encrypted),
+ * no cards from the network, and the no-network screen with the hint of a board whose setup network a five-second
+ * hold opens. The setup screen is the owner's (16.12.2026): the code at the top, the password large under it, the
+ * short lines under that, and the close item last, in the bottom of the circle; the code's squares 4 px or more, so
+ * that a phone reads it from further away than the square's 3 px allowed. */
+#define ROUND_QR_MODULE_MIN 4
+static int round_device_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const char *dir, int *drawn) {
+  int faults = 0, lang;
+  if (!round_now) return 0;
+  for (lang = 0; lang < SG_LANG_COUNT; lang++) {
+    static sg_ui_menu menu;
+    static char text[8][160];
+    sg_flow_view view;
+    sg_ui_frame frame;
+    char where[64], what[96], name[64], got[320];
+    const char *ln = lang == SG_LANG_EN ? "en" : "tr";
+    int k;
+    for (k = 0; k < 2; k++) {
+      memset(&view, 0, sizeof view);
+      view.screen = k ? SG_SCREEN_PAIRING : SG_SCREEN_NO_NETWORK;
+      view.code = "ACDEFGHJ";
+      view.remaining_s = 599;
+      memset(&frame, 0, sizeof frame);
+      frame.view = &view;
+      frame.fingerprint = FP;
+      frame.lang = (sg_lang)lang;
+      frame.dev_mode = 1;
+      frame.no_network_hint = SG_T_NO_NETWORK_SETUP_HINT;
+      if (k) {
+        fill_menu(&menu, 4, (sg_lang)lang, text);
+        frame.menu = &menu;
+      }
+      sg_ui_draw(&frame);
+      (*drawn)++;
+      snprintf(name, sizeof name, "%s-device-%s", ln, k ? "setup" : "no-network");
+      snprintf(what, sizeof what, "%s", name);
+      if (sg_ui_overflowing(where, sizeof where)) {
+        printf("DOES NOT FIT %dx%d %s: %s\n", w, h, what, where);
+        faults++;
+      }
+      faults += round_checks(disp, what, w, h);
+      faults += whole_checks(disp, what, w, h);
+      faults += pixel_checks(disp, rgb, what, w, h);
+      faults += letter_checks(what, k ? "device-setup" : "device-no-network", w, h);
+      if (!k && (!sg_ui_text_of("body", got, sizeof got) || strcmp(got, sg_text_of((sg_lang)lang, SG_T_NO_NETWORK_SETUP_HINT)) != 0)) {
+        printf("THE NO-NETWORK SCREEN DOES NOT SAY HOW THIS BOARD GETS A NETWORK %dx%d %s: \"%s\"\n", w, h, what, got);
+        faults++;
+      }
+      if (k) {
+        lv_area_t qr, secret, whole, choice, banner, body;
+        lv_obj_t *code[1];
+        int32_t module = 0;
+        if (collect(sg_ui_root(), "qr", code, 1, 0) == 1) module = lv_obj_get_content_width(code[0]) / 33;
+        if (top_of("qr", &qr) < 0 || top_of("secret", &secret) < 0 || top_of("whole", &whole) < 0 || top_of("choice", &choice) < 0 ||
+            top_of("banner", &banner) < 0 || top_of("body", &body) < 0 || !(qr.y2 < secret.y1 && secret.y2 < whole.y1 && whole.y2 < body.y1 &&
+            body.y2 < choice.y1 && banner.y2 < choice.y1) || abs(2 * qr.x1 + lv_area_get_width(&qr) - w) > 1 ||
+            abs(2 * choice.x1 + lv_area_get_width(&choice) - w) > 1) {
+          printf("THE ROUND SETUP SCREEN IS NOT IN ITS ORDER %dx%d %s\n", w, h, what);
+          faults++;
+        }
+        if (module < ROUND_QR_MODULE_MIN) {
+          printf("THE ROUND SETUP CODE IS SMALL %dx%d %s: %d px a square\n", w, h, what, (int)module);
+          faults++;
+        }
+      }
+      if (write_frame(disp, rgb, dir, name, w, h)) faults++;
+    }
+  }
   return faults;
 }
 
@@ -665,6 +826,19 @@ static int check_view(lv_display_t *disp, const sg_view *v, sg_level level, cons
     failures++;
   }
   failures += round_checks(disp, what, w, h);
+  failures += pixel_checks(disp, rgb_now, what, w, h);
+  if (round_now) {
+    /* The level dot stands in the circle's upper left quarter (design, item 6). */
+    lv_obj_t *dot[1];
+    lv_area_t a;
+    if (collect(sg_ui_root(), "dot", dot, 1, 0) == 1) {
+      lv_obj_get_coords(dot[0], &a);
+      if (a.x2 >= w / 2 || a.y2 >= h / 2) {
+        printf("THE DOT IS NOT IN THE CIRCLE'S UPPER LEFT %dx%d %s: %d,%d-%d,%d\n", w, h, what, (int)a.x1, (int)a.y1, (int)a.x2, (int)a.y2);
+        failures++;
+      }
+    }
+  }
   for (i = 0; i < sizeof always / sizeof always[0]; i++) {
     if (!sg_ui_has(always[i])) {
       printf("A VIEW WITHOUT ITS %s %dx%d %s\n", always[i], w, h, what);
@@ -1117,7 +1291,7 @@ static int list_faults(lv_display_t *disp, const uint8_t *rgb, const sg_view *v,
     }
   }
   sg_view_draw(v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 300, 0, 3);
-  /* Measured against what is drawn in: the whole screen, or on a round display the square in its circle. */
+  /* Measured against what is drawn in: the whole screen, or on a round display the views' rectangle in its circle. */
   drawn = room_of();
   drawn_h = lv_area_get_height(&drawn);
   mid_x = drawn.x1 + lv_area_get_width(&drawn) / 2;
@@ -1646,6 +1820,7 @@ int main(int argc, char **argv) {
     uint8_t *rgb = calloc((size_t)(w * h), 3);
     lv_display_t *disp = sg_backend_headless(w, h, rgb);
     round_now = sizes[k][2];
+    rgb_now = rgb;
     sg_ui_set_round(round_now);
     if (!rgb || !disp || sg_ui_create(disp, ttf, ttf_len) != 0) { fprintf(stderr, "cannot make a %dx%d display\n", w, h); return 2; }
     if (round_now) {
@@ -1691,6 +1866,8 @@ int main(int argc, char **argv) {
           snprintf(what, sizeof what, "%s%s %s", lang == SG_LANG_EN ? "en" : "tr", dev ? " dev" : "", s->name);
           failures += round_checks(disp, what, w, h);
           failures += whole_checks(disp, what, w, h);
+          failures += pixel_checks(disp, rgb, what, w, h);
+          failures += letter_checks(what, s->name, w, h);
         }
         /* What must be whole is whole: the item line always ends in its time, the code and the fingerprint are
          * never cut, and a letter the font does not have is a question mark, not an empty box. */
@@ -1760,6 +1937,7 @@ int main(int argc, char **argv) {
         }
       }
     }
+    failures += round_device_checks(disp, rgb, w, h, argc > 1 ? argv[1] : NULL, &drawn);
     failures += view_checks(disp, rgb, w, h, argc > 1 ? argv[1] : NULL, &drawn);
     lvgl_said(w, h, last, "the views");
     failures += polish_checks(disp, rgb, w, h, &drawn);

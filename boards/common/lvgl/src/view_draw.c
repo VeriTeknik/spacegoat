@@ -541,8 +541,14 @@ static void build(const text_model *m, int density) {
   const int32_t fig_h = m->figure_count ? lh_body + lh_small : 0;
   /* The figures stand clear of the bar: half a label's height at least between them. */
   const int32_t fig_gap = (lh_small + 1) / 2 > gap ? (lh_small + 1) / 2 : gap;
-  /* The board's own lines take the top of the screen, a line each; everything else stands below them. */
-  const int32_t head = ((m->notices[0][0] ? 1 : 0) + (m->notices[1][0] ? 1 : 0)) * (lh_small + gap);
+  /* The board's own lines take the top of the screen, a line each; everything else stands below them. On a round
+   * display's narrower room each takes as many lines as it needs, so that it is never cut, and the smallest letters
+   * when the view has more to say. */
+  const lv_font_t *warn = sg_ui_is_round() && density ? sg_ui_font(1, SG_UI_FONT_TINY) : small;
+  const int32_t lh_warn = lv_font_get_line_height(warn);
+  const int notice_lines[2] = {!m->notices[0][0] ? 0 : sg_ui_is_round() ? lines_of(m->notices[0], warn, w - 2 * edge) : 1,
+                               !m->notices[1][0] ? 0 : sg_ui_is_round() ? lines_of(m->notices[1], warn, w - 2 * edge) : 1};
+  const int32_t head = (m->notices[0][0] ? notice_lines[0] * lh_warn + gap : 0) + (m->notices[1][0] ? notice_lines[1] * lh_warn + gap : 0);
   const int32_t top = edge + head + lh_small + gap, bottom = m->figure_count ? bar_y - fig_gap - fig_h - gap : bar_y - gap;
   /* The texts take a little over half the width: every sentence of the status fits on two lines of the line's letters
    * (or one size smaller) on the displays this board is made for, and the cloud keeps the rest. */
@@ -589,9 +595,9 @@ static void build(const text_model *m, int density) {
   /* The board's own lines, across the whole width, never cut: what they say is read whole or the layout gives way. */
   for (i = 0; i < 2; i++) {
     if (!m->notices[i][0]) continue;
-    obj = text(root, "notice", m->notices[i], small, SG_UI_COLOR_WARN, w - 2 * edge, 1);
+    obj = text(root, "notice", m->notices[i], warn, SG_UI_COLOR_WARN, w - 2 * edge, notice_lines[i]);
     lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_pos(obj, edge, edge + (int32_t)i * (lh_small + gap));
+    lv_obj_set_pos(obj, edge, edge + (!sg_ui_is_round() ? (int32_t)i * (lh_warn + gap) : i && m->notices[0][0] ? notice_lines[0] * lh_warn + gap : 0));
   }
 
   /* The texts, in the middle of the room on the left. */
@@ -826,8 +832,8 @@ static void place_marks(const sg_view *v, float t) {
   vd.shape_count = i;
 }
 
-/* A box of the root as it stands on the screen (they differ on a round display, where the root is the square in the
- * circle). */
+/* A box of the root as it stands on the screen (they differ on a round display, where the root is the views'
+ * rectangle in the circle). */
 static void on_screen(const box *b, int32_t out[4]) {
   lv_area_t at;
   lv_obj_get_coords(sg_ui_root(), &at);
@@ -986,8 +992,8 @@ static void draw_cloud(const sg_view *v, float t) {
   vd.last_t = t;
   vd.last_source = v->source;
   /* Only what changed is drawn again: outside every room the cloud has been in, the canvas stays black. The rooms are
-   * on the canvas; LVGL takes the area on the screen (they differ on a round display, where the canvas is the square
-   * in the circle). */
+   * on the canvas; LVGL takes the area on the screen (they differ on a round display, where the canvas is the views'
+   * rectangle in the circle). */
   {
     lv_area_t at;
     lv_obj_get_coords(vd.canvas, &at);
@@ -1002,8 +1008,9 @@ void sg_view_draw(const sg_view *v, sg_level status_level, const char *company, 
   char where[64];
   if (!v || !sg_ui_root()) return;
   if (!isfinite(t)) t = 0.0f;
-  describe(v, status_level, company, count, &m);
+  /* Taken first: on a round display the views' room is not the screens' (sg_ui_size). */
   taken = sg_ui_take(SG_UI_OWNER_VIEWS);
+  describe(v, status_level, company, count, &m);
   /* The canvas was another screen's meanwhile: no trail of what was drawn before it. */
   if (taken) vd.clear = 1;
   if (taken || !vd.have_shown || memcmp(&m, &vd.shown, sizeof m) != 0) {

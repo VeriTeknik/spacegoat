@@ -102,6 +102,7 @@ static const char *const tr[] = {
   [SG_T_VIEW_FIG_MONITORED] = "İzlenen",
   [SG_T_VIEW_FIG_REACHABLE] = "Ulaşılabilen",
   [SG_T_VIEW_FIG_UNREACHABLE] = "Ulaşılamayan",
+  [SG_T_NO_NETWORK_SETUP_HINT] = "Kurulum ağını açmak için ekrana 5 saniye basılı tutun.",
 };
 static const char *const en[] = {
   [SG_T_DEV_MODE] = "Development mode: storage not encrypted",
@@ -203,6 +204,7 @@ static const char *const en[] = {
   [SG_T_VIEW_FIG_MONITORED] = "Monitored",
   [SG_T_VIEW_FIG_REACHABLE] = "Reachable",
   [SG_T_VIEW_FIG_UNREACHABLE] = "Unreachable",
+  [SG_T_NO_NETWORK_SETUP_HINT] = "Hold the screen for 5 seconds to open the setup network.",
 };
 _Static_assert(sizeof tr / sizeof tr[0] == SG_T_COUNT, "a Turkish text is missing");
 _Static_assert(sizeof en / sizeof en[0] == SG_T_COUNT, "an English text is missing");
