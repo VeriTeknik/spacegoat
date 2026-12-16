@@ -18,6 +18,12 @@ CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
 # - the radio's and the IP stack's buffers, internal only when PSRAM is full.
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# That switch also raises two radio defaults (esp_wifi/Kconfig): the static receive buffers from 10 to 16, internal
+# and DMA capable at about 1.6 KB each, and the block-ack receive window from 6 to 16, for throughput. Both are held
+# at their earlier values, the ones the device ran with: a display that polls a hub needs no throughput, and the
+# Kconfig help asks for at least as many static buffers as the window is wide (10 >= 6).
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
+CONFIG_ESP_WIFI_RX_BA_WIN=6
 # - the secure channel's record buffers and certificate parsing (two channels can be open at once).
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 # - .bss marked for it: the IP stack's and the radio's own, and this board's large buffers (EXT_RAM_BSS_ATTR in

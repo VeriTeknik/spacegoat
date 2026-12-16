@@ -45,7 +45,9 @@ One network is saved.
 Internal memory is what runs out first: the radio, the setup network's web server, two secure channels and the draw buffers all need it.
 Everything that may live in the 8 MB of PSRAM goes there (`sdkconfig.defaults`): every C library allocation tries PSRAM first, the radio's, the IP stack's and mbedTLS's buffers go there, and so do the large buffers marked with `EXT_RAM_BSS_ATTR` and the screen layer's two statics (`main/linker.lf`).
 The two worker tasks have their stacks in PSRAM, so they must never reach the flash: every NVS read and write is the loop's or the setup task's, whose stacks stay internal.
-The draw buffers (`main/panel.c`) and the device identity (`app` in `main/app_main.c`) stay internal.
+The draw buffers (`main/panel.c`) and the radio's static receive buffers (held at 10) stay internal.
+The device identity's long-lived copy (`app` in `main/app_main.c`) stays internal too, but secrets do pass through PSRAM: each signed request runs `sg_sign_request` on a worker stack, so the expanded secret scalar and the nonce sit there until they are wiped, and the secure channels' keys, the pairing code, the Wi-Fi passwords the radio keeps and the setup network's password and QR text are there as well.
+RAM placement is not what protects the identity: flash encryption is off, so its seed is readable from NVS on the flash; the product image's protection is flash encryption together with NVS encryption.
 The log says internal free memory and its largest block at start, once a minute, and before and after each setup session, with the setup task's stack left.
 
 ## Tests
