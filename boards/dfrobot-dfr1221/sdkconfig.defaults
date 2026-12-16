@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The product image: its own partition table (partitions.csv). A development image on a device that keeps another
+# table adds sdkconfig.dev (README, "Development image").
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# 8 MB of octal PSRAM. LVGL's fonts and caches take memory from the C library's allocator, which reaches it.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# LVGL draws on this task, and a TrueType glyph is rasterised on its stack.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=20480
+CONFIG_FREERTOS_HZ=1000
+# Certificate validity dates are checked only with this on; without it an expired certificate is accepted.
+CONFIG_MBEDTLS_HAVE_TIME_DATE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+# The WiFi driver keeps no copy of the network name and password in its own storage (see ../esp-common/sg_esp/net.c).
+CONFIG_ESP_WIFI_NVS_ENABLED=n
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# The setup network names itself as the name server in its DHCP answers; the form is found through it.
+CONFIG_LWIP_DHCPS_ADD_DNS=y

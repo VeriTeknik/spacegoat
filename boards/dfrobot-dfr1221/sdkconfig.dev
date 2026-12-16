@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# A development image for a device whose bootloader, partition table and NVS stay as they are: only its first
+# application slot (0x10000) is written. Only fills a new sdkconfig: build it in its own directory and check the result
+# before writing (README, "Development image").
+# The device's own table, entry for entry; the product table (partitions.csv) is never written to it.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-dev.csv"
+# What the device's bootloader and its own application were built with (the image header: DIO, 80 MHz, 16 MB).
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+# Never erase NVS: the device keeps another program's settings there, beside this firmware's own namespace.
+CONFIG_SG_DEV_KEEP_NVS=y

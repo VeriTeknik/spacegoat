@@ -1,0 +1,85 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# DFRobot DFR1221
+
+The display device firmware for the DFRobot DFR1221 (ESP32-S3, 16 MB flash, 8 MB octal PSRAM, a 360x360 round touch screen).
+It is the thin layer around [`core/`](../../core/), as the [CoreS3 board](../m5stack-cores3/) is: storage, network, clock and the HTTPS client are the shared ESP32 platform layer ([`sg_esp`](../esp-common/sg_esp/), with the core as [`sg_core`](../esp-common/sg_core/)), and the screens are the ones every LVGL board shares ([`common/lvgl`](../common/lvgl/)), drawn in round mode: everything stands in the square inside the circle.
+
+> **Status: development, first step.**
+> It brings up the panel, LVGL and the touch controller, draws the shared "starting" screen and writes `touch x y` to the console while a finger is on the glass.
+> It does not pair and does not talk to a hub service yet.
+
+## Wiring
+
+| Part | Pins |
+|---|---|
+| Panel, ST77916 on QSPI (SPI2, 40 MHz, 32-bit commands) | SCLK 9, D0-D3 11-14, CS 10, RESET 47 |
+| Backlight, active high, PWM | 15 |
+| Touch, CST816 family, I2C address 0x15, 100 kHz | SDA 7, SCL 8, RESET 40, IRQ 41 (not used: the loop polls) |
+
+The panel takes RGB565 with the high byte first, colours inverted, MADCTL 0.
+Its init sequence is our own file, `main/panel_init_table.h`, converted from Arduino_GFX (see "Third-party code"): the default sequence of the `esp_lcd_st77916` driver draws this glass skewed and without its lower half.
+Touch is read from register 0x02, five bytes: the number of fingers, then X and Y, 12 bits each, in panel pixels.
+
+## Partition tables
+
+| File | Used by | Layout |
+|---|---|---|
+| `partitions.csv` | The product image (`sdkconfig.defaults`) | As the CoreS3: `nvs` 0x9000 24K, `nvs_keys` 0xf000 4K, `otadata` 0x10000 8K, `phy_init` 0x12000 4K, `ota_0` 0x20000 6M, `ota_1` 0x620000 6M |
+| `partitions-dev.csv` | The development image (`sdkconfig.dev`) | The development device's own table, entry for entry: `nvs` 0x9000 20K, `otadata` 0xe000 8K, `app0` 0x10000 3584K, `app1` 0x390000 3584K, `spiffs` 0x710000 5M, `model` 0xc10000 3968K, `coredump` 0xff0000 64K |
+
+The development image runs on a device that keeps its own bootloader, partition table and NVS: only its first application slot, `app0` at 0x10000, is written.
+`partitions-dev.csv` exists so that the image is checked against that slot (it must stay under 3584K) and so that the build's table, decoded with `gen_esp32part.py`, can be compared with the one read from the device.
+It is never written to the device.
+
+## Build
+
+ESP-IDF v5.5.6 (pinned in `main/idf_component.yml`, with `espressif/esp_lcd_st77916` 2.0.2).
+LVGL is downloaded when the project is configured, as the archive of the commit every LVGL board builds, and checked against its digest (`components/lvgl/CMakeLists.txt`, [`common/lvgl/cmake/lvgl-pin.cmake`](../common/lvgl/cmake/lvgl-pin.cmake)).
+
+`CONFIG_SG_HUB_URL` has no default and the build stops without it (as on the CoreS3).
+Keep it in an ignored file, e.g. `sdkconfig.prod.local` (every `*.local` here is ignored):
+
+```sh
+printf 'CONFIG_SG_HUB_URL="https://veriteknik.com"\n' > sdkconfig.prod.local
+```
+
+The product image, with its own partition table:
+
+```sh
+. $IDF_PATH/export.sh
+idf.py -B build-prod -D SDKCONFIG=build-prod/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.prod.local" build
+```
+
+### Development image
+
+`sdkconfig.dev` selects `partitions-dev.csv`, the flash settings of the device's own bootloader and application (DIO, 80 MHz, 16 MB), and `SG_DEV_KEEP_NVS`: the firmware opens its own NVS namespace beside whatever else the partition holds and never erases the partition.
+A partition it cannot read without erasing it stops the device with a storage fault ("storage cannot be read without erasing it, and this build keeps NVS (SG_DEV_KEEP_NVS): stopped" on the console); one it can read is opened ("store opened, NVS kept").
+
+Build it in its own build directory and sdkconfig, and check the result before writing anything:
+
+```sh
+idf.py -B build-dev -D SDKCONFIG=build-dev/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.dev;sdkconfig.prod.local" build
+grep -qx 'CONFIG_SG_DEV_KEEP_NVS=y' build-dev/sdkconfig && grep -qx 'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-dev.csv"' build-dev/sdkconfig && echo keep-nvs on, device table
+```
+
+A fragment only fills an sdkconfig that does not exist yet: added to a build directory whose sdkconfig was already written, it changes nothing, and the option stays off.
+Do not write the image when the check prints nothing.
+
+### Writing only the application slot
+
+**Never use `idf.py flash` for the development image**: it writes the bootloader, the partition table and the OTA data as well.
+Write the application alone, at 0x10000, after the device's backups have been checked against their digests:
+
+```sh
+esptool --chip esp32s3 --port <port> write-flash 0x10000 build-dev/spacegoat_dfr1221.bin
+```
+
+The device's OTA data selects `app0`, so it starts the new image; writing its own application back to 0x10000 restores it.
+
+## Third-party code
+
+| Part | Where | Version | Licence |
+|---|---|---|---|
+| Arduino_GFX, the `st77916_150_init_operations` table | `main/panel_init_table.h`, converted to the driver's command list (only the form changed; the file says how) | `src/display/Arduino_ST77916.h` at commit `6c7e342f44273a3c9a3adc853a87b476effda6e2` | BSD (the full notice is in the file) |
+| `espressif/esp_lcd_st77916` | fetched by the component manager (`main/idf_component.yml`, `dependencies.lock`) | 2.0.2 | Apache-2.0 |
+| LVGL and the fonts | [`common/lvgl/README.md`](../common/lvgl/README.md) | | |

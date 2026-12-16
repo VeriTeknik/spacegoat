@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* The 360x360 round panel (ST77916 on QSPI) as an LVGL display, and its backlight. */
+#ifndef SG_PANEL_H
+#define SG_PANEL_H
+#include <stdint.h>
+
+#include "lvgl.h"
+
+#define SG_PANEL_SIDE 360
+
+/* Brings up the bus, the panel and an LVGL display of SG_PANEL_SIDE square, RGB565. LVGL draws into two partial
+ * buffers of SG_PANEL_SIDE x 36 lines in internal DMA memory; the bytes are swapped for the panel in the flush. The
+ * backlight stays off until the first frame has been sent whole. lv_init must have been called. Stops the program
+ * (ESP_ERROR_CHECK) when the panel cannot be brought up: without it there is nothing to show a fault on. */
+lv_display_t *sg_panel_start(void);
+/* 0 (off) to 255. Before the first frame only remembered, and set when the frame is on the panel. */
+void sg_panel_backlight(uint8_t level);
+#endif

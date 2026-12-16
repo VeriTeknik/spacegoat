@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+menu "SpaceGoat DFR1221"
+
+# The hub origin, the time server and storage's options are the shared platform's: boards/esp-common/sg_esp/Kconfig.
+
+config SG_BACKLIGHT_LEVEL
+    int "Backlight level (1 to 255)"
+    range 1 255
+    default 155
+    help
+        The panel's backlight while the screen is on (PWM duty out of 255).
+
+endmenu

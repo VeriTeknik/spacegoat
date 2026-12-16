@@ -1,0 +1,73 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+#include "touch.h"
+
+#include "driver/gpio.h"
+#include "driver/i2c_master.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+/* The board's wiring (boards/dfrobot-dfr1221/README.md). The interrupt line (41) is not used: the loop polls. */
+#define PIN_SDA 7
+#define PIN_SCL 8
+#define PIN_RESET 40
+#define ADDRESS 0x15
+#define BUS_HZ 100000
+#define TIMEOUT_MS 20
+#define SIDE 360
+
+/* The first of the registers read together: the number of fingers, then X and Y, 12 bits each. */
+#define REG_FINGERS 0x02
+
+static i2c_master_dev_handle_t dev;
+
+esp_err_t sg_touch_start(void) {
+  const gpio_config_t reset = {.pin_bit_mask = 1ULL << PIN_RESET, .mode = GPIO_MODE_OUTPUT};
+  esp_err_t err = gpio_config(&reset);
+  if (err != ESP_OK) return err;
+  gpio_set_level(PIN_RESET, 0);
+  vTaskDelay(pdMS_TO_TICKS(10));
+  gpio_set_level(PIN_RESET, 1);
+  vTaskDelay(pdMS_TO_TICKS(50));
+
+  const i2c_master_bus_config_t bus_config = {
+      .i2c_port = I2C_NUM_0,
+      .sda_io_num = PIN_SDA,
+      .scl_io_num = PIN_SCL,
+      .clk_source = I2C_CLK_SRC_DEFAULT,
+      .glitch_ignore_cnt = 7,
+      .flags.enable_internal_pullup = true,
+  };
+  i2c_master_bus_handle_t bus;
+  err = i2c_new_master_bus(&bus_config, &bus);
+  if (err != ESP_OK) return err;
+  const i2c_device_config_t dev_config = {
+      .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+      .device_address = ADDRESS,
+      .scl_speed_hz = BUS_HZ,
+  };
+  err = i2c_master_bus_add_device(bus, &dev_config, &dev);
+  if (err != ESP_OK) return err;
+  /* The controller sleeps when nothing touches it and does not answer then; the driver would log every such poll as
+   * an error. The caller sees each failed reading in the return value. */
+  esp_log_level_set("i2c.master", ESP_LOG_NONE);
+  return ESP_OK;
+}
+
+bool sg_touch_read(bool *down, int32_t *x, int32_t *y) {
+  const uint8_t reg = REG_FINGERS;
+  uint8_t b[5];
+  int32_t px, py;
+  if (!dev || i2c_master_transmit_receive(dev, &reg, 1, b, sizeof b, TIMEOUT_MS) != ESP_OK) return false;
+  if ((b[0] & 0x0F) == 0) {
+    *down = false;
+    return true;
+  }
+  px = ((b[1] & 0x0F) << 8) | b[2];
+  py = ((b[3] & 0x0F) << 8) | b[4];
+  if (px >= SIDE || py >= SIDE) return false;
+  *down = true;
+  *x = px;
+  *y = py;
+  return true;
+}

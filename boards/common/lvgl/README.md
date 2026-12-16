@@ -2,7 +2,7 @@
 
 | Part | Where | Version | Licence |
 |---|---|---|---|
-| LVGL | fetched when a board is configured (`boards/linux/CMakeLists.txt`): the archive of one commit, checked against its SHA-256 | v9.6.0, commit `80ca777e37a2b176770726a02e07a6fb79ef0b39` | MIT |
+| LVGL | fetched when a board is configured (`boards/linux/CMakeLists.txt`, `boards/dfrobot-dfr1221/components/lvgl/CMakeLists.txt`): the archive of one commit, checked against its SHA-256 (both in `cmake/lvgl-pin.cmake`) | v9.6.0, commit `80ca777e37a2b176770726a02e07a6fb79ef0b39` | MIT |
 | IBM Plex Sans | `fonts/IBMPlexSans.ttf` (`fonts/SHA256SUMS`) | as published by IBM | SIL Open Font License 1.1 (`fonts/OFL.txt`) |
 | Space Grotesk Medium, a subset | `fonts/SpaceGrotesk-Medium-subset.ttf` (`fonts/SHA256SUMS`) | 2.000, `fonts/ttf/static/SpaceGrotesk-Medium.ttf` of the Space Grotesk project, subset as below | SIL Open Font License 1.1 (`fonts/SpaceGrotesk-OFL.txt`) |
 
