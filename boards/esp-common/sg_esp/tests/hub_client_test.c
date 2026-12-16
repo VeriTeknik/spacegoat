@@ -16,6 +16,7 @@
 
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "esp_timer.h"
 #include "hub_client.h"
 #include "net.h"
 
@@ -42,6 +43,7 @@ static struct {
   size_t fail_after; /* a read error once this many body bytes went out; (size_t)-1: none */
   int cut_short;     /* the connection closes before the whole body arrived */
   const char *retry_after;
+  int64_t headers_us, read_us; /* how long the headers and each read take on the fake clock */
   /* record */
   int inits, opens, cleanups;
   char url[512];
@@ -51,6 +53,8 @@ static struct {
   char principal[64], key_id[32], timestamp[32], signature[100];
   int content_type;
   size_t sent;
+  int set_timeouts, reads;
+  int over_budget;        /* a timeout set past what was left of the views budget */
   esp_http_client_event_t ev;
   http_event_handle_cb handler;
   void *user_data;
@@ -58,12 +62,17 @@ static struct {
 
 static struct sg_test_http_client { int unused; } the_client;
 
+/* The fake monotonic clock: it starts at 0 with every script and moves only when the stand-in client says so. */
+static int64_t now_us;
+int64_t esp_timer_get_time(void) { return now_us; }
+
 static void script(int status, const char *body, size_t len) {
   memset(&http, 0, sizeof http);
   http.status = status;
   http.body = body;
   http.body_len = len;
   http.fail_after = (size_t)-1;
+  now_us = 0;
 }
 
 esp_err_t esp_crt_bundle_attach(void *conf) { (void)conf; return ESP_OK; }
@@ -90,6 +99,14 @@ esp_err_t esp_http_client_set_header(esp_http_client_handle_t client, const char
   return ESP_OK;
 }
 
+esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t client, int timeout_ms) {
+  int64_t left_ms = (int64_t)SG_HUBVIEWS_TIMEOUT_S * 1000 - now_us / 1000;
+  (void)client;
+  http.set_timeouts++;
+  if (timeout_ms <= 0 || timeout_ms > left_ms + 1) http.over_budget++;
+  return ESP_OK;
+}
+
 esp_err_t esp_http_client_open(esp_http_client_handle_t client, int write_len) {
   (void)client;
   http.opens++;
@@ -111,12 +128,15 @@ int64_t esp_http_client_fetch_headers(esp_http_client_handle_t client) {
     http.ev.header_value = (char *)http.retry_after;
     http.handler(&http.ev);
   }
+  now_us += http.headers_us;
   return (int64_t)http.body_len;
 }
 
 int esp_http_client_read(esp_http_client_handle_t client, char *buffer, int len) {
   size_t left, n;
   (void)client;
+  http.reads++;
+  now_us += http.read_us;
   if (http.sent >= http.fail_after) return -1;
   left = (http.cut_short ? http.body_len / 2 : http.body_len) - http.sent;
   n = left < (size_t)len ? left : (size_t)len;
@@ -155,7 +175,7 @@ static char buf[SG_HUB_VIEWS_BUF];
 
 /* The signature the request carried is the one the core makes of GET `path` with the empty body, the device's
  * principal and the timestamp it was sent with: the canonical string of the status request, on the views path. */
-static void check_signed(const char *path) {
+static void check_signed(const char *path, int timeout_ms) {
   char principal[SG_DEVICE_PRINCIPAL_LEN + 1], expect[87];
   CHECK(sg_device_principal(DEVICE_ID, principal) == 0);
   CHECK(strcmp(http.principal, principal) == 0);
@@ -166,7 +186,7 @@ static void check_signed(const char *path) {
   CHECK(http.method == HTTP_METHOD_GET);
   CHECK(http.write_len == 0 && !http.content_type);
   CHECK(http.redirects_off && !http.keep_alive);
-  CHECK(http.timeout_ms == 10000); /* sg_hub_status's limit */
+  CHECK(http.timeout_ms == timeout_ms);
   CHECK(http.inits == http.cleanups);
 }
 
@@ -203,12 +223,12 @@ int main(void) {
   CHECK(r.http_status == 200);
   CHECK(r.body == buf && r.body_len == sizeof BODY_V1 - 1 && memcmp(r.body, BODY_V1, r.body_len) == 0);
   CHECK(strcmp(http.url, HUB SG_HUBVIEWS_PATH "tr") == 0);
-  check_signed(SG_HUBVIEWS_PATH "tr");
+  check_signed(SG_HUBVIEWS_PATH "tr", SG_HUBVIEWS_TIMEOUT_S * 1000);
   memset(&held, 0, sizeof held);
   CHECK(sg_hubviews_parse(r.body, r.body_len, &held) == SG_HUBVIEWS_OK);
   views(SG_HUBVIEWS_PATH "en", &r);
   CHECK(strcmp(http.url, HUB SG_HUBVIEWS_PATH "en") == 0);
-  check_signed(SG_HUBVIEWS_PATH "en");
+  check_signed(SG_HUBVIEWS_PATH "en", SG_HUBVIEWS_TIMEOUT_S * 1000);
 
   /* Every status the hub service answers is passed on as it is, with what came with it; the core reads it. */
   for (i = 0; i < sizeof statuses / sizeof statuses[0]; i++) {
@@ -266,6 +286,34 @@ int main(void) {
     }
   }
 
+  /* The whole exchange ends within SG_HUBVIEWS_TIMEOUT_S. Within it, an answer is taken, and no step is given more
+   * time than is left. */
+  big = padded_body(2000);
+  script(200, big, 2000);
+  http.headers_us = 1000000;
+  http.read_us = 900000; /* 3 reads of 700 bytes and the one that sees the end: 4.6 s in all */
+  views(SG_HUBVIEWS_PATH "tr", &r);
+  CHECK(r.http_status == 200 && r.body_len == 2000);
+  CHECK(http.set_timeouts > 0 && http.over_budget == 0);
+  /* Reads that carry it past the budget: no answer, and nothing of the body is kept. */
+  script(200, big, 2000);
+  http.read_us = 2000000;
+  views(SG_HUBVIEWS_PATH "tr", &r);
+  CHECK(r.http_status == 0 && r.body == NULL && r.body_len == 0);
+  CHECK(http.reads <= 3 && http.over_budget == 0 && http.inits == http.cleanups);
+  for (i = 0; i < sizeof buf; i++) CHECK(buf[i] == 0);
+  /* The last read ends past the budget, though it brought the whole body: still no answer. */
+  script(200, BODY_V1, sizeof BODY_V1 - 1);
+  http.read_us = 3000000;
+  views(SG_HUBVIEWS_PATH "tr", &r);
+  CHECK(r.http_status == 0 && r.body == NULL && r.body_len == 0);
+  /* Headers that arrive past the budget: no read is made. */
+  script(200, BODY_V1, sizeof BODY_V1 - 1);
+  http.headers_us = 6000000;
+  views(SG_HUBVIEWS_PATH "tr", &r);
+  CHECK(r.http_status == 0 && r.body == NULL && http.reads == 0);
+  free(big);
+
   /* Nothing is sent for a path that is not a views path, one too long to send whole, or a device id that is not one. */
   {
     char long_path[SG_HUB_VIEWS_PATH_MAX + 2];
@@ -308,7 +356,8 @@ int main(void) {
     CHECK(s.transport == SG_TRANSPORT_OK && s.http_status == 429 && s.retry_after_s == 42);
     CHECK(s.body == status_buf && s.body_len == 2);
     CHECK(strcmp(http.url, HUB SG_STATUS_PATH) == 0);
-    check_signed(SG_STATUS_PATH);
+    check_signed(SG_STATUS_PATH, 10000); /* its own per-operation limit, unchanged */
+    CHECK(http.set_timeouts == 0);       /* and no budget */
     big = malloc(SG_STATUS_BODY_MAX + 10);
     memset(big, ' ', SG_STATUS_BODY_MAX + 10);
     script(200, big, SG_STATUS_BODY_MAX + 10);
