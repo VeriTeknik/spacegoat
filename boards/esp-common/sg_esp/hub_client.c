@@ -181,3 +181,24 @@ void sg_hub_status(const sg_identity *id, const char *device_id, sg_status_reply
   reply->body_len = result.received;
   reply->retry_after_s = result.retry_after_s;
 }
+
+void sg_hub_views(const sg_identity *id, const char *device_id, const char *path, sg_hubviews_reply *reply, char *body_buf) {
+  char principal[SG_DEVICE_PRINCIPAL_LEN + 1];
+  char url[sizeof CONFIG_SG_HUB_URL + SG_HUB_VIEWS_PATH_MAX];
+  exchange_result result;
+  int n;
+
+  memset(reply, 0, sizeof *reply);
+  body_buf[0] = 0;
+  if (!path || strncmp(path, SG_HUBVIEWS_PATH, sizeof SG_HUBVIEWS_PATH - 1) != 0 || strlen(path) > SG_HUB_VIEWS_PATH_MAX ||
+      sg_device_principal(device_id, principal) != 0)
+    return;
+  /* The URL names the path that is signed, whole: one cut short would name another resource. */
+  n = snprintf(url, sizeof url, "%s%s", CONFIG_SG_HUB_URL, path);
+  if (n < 0 || (size_t)n >= sizeof url) return;
+  exchange(id, "views", HTTP_METHOD_GET, "GET", path, url, principal, NULL, 0, body_buf, SG_HUBVIEWS_BODY_MAX, &result);
+  if (result.transport != SG_TRANSPORT_OK) return;
+  reply->http_status = result.http_status;
+  reply->body = body_buf;
+  reply->body_len = result.received;
+}

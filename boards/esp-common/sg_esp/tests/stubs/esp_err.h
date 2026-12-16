@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Host stand-in for ESP-IDF's esp_err.h: only what storage.c uses, with ESP-IDF's values. */
+/* Host stand-in for ESP-IDF's esp_err.h: only what storage.c and hub_client.c use, with ESP-IDF's values. */
 #ifndef SG_TEST_ESP_ERR_H
 #define SG_TEST_ESP_ERR_H
 typedef int esp_err_t;

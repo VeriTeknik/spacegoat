@@ -139,6 +139,13 @@ jobs:
           /tmp/storage_test
           cc -Wall -Wextra -Werror -DCONFIG_SG_DEV_KEEP_NVS=1 -I tests/stubs -I . tests/storage_keep_nvs_test.c storage.c -o /tmp/storage_keep_nvs_test
           /tmp/storage_keep_nvs_test
+      - name: The views request is signed as the status request, passes every status on and refuses a body past its bound
+        working-directory: boards/esp-common/sg_esp
+        shell: bash
+        run: |
+          set -eu
+          cc -Wall -Wextra -Werror -DCONFIG_SG_HUB_URL='"https://hub.example.invalid"' -I tests/stubs -I . -I ../../../core/include -I ../../../core/third_party/monocypher tests/hub_client_test.c hub_client.c ../../../core/src/*.c ../../../core/third_party/monocypher/monocypher.c ../../../core/third_party/monocypher/monocypher-ed25519.c -lm -o /tmp/hub_client_test
+          /tmp/hub_client_test
       - name: Build
         working-directory: boards/m5stack-cores3
         shell: bash
