@@ -2,6 +2,7 @@
 
 The display device firmware for the M5Stack CoreS3 (ESP32-S3, 16 MB flash, 320x240 touch screen, speaker).
 It is the thin layer around [`core/`](../../core/): storage, network, clock, the HTTPS client, the screen and the setup network.
+Storage, network, clock, the HTTPS client and the setup network are the shared ESP32 platform layer, the [`sg_esp`](../esp-common/sg_esp/) component; this directory keeps the board's loop (`main/app_main.c`) and its screen.
 Which screen is shown, what a button on it means and what is stored when are the core's (`sg_flow`, [`spec/device.md`](../../spec/device.md) section 8), the same code the Linux board follows; what is this board's own is the setup network behind the 5-second hold.
 The contract is [`spec/device.md`](../../spec/device.md).
 
@@ -32,8 +33,17 @@ The device talks to that one origin, verifies its certificate against the built-
 | `SG_SECURE_STORAGE` | Encrypts stored secrets. **Burns an eFuse key block; cannot be undone.** Off by default; see below |
 | `SG_DEV_EXTRA_CA` | Development: trust one CA file instead of the built-in roots, for a test hub on your machine |
 | `SG_DEV_WIFI_SSID`, `SG_DEV_WIFI_PASSWORD` | Development: a network to join when none is saved. The values end up in the image |
+| `SG_DEV_KEEP_NVS` | Development: never erase NVS. A partition the firmware cannot read stops the device with a storage fault instead of being erased, and reset is refused with the same fault |
 
+`SG_DEV_WIFI_SSID` and `SG_DEV_WIFI_PASSWORD` are this board's (`main/Kconfig.projbuild`); the others are the shared component's ([`sg_esp/Kconfig`](../esp-common/sg_esp/Kconfig)).
+A relative `SG_DEV_EXTRA_CA` path is read from this directory.
 Any development option, and `SG_SECURE_STORAGE` being off, puts an orange banner on every screen: "Development mode: storage not encrypted".
+
+For a device whose key and pairing must survive every flash, add the `sdkconfig.keepnvs` fragment:
+
+```sh
+idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.local;sdkconfig.keepnvs" build
+```
 
 ## What it stores
 
@@ -92,7 +102,7 @@ If the erase fails the device says so and does not restart.
 - The setup network's password is on the screen, a new one each time setup opens. Someone who can see the screen and is in range during the 15 minutes can make the device join a network of their choosing. The device still talks only to its hub service, over verified TLS, and pairing still needs the fingerprint to be confirmed.
 - A 401 does not say why: a revoked key and a wrong clock look the same.
 - There is no software update yet. The partition table already has two application slots for it.
-- An NVS partition that is full, or in a newer format than this firmware reads, is erased at start: the device starts as a new device with a new key, and its old pairing stays on the hub until a member revokes it in the panel.
+- An NVS partition that is full, or in a newer format than this firmware reads, is erased at start: the device starts as a new device with a new key, and its old pairing stays on the hub until a member revokes it in the panel. A build with `SG_DEV_KEEP_NVS` stops with a storage fault instead and erases nothing.
 - When the network is changed through the setup form, the bytes of the old password stay in the flash page until the storage recycles it. Reset erases the whole partition and leaves nothing.
 - Reset erases the key on its own first, then the whole partition. A power cut during the partition erase leaves the pages it had not reached: the device starts as a new device with a new key and erases the old pairing values before it makes the key, but the saved network and the language can still be there, and the old bytes stay readable to someone who dumps the flash until those pages are recycled. Reviewed in code, not exercised on a board.
 - The setup network does not send DHCP option 114. It was tried: with a plain page address in it an iPhone (iOS 18) did not open the form at all, because that option must name an HTTPS service that answers in a set JSON form (RFC 8908), which a device without a certificate cannot offer. Phones find the form through their own connectivity probe, which is answered at once.

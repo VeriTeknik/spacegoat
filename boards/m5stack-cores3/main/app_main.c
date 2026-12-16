@@ -169,7 +169,11 @@ static bool setup_password(char out[SG_SETUP_PASS_LEN + 1]) {
 static void reset_device(void) {
   /* "Erased" is said only when it was: a failed erase stops here. If the key had gone by then, the next start
    * finishes the wipe; if it had not, nothing was touched. */
-  if (sg_store_wipe() != ESP_OK) halt(SG_T_STORAGE_FAULT);
+  esp_err_t err = sg_store_wipe();
+#if defined(CONFIG_SG_DEV_KEEP_NVS)
+  if (err == ESP_ERR_NOT_ALLOWED) ESP_LOGE(TAG, "reset refused: this build keeps NVS (SG_DEV_KEEP_NVS)");
+#endif
+  if (err != ESP_OK) halt(SG_T_STORAGE_FAULT);
   esp_restart();
 }
 
@@ -429,15 +433,20 @@ void app_main(void) {
   int code_len, device_len, confirmed_len;
   sg_lang lang = SG_LANG_TR;
   bool dev_mode, storage_ok;
+  esp_err_t store_err;
 
-  storage_ok = sg_store_init() == ESP_OK;
+  store_err = sg_store_init();
+  storage_ok = store_err == ESP_OK;
   if (storage_ok && sg_store_get(SG_KEY_LANG, lang_text, sizeof lang_text) > 0 && strcmp(lang_text, "en") == 0) lang = SG_LANG_EN;
   dev_mode = !sg_store_is_secure();
-#if defined(CONFIG_SG_DEV_EXTRA_CA) || defined(CONFIG_SG_DEV_WIFI_SSID)
+#if defined(CONFIG_SG_DEV_EXTRA_CA) || defined(CONFIG_SG_DEV_WIFI_SSID) || defined(CONFIG_SG_DEV_KEEP_NVS)
   dev_mode = true;
 #endif
   sg_ui_init(dev_mode, lang);
   if (dev_mode) ESP_LOGW(TAG, "development mode: stored secrets are not encrypted");
+#if defined(CONFIG_SG_DEV_KEEP_NVS)
+  if (store_err == ESP_ERR_INVALID_STATE) ESP_LOGE(TAG, "storage cannot be read without erasing it, and this build keeps NVS (SG_DEV_KEEP_NVS)");
+#endif
   if (!storage_ok) halt(SG_T_STORAGE_FAULT);
   sg_ui_message(SG_T_STARTING, SG_T_COUNT);
 

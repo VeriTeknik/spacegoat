@@ -17,6 +17,8 @@ typedef enum { SG_KEY_SEED, SG_KEY_DEVICE_ID, SG_KEY_CODE,
 #define SG_STORE_ABSENT (-1)
 #define SG_STORE_FAULT (-2)
 
+/* Opens the partition. One this firmware cannot read (full, or in a newer format) is erased and opened empty: the
+ * device starts as a new one. With CONFIG_SG_DEV_KEEP_NVS it is left as it is and ESP_ERR_INVALID_STATE returned. */
 esp_err_t sg_store_init(void);
 /* True when stored secrets are known to be encrypted at rest. False: development mode, said on every screen. Always
  * false for now: SG_SECURE_STORAGE has not been exercised on a board (see the board README). */
@@ -28,6 +30,7 @@ int sg_store_get(sg_store_key key, void *out, size_t cap);
 esp_err_t sg_store_set(sg_store_key key, const void *value, size_t len);
 esp_err_t sg_store_erase(sg_store_key key);
 /* Erases everything: key, code, device id, networks. The key goes first, so that a wipe cut short leaves no key and
- * the next start, as a new device, finishes it. The device restarts as a new one. */
+ * the next start, as a new device, finishes it. The device restarts as a new one. With CONFIG_SG_DEV_KEEP_NVS nothing
+ * is touched and ESP_ERR_NOT_ALLOWED returned. */
 esp_err_t sg_store_wipe(void);
 #endif

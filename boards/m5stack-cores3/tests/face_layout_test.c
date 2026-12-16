@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * Host check of where the face is drawn (main/face_layout.c), over every face the core makes in a minute of 10 ms
- * steps: nothing lands off the screen or outside the band, every pixel of the band is painted exactly once, every lit
- * dot is drawn whole, the two eyes never meet, and the band and the texts of the status screen do not overlap.
+ * Host check of where the face is drawn (../esp-common/sg_esp/face_layout.c), over every face the core makes in a
+ * minute of 10 ms steps: nothing lands off the screen or outside the band, every pixel of the band is painted exactly
+ * once, every lit dot is drawn whole, the two eyes never meet, and the band and the texts of the status screen do not
+ * overlap.
  * Build: see the CI job, or
- *   cc -I main -I ../../core/include tests/face_layout_test.c main/face_layout.c ../../core/src/sg_face.c \
+ *   cc -I main -I ../esp-common/sg_esp -I ../../core/include tests/face_layout_test.c \
+ *      ../esp-common/sg_esp/face_layout.c ../../core/src/sg_face.c \
  *      main/third_party/u8g2_fonts/sg_fonts.c -lm -o /tmp/flt && /tmp/flt
  */
 #include <stdio.h>
