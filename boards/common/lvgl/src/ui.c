@@ -47,6 +47,7 @@ typedef struct {
   int is_card, bar;
   /* The menu. */
   int is_menu, menu_count, menu_focus, menu_big;
+  unsigned menu_whole; /* the lines never broken across lines */
   char menu_items[SG_UI_MENU_ITEMS][TEXT_MAX];
   char menu_qr[TEXT_MAX];
   char badge[TEXT_MAX]; /* "cards from the network are on" */
@@ -219,6 +220,7 @@ static void describe(const sg_ui_frame *fr, model *m) {
     put(m->title, fr->menu->title);
     for (i = 0; i < SG_UI_MENU_LINES && i < LINES; i++) if (fr->menu->lines[i]) put(m->body[i], fr->menu->lines[i]);
     m->menu_big = fr->menu->big_line;
+    m->menu_whole = fr->menu->whole_lines;
     m->menu_count = fr->menu->count > SG_UI_MENU_ITEMS ? SG_UI_MENU_ITEMS : fr->menu->count;
     for (i = 0; i < m->menu_count; i++) put(m->menu_items[i], fr->menu->items[i]);
     m->menu_focus = fr->menu->focus;
@@ -535,6 +537,22 @@ static int fits(const char **where) {
   return fits_in(ui.root, &room, where);
 }
 
+/* Whether every line of a menu that is never broken (and its big line) stands on one line beside the code in `row`:
+ * the room the row leaves the code, against the line as wide as its font draws it. */
+static int whole_beside(const model *m, lv_obj_t *row, lv_obj_t *code, const lv_font_t *font, const lv_font_t *big) {
+  int32_t room;
+  int i;
+  lv_obj_update_layout(ui.root);
+  room = lv_obj_get_content_width(row) - lv_obj_get_width(code) - lv_obj_get_style_pad_column(row, 0);
+  for (i = 0; i < SG_UI_MENU_LINES; i++) {
+    lv_point_t size;
+    if (!m->body[i][0] || (i != m->menu_big && !(m->menu_whole & (1u << i)))) continue;
+    lv_text_get_size(&size, m->body[i], i == m->menu_big ? big : font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    if (size.x > room) return 0;
+  }
+  return 1;
+}
+
 /* `density` 0: the usual sizes; 1: smaller letters; 2: smaller letters, a smaller code, and a name cut to what fits. */
 static void build(const model *m, int density) {
   const int d = density ? 1 : 0;
@@ -589,11 +607,19 @@ static void build(const model *m, int density) {
       lv_obj_set_flex_flow(lines, LV_FLEX_FLOW_COLUMN);
       lv_obj_set_flex_align(lines, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
       lv_obj_set_style_pad_row(lines, px(density ? 2 : 4), 0);
+      if (!whole_beside(m, row, code, density ? small : body, title)) {
+        /* A line that is never broken does not fit beside the code (a small display): the lines go below it, across
+         * the whole width. */
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(row, px(density ? 2 : 4), 0);
+        lv_obj_set_flex_grow(lines, 0);
+        lv_obj_set_width(lines, lv_pct(100));
+      }
     }
     for (i = 0; i < SG_UI_MENU_LINES; i++) {
       if (!m->body[i][0]) continue;
       /* A secret to be read off the screen is large and never cut; the rest is small print. */
-      text(lines, i == m->menu_big ? "secret" : "body", m->body[i], i == m->menu_big ? title : (density ? small : body),
+      text(lines, i == m->menu_big ? "secret" : m->menu_whole & (1u << i) ? "whole" : "body", m->body[i], i == m->menu_big ? title : (density ? small : body),
            i == m->menu_big ? COLOR_TEXT : COLOR_DIM);
     }
     gap = lv_obj_create(root);

@@ -251,6 +251,7 @@ static void fill_menu(sg_ui_menu *menu, int which, sg_lang lang, char text[8][16
     menu->lines[1] = text[0];
     menu->lines[2] = "wmw8wmw8wmw8";
     menu->big_line = 2;
+    menu->whole_lines = 1u << 1;
     snprintf(text[1], 160, sg_text_of(lang, SG_T_SETUP_LEFT), 15u);
     menu->lines[3] = text[1];
     menu->qr = "WIFI:T:WPA;S:SpaceGoat-W8MW;P:wmw8wmw8wmw8;;";
@@ -535,6 +536,42 @@ static int cloud_room(lv_display_t *disp, lv_area_t *a) {
   return 1;
 }
 
+/* The first label under `obj` named `name` that its width breaks onto more lines than its own text has; NULL when
+ * there is none. */
+static lv_obj_t *broken_label(lv_obj_t *obj, const char *name) {
+  uint32_t i, n = lv_obj_get_child_count(obj);
+  const char *own = lv_obj_get_user_data(obj);
+  if (own && strcmp(own, name) == 0 && lv_obj_check_type(obj, &lv_label_class)) {
+    const lv_font_t *font = lv_obj_get_style_text_font(obj, 0);
+    const int32_t space = lv_obj_get_style_text_line_space(obj, 0);
+    lv_point_t whole, shown;
+    lv_text_get_size(&whole, lv_label_get_text(obj), font, 0, space, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&shown, lv_label_get_text(obj), font, 0, space, lv_obj_get_content_width(obj), LV_TEXT_FLAG_NONE);
+    if (shown.y > whole.y) return obj;
+  }
+  for (i = 0; i < n; i++) {
+    lv_obj_t *hit = broken_label(lv_obj_get_child(obj, (int32_t)i), name);
+    if (hit) return hit;
+  }
+  return NULL;
+}
+
+/* A secret or a name a person types is never broken across lines: a break in it cannot be told from a space. */
+static int whole_checks(lv_display_t *disp, const char *what, int w, int h) {
+  static const char *const names[] = {"secret", "whole"};
+  int faults = 0;
+  size_t i;
+  lv_obj_update_layout(lv_display_get_screen_active(disp));
+  for (i = 0; i < sizeof names / sizeof names[0]; i++) {
+    lv_obj_t *hit = broken_label(lv_display_get_screen_active(disp), names[i]);
+    if (hit) {
+      printf("BROKEN ACROSS LINES %dx%d %s: %s \"%s\"\n", w, h, what, names[i], lv_label_get_text(hit));
+      faults++;
+    }
+  }
+  return faults;
+}
+
 /* A round display: everything drawn stands inside its circle (spec/device.md, section 10.3). Set while one is drawn. */
 static int round_now;
 
@@ -544,7 +581,8 @@ static int in_circle(int32_t x, int32_t y, int w, int h) {
   return dx * dx + dy * dy <= r * r;
 }
 
-/* The first visible thing under `obj` with a corner outside the circle; NULL when there is none. */
+/* The first visible thing under `obj` with a corner outside the circle; NULL when there is none. It tests the boxes of
+ * objects; text that escapes its box, or anything that escapes the root, is caught by sg_ui_overflowing (fits()). */
 static lv_obj_t *outside_circle(lv_obj_t *obj, int w, int h) {
   uint32_t i, n = lv_obj_get_child_count(obj);
   lv_area_t a;
@@ -1652,6 +1690,7 @@ int main(int argc, char **argv) {
           char what[96];
           snprintf(what, sizeof what, "%s%s %s", lang == SG_LANG_EN ? "en" : "tr", dev ? " dev" : "", s->name);
           failures += round_checks(disp, what, w, h);
+          failures += whole_checks(disp, what, w, h);
         }
         /* What must be whole is whole: the item line always ends in its time, the code and the fingerprint are
          * never cut, and a letter the font does not have is a question mark, not an empty box. */
@@ -1666,7 +1705,8 @@ int main(int argc, char **argv) {
         if (s->menu == 4 || s->menu == 5) {
           /* The setup network: its code for a phone is there, and its password is whole for a person who types it. */
           char got[320];
-          if (!sg_ui_has("qr") || !sg_ui_text_of("secret", got, sizeof got) || strcmp(got, "wmw8wmw8wmw8") != 0) {
+          if (!sg_ui_has("qr") || !sg_ui_text_of("secret", got, sizeof got) || strcmp(got, "wmw8wmw8wmw8") != 0 ||
+              !sg_ui_text_of("whole", got, sizeof got) || !strstr(got, "SpaceGoat-W8MW")) {
             printf("THE SETUP SCREEN IS NOT WHOLE %dx%d %s\n", w, h, s->name);
             failures++;
           }

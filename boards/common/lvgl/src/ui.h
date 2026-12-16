@@ -18,6 +18,9 @@ typedef struct {
   const char *title;
   const char *lines[SG_UI_MENU_LINES]; /* NULL: none. lines[big_line] is drawn large (a secret to be read off) */
   int big_line;                        /* -1: none */
+  /* Bit i: lines[i] holds a name a person types (the setup network's) and is never broken across lines. The big line
+   * never is either. */
+  unsigned whole_lines;
   const char *items[SG_UI_MENU_ITEMS];
   int count, focus;
   const char *qr; /* not NULL: this text as a QR code beside the lines (the setup network, for a phone to read) */
