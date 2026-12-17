@@ -442,7 +442,7 @@ typedef struct {
   /* Hub views: the board's memory for them (NULL: none are read) and the path in the device's language; whether the
    * memory holds views, when the last answer was taken, when the next request may start, the back-off, whether the
    * wait is the pace of an answer taken (the one wait a new language ends), whether the request out is to be
-   * discarded when it comes back, and whether the views held were taken while the status allowed service names. */
+   * discarded when it comes back, and whether a status allowed service names while the views held were taken or since. */
   struct sg_hubviews *views;
   char views_path[sizeof SG_HUBVIEWS_PATH + 2];
   uint64_t views_taken_at, views_next_at;

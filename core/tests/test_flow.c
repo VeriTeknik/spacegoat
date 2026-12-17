@@ -15,6 +15,7 @@
                       "\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"nextPollSeconds\":15}"
 #define CALM HEAD "\"level\":\"calm\",\"label\":\"all_calm\",\"count\":7,\"revision\":\"0000000000000001\",\"items\":[]}" TAIL
 #define CALM_NO_NAMES HEAD "\"level\":\"calm\",\"label\":\"all_calm\",\"count\":7,\"revision\":\"000000000000000a\",\"items\":[]}" TAIL_NO_NAMES
+#define CRITICAL_NO_NAMES HEAD "\"level\":\"critical\",\"label\":\"unreachable\",\"count\":1,\"revision\":\"000000000000000b\",\"items\":[{\"kind\":\"vps\",\"name\":null,\"since\":\"2026-12-01T09:12:00.000Z\"}]}" TAIL_NO_NAMES
 #define PENDING HEAD "\"level\":\"decision_pending\",\"label\":\"decisions_pending\",\"count\":1,\"revision\":\"0000000000000004\",\"items\":[]}" TAIL
 #define STALE HEAD "\"level\":\"unknown\",\"label\":\"monitoring_stale\",\"count\":0,\"revision\":\"0000000000000005\",\"items\":[]}" TAIL
 #define ITEM "{\"kind\":\"vps\",\"name\":\"web-1\",\"since\":\"2026-12-01T09:12:00.000Z\"}"
@@ -1989,8 +1990,9 @@ static void test_views_dropped_with_the_company(void) {
   CHECK_INT(r.f.views_held, 0);
 }
 
-/* A status that turns service names off: views taken while they were on go at once, and the pace runs on. */
+/* A status that turns service names off: views held while names were on go at once, and no wait is shortened. */
 static void test_views_dropped_when_names_turn_off(void) {
+  static const sg_hubviews zero;
   rig r;
   rig_views(&r, CALM);
   CHECK_INT(views_at(&r, 1100), 1000);
@@ -1998,33 +2000,37 @@ static void test_views_dropped_when_names_turn_off(void) {
   CHECK_INT(r.f.views_named, 1);
   CHECK_INT(run_to(&r, 1014), SG_JOB_NONE);
   CHECK_INT(hubs_shown(&r), 2);
-  /* The next status read says names are off: the views go with that answer, the status stays. */
+  /* The status read at 1015 says names are off: the views go with that answer, the status stays. */
   status_body = CALM_NO_NAMES;
   CHECK_INT(run_to(&r, 1015), SG_JOB_NONE);
   CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
   CHECK_INT(r.f.views_held, 0);
+  CHECK_INT(r.f.views_named, 0);
+  CHECK(memcmp(&hub_store, &zero, sizeof zero) == 0);
   CHECK_INT(hubs_shown(&r), 0);
+  CHECK_INT(sg_flow_hub_shown_until(&r.f), 0);
   /* No wait is shortened: the next request is at the pace of the answer taken at 1000. */
   CHECK_INT(views_at(&r, 1100), 1060);
   views_answer(&r, 200, HV60);
   CHECK_INT(r.f.views_named, 0);
-  /* Views taken while names are off stay while they stay off. */
+  /* Views taken while names are off stay while they stay off (reads at 1075 and 1090). */
   CHECK_INT(run_to(&r, 1100), SG_JOB_NONE);
   CHECK_INT(hubs_shown(&r), 2);
-  /* Names turned on keep them; turned off again, views taken while off still stay. */
+  /* A read that allows names marks them (1105); a read that then says off drops them (1120), before the request due
+   * at 1120 is made. */
   status_body = CALM;
   CHECK_INT(run_to(&r, 1110), SG_JOB_NONE);
-  CHECK_INT(hubs_shown(&r), 2);
-  status_body = CALM_NO_NAMES;
-  CHECK_INT(run_to(&r, 1119), SG_JOB_NONE);
-  CHECK_INT(hubs_shown(&r), 2);
-  /* Taken while names are on, they go when names turn off. */
-  status_body = CALM;
-  CHECK_INT(views_at(&r, 1200), 1120);
-  views_answer(&r, 200, HV60);
   CHECK_INT(r.f.views_named, 1);
+  CHECK_INT(hubs_shown(&r), 2);
   status_body = CALM_NO_NAMES;
-  CHECK_INT(run_to(&r, 1140), SG_JOB_NONE);
+  CHECK_INT(views_at(&r, 1200), 1120);
+  CHECK_INT(r.f.views_held, 0);
+  /* A critical status that turns names off drops them too. */
+  rig_views(&r, CALM);
+  CHECK_INT(views_at(&r, 1100), 1000);
+  views_answer(&r, 200, HV60);
+  status_body = CRITICAL_NO_NAMES;
+  CHECK_INT(run_to(&r, 1015), SG_JOB_NONE);
   CHECK_INT(r.f.views_held, 0);
 }
 

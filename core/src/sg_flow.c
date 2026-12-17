@@ -152,8 +152,10 @@ static void views_age(sg_flow *f, const sg_flow_tick *t) {
   } else if (!views_may_read(f, t)) {
     views_end(f);
   }
-  /* Service names were turned off: views taken while they were on may carry names, and go at once. The status that
-   * says so is fresh and of a confirmed company here, or the views went above. */
+  /* Service names: a status that allows them while views are held marks those views as possibly named (the setting
+   * may have been on when the hub made them); a status that then says they are off drops them at once. The status
+   * read here is fresh and of a confirmed company, or the views went above. */
+  if (f->views_held && f->status.body.show_names) f->views_named = 1;
   if (f->views_held && f->views_named && !f->status.body.show_names) views_drop(f);
   /* The hold time runs out: the conditions stand, and an answer that comes after this is taken. */
   if (f->views_held && views_lapsed(f, t->now_s)) views_drop(f);
