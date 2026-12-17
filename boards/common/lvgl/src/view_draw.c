@@ -1437,11 +1437,16 @@ static void line_rest(const text_model *m, char *out, size_t cap) {
 }
 
 /* 1 when the emphasised part of the line stands as words of its own, so that taking it out leaves a sentence: a
- * space or the line's end on either side of it, or a comma or a full stop after it ("7 gecenin *6*'sı" is not: its
- * ending would be left behind). */
+ * space or the line's end on either side of it, or a comma or a full stop after it that ends the number ("7 gecenin
+ * *6*'sı" is not: its ending would be left behind; neither is "*%15*,5 dolu": its decimals would be). */
 static int rest_ok(const text_model *m) {
   const size_t a = byte_of(m->line, m->mark_start), b = byte_of(m->line, (unsigned)m->mark_start + m->mark_len);
-  return m->mark_len && (a == 0 || m->line[a - 1] == ' ') && (!m->line[b] || m->line[b] == ' ' || m->line[b] == ',' || m->line[b] == '.');
+  const char after = m->line[b];
+  if (!m->mark_len || (a && m->line[a - 1] != ' ')) return 0;
+  /* A comma or a full stop that a digit follows carries the number on ("*%15*,5", "*15*.5%"): what the line holds is
+   * not the emphasised part. */
+  if ((after == ',' || after == '.') && m->line[b + 1] >= '0' && m->line[b + 1] <= '9') return 0;
+  return !after || after == ' ' || after == ',' || after == '.';
 }
 
 /* The figures on one line, "7 watched / 7 reachable", or `more`: whichever fits on one line of `font` within `w`

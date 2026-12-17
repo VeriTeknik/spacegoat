@@ -889,6 +889,28 @@ static void mark_text(const sg_view *v, char *out, size_t cap) {
   out[o] = 0;
 }
 
+/* 1 when the emphasis is only part of a number: a digit, or a comma or a full stop with a digit beyond it, touches it
+ * on either side ("*%15*,5", "1,*5%*", "*1*5"). */
+static int mark_inside_number(const sg_view *v) {
+  size_t i, a = 0, b = 0;
+  unsigned cp = 0;
+  const char *l = v->line;
+  for (i = 0;; i++) {
+    if (!l[i] || ((unsigned char)l[i] & 0xc0) != 0x80) {
+      if (cp == v->mark_start) a = i;
+      if (cp == (unsigned)v->mark_start + v->mark_len) b = i;
+      if (!l[i]) break;
+      cp++;
+    }
+  }
+  if (!v->mark_len || b <= a) return 0;
+#define DIGIT(c) ((c) >= '0' && (c) <= '9')
+  if (a && (DIGIT(l[a - 1]) || ((l[a - 1] == ',' || l[a - 1] == '.') && a > 1 && DIGIT(l[a - 2])))) return 1;
+  if (DIGIT(l[b]) || ((l[b] == ',' || l[b] == '.') && DIGIT(l[b + 1]))) return 1;
+#undef DIGIT
+  return 0;
+}
+
 /* The number a dial must draw in its large digits, worked out from the view and not from the drawer: a ring's or a
  * stream's fill with its sign where the language puts it; else an emphasis that is a number; else, for the status, the
  * count its sentence holds. "" when it has none of at most four digits. */
@@ -1138,6 +1160,13 @@ static int check_dial(lv_display_t *disp, const sg_view *v, sg_level level, unsi
     char want[24], seen[24], mark[64];
     lv_obj_t *num[1];
     expected_number(v, lang, want, sizeof want);
+    {
+      const int numbers = count_of(disp, "number");
+      if (numbers != (want[0] ? 1 : 0)) {
+        printf("A DIAL HAS %d NUMBERS %dx%d %s for \"%s\"\n", numbers, w, h, what, want);
+        failures++;
+      }
+    }
     if (collect(sg_ui_root(), "number", num, 1, 0) == 1) {
       lv_area_t na;
       lv_obj_get_coords(num[0], &na);
@@ -1164,6 +1193,9 @@ static int check_dial(lv_display_t *disp, const sg_view *v, sg_level level, unsi
       snprintf(trimmed, sizeof trimmed, "%.*s", (int)(b0 - a0), mark + a0);
       if (strcmp(trimmed, want) != 0) {
         printf("A DIAL DROPS AN EMPHASIS THAT IS NOT ITS NUMBER %dx%d %s: \"%s\" under \"%s\"\n", w, h, what, got, want);
+        failures++;
+      } else if (mark_inside_number(v)) {
+        printf("A DIAL DROPS PART OF A NUMBER %dx%d %s: \"%s\" under \"%s\"\n", w, h, what, got, want);
         failures++;
       }
     }
@@ -2356,6 +2388,21 @@ static int dial_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *draw
         printf("A STREAM'S PEAK MEETS THE DOT OR THE MARK %dx%d at peak %u: %d pixels\n", w, h, peaks[p], differ);
         failures++;
       }
+      /* And the peak is drawn: its bright point stands where the peak is, on the thin ring inside the gauge. */
+      {
+        const double side = w < h ? w : h, deg = 139.0 + 263.0 * peaks[p] / 100.0, r = 132.0 * side / 360.0;
+        const int cx = (int)floor(w / 2.0 + cos(deg * 3.14159265358979 / 180.0) * r);
+        const int cy = (int)floor(h / 2.0 + sin(deg * 3.14159265358979 / 180.0) * r);
+        const int half = (int)ceil(3.0 * side / 360.0);
+        int lit = 0;
+        for (y = cy - half; y <= cy + half; y++)
+          for (x = cx - half; x <= cx + half; x++)
+            if (x >= 0 && y >= 0 && x < w && y < h && memcmp(bare + 3 * (y * w + x), rgb + 3 * (y * w + x), 3) != 0) lit++;
+        if (lit < (2 * half + 1) * (2 * half + 1) / 2) {
+          printf("A STREAM'S PEAK IS NOT DRAWN %dx%d at peak %u: %d of %d pixels\n", w, h, peaks[p], lit, (2 * half + 1) * (2 * half + 1));
+          failures++;
+        }
+      }
     }
     set_dev_mark(0);
     free(bare);
@@ -2378,6 +2425,30 @@ static int dial_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *draw
     set_line(&v, "*1.5* GB free");
     sg_view_forget();
     failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 3, "an emphasis of 1.5 on a fill of 15", w, h, lang, drawn);
+    /* An emphasis that is the gauge's number but only its whole part, or part of a number on either side: the line
+     * keeps it. And one that is the whole number: the line may drop it. */
+    {
+      static const struct {
+        int lang;
+        uint8_t fill;
+        const char *line;
+      } decimals[] = {
+          {SG_LANG_TR, 15, "*%15*,5 dolu"}, {SG_LANG_TR, 15, "*%15*.5 dolu"}, {SG_LANG_TR, 5, "1,*%5* dolu"},
+          {SG_LANG_TR, 15, "*%1*5 dolu"},   {SG_LANG_TR, 15, "*%15* dolu"},   {SG_LANG_EN, 15, "*15%*.5 used"},
+          {SG_LANG_EN, 15, "*15%*,5 used"}, {SG_LANG_EN, 5, "1.*5%* used"},   {SG_LANG_EN, 5, "*5*5% used"},
+          {SG_LANG_EN, 15, "*15%* used"},
+      };
+      for (k = 0; k < sizeof decimals / sizeof decimals[0]; k++) {
+        sg_view_set_lang((sg_lang)decimals[k].lang);
+        v = plain_view("quota", SG_VIEW_SERVICE, SG_SHAPE_RING, decimals[k].lang);
+        v.shape.fill = decimals[k].fill;
+        set_line(&v, decimals[k].line);
+        sg_view_forget();
+        snprintf(name, sizeof name, "a decimal emphasis \"%s\"", decimals[k].line);
+        failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 3, name, w, h, decimals[k].lang, drawn);
+      }
+      sg_view_set_lang(SG_LANG_EN);
+    }
     for (k = 0; k < 2; k++) {
       char line[300];
       v = plain_view("quota", SG_VIEW_SERVICE, SG_SHAPE_RING, lang);
