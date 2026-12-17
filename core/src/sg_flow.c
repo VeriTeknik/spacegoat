@@ -105,6 +105,7 @@ static sg_screen screen_of(const sg_flow *f, uint64_t now_s, int net_up, sg_reas
 static void views_drop(sg_flow *f) {
   if (f->views) sg_wipe(f->views, sizeof *f->views);
   f->views_held = 0;
+  f->views_named = 0;
 }
 
 /* The views held may stand: a board gave memory and a language, and the status is of a confirmed company and fresh.
@@ -151,6 +152,11 @@ static void views_age(sg_flow *f, const sg_flow_tick *t) {
   } else if (!views_may_read(f, t)) {
     views_end(f);
   }
+  /* Service names: a status that allows them while views are held marks those views as possibly named (the setting
+   * may have been on when the hub made them); a status that then says they are off drops them at once. The status
+   * read here is fresh and of a confirmed company, or the views went above. */
+  if (f->views_held && f->status.body.show_names) f->views_named = 1;
+  if (f->views_held && f->views_named && !f->status.body.show_names) views_drop(f);
   /* The hold time runs out: the conditions stand, and an answer that comes after this is taken. */
   if (f->views_held && views_lapsed(f, t->now_s)) views_drop(f);
   /* No wait is longer than the longest back-off; one that is was planned on a clock that has since run backwards. */
@@ -182,6 +188,8 @@ static void views_answer(sg_flow *f, const sg_hubviews_reply *reply, const sg_fl
     switch (sg_hubviews_parse(reply->body, reply->body_len, f->views)) {
       case SG_HUBVIEWS_OK:
         f->views_held = 1;
+        /* The status allowed names when this request started: no status answer comes while a views request is out. */
+        f->views_named = f->status.body.show_names;
         f->views_taken_at = t->now_s;
         f->views_backoff_s = 0;
         f->views_next_at = t->now_s + f->views->next_poll_s;

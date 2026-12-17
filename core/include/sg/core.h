@@ -441,13 +441,13 @@ typedef struct {
   uint8_t want_erase_confirmed, want_store_id, want_erase_code, want_store_confirmed, want_erase_pairing, want_wipe;
   /* Hub views: the board's memory for them (NULL: none are read) and the path in the device's language; whether the
    * memory holds views, when the last answer was taken, when the next request may start, the back-off, whether the
-   * wait is the pace of an answer taken (the one wait a new language ends), and whether the request out is to be
-   * discarded when it comes back. */
+   * wait is the pace of an answer taken (the one wait a new language ends), whether the request out is to be
+   * discarded when it comes back, and whether a status allowed service names while the views held were taken or since. */
   struct sg_hubviews *views;
   char views_path[sizeof SG_HUBVIEWS_PATH + 2];
   uint64_t views_taken_at, views_next_at;
   uint32_t views_backoff_s;
-  uint8_t views_held, views_paced, views_void;
+  uint8_t views_held, views_paced, views_void, views_named;
   uint8_t covered; /* the board covers the status screen with something of its own (sg_flow_cover) */
 } sg_flow;
 

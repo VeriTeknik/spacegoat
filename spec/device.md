@@ -252,7 +252,12 @@ A hub view's source is `service`; the body does not say so, and nothing in it ch
 
 **Names.** The views body carries no `showNames`.
 When the device's "show service names" setting is off, the hub service leaves service names out of the views it sends, in every text and every shape.
-The device shows a view as it is sent: it has no rule of its own about names in views.
+The device shows a view as it is sent: it judges no name in a view.
+It knows one thing about names: whether a status allowed them while the views it holds were taken or since.
+Views held while a status said `showNames` is `true` (when they were taken or at any read after) are dropped at once when a status answer says it is `false`, so that turning names off does not wait for the next views answer or the hold time.
+Views taken while it said `false`, with no status since saying `true`, stay.
+This drop does not end the conditions for reading views: no wait changes, and the next request is made at the pace or back-off then running.
+A setting turned on and off again between two status reads is not seen: views taken in that time go with the next views answer or their hold time.
 
 **How a device reads it.** What a device finds decides whether it takes the whole body, a view, or neither:
 
