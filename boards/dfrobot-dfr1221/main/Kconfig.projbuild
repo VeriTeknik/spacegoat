@@ -21,4 +21,29 @@ config SG_DEV_INPUT_TRACE
         Positions, kinds, phases and times only: never a password, a network name or a menu line.
         For finding out why a tap on the setup screen is not taken; never in a build that leaves your desk.
 
+choice SG_DEV_AMP_ENABLE
+    prompt "DEVELOPMENT: the level that turns the speaker amplifier on (GPIO48)"
+    default SG_DEV_AMP_ENABLE_HIGH
+    depends on !SG_SECURE_STORAGE
+    help
+        Which level of GPIO48 turns the board's I2S amplifier on is not in its documents. High is the first guess;
+        low is the other, for a device run that hears nothing. A build without this option (a product build) drives
+        it high.
+
+config SG_DEV_AMP_ENABLE_HIGH
+    bool "High"
+
+config SG_DEV_AMP_ENABLE_LOW
+    bool "Low"
+
+endchoice
+
+config SG_DEV_BOOT_TONE
+    bool "DEVELOPMENT: play the ready tone at every start"
+    default n
+    depends on !SG_SECURE_STORAGE
+    help
+        Plays the ready tone (SG_FLOW_TONE_READY) once the amplifier is up, so that a device run tells at once
+        whether the board's speaker sounds. The product plays tones only when the screen flow asks for them.
+
 endmenu

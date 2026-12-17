@@ -14,3 +14,5 @@ CONFIG_SG_DEV_KEEP_NVS=y
 CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n
 # Development only: the finger, where each input went, and the setup session, on the console (main/Kconfig.projbuild).
 CONFIG_SG_DEV_INPUT_TRACE=y
+# Development only: the ready tone at every start, to hear whether the speaker sounds (main/Kconfig.projbuild).
+CONFIG_SG_DEV_BOOT_TONE=y

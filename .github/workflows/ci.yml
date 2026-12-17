@@ -146,6 +146,13 @@ jobs:
           set -eu
           cc -Wall -Wextra -Werror -DCONFIG_SG_HUB_URL='"https://hub.example.invalid"' -I tests/stubs -I . -I ../../../core/include -I ../../../core/third_party/monocypher tests/hub_client_test.c hub_client.c ../../../core/src/*.c ../../../core/third_party/monocypher/monocypher.c ../../../core/third_party/monocypher/monocypher-ed25519.c -lm -o /tmp/hub_client_test
           /tmp/hub_client_test
+      - name: The round screen goes dark only when calm, and the touch that wakes it does nothing else
+        working-directory: boards/dfrobot-dfr1221
+        shell: bash
+        run: |
+          set -eu
+          cc -std=c11 -Wall -Wextra -Werror -I main tests/sleep_rule_test.c main/sleep_rule.c -o /tmp/sleep_rule_test
+          /tmp/sleep_rule_test
       - name: Build
         working-directory: boards/m5stack-cores3
         shell: bash

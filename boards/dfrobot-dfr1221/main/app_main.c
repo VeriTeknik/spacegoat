@@ -17,6 +17,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "dial.h"
 #include "esp_err.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
@@ -35,7 +36,9 @@
 #include "setup_net.h"
 #include "sg/core.h"
 #include "sg_status_view.h"
+#include "sleep_rule.h"
 #include "storage.h"
+#include "tone.h"
 #include "touch.h"
 #include "ui.h"
 #include "view_draw.h"
@@ -56,6 +59,10 @@ static const char *TAG = "sg";
 /* How long a hold waits for a views call that was given up on before the setup network opens anyway: opening it
  * drops the station, which ends that call, and nothing new is sent after. */
 #define SETUP_LATE_CALL_WAIT_MS 10000u
+/* The screen goes dark after this long with nothing to say and nobody touching it (design 6a; Maylo's 10 minutes). */
+#define SLEEP_AFTER_MS (10u * 60u * 1000u)
+/* How long the boot screen stands (Maylo's splash). */
+#define BOOT_MS 950u
 
 /* The hub views the flow holds: its memory, given to it once, and written by it alone. In PSRAM, as are the status
  * and the view below: none is touched with the cache off. `app` stays internal: it holds the device's identity. */
@@ -90,6 +97,10 @@ static struct {
   /* The finger, and what it did, until a turn takes it. */
   sg_press finger;
   sg_press_queue queue;
+  /* Sleep: the backlight is off; the finger that lit the screen is still on the glass and answers nothing; since when
+   * the screen has had nothing to say and nobody has touched it. */
+  bool dark, waking_finger;
+  uint64_t quiet_since_ms;
   char screen_key[SG_VIEW_ID_MAX + 16 + SG_COMPANY_NAME_POINTS * 4 + 32];
 } app;
 
@@ -592,8 +603,8 @@ static void turn(const sg_raw_input *input) {
   /* While the setup network has the screen the flow stands still: no request leaves. */
   job = setup_on ? SG_JOB_NONE : sg_flow_step(&app.flow, &tick);
   do_job(job);
-  /* No speaker on this board yet: the tones are taken, so that none is played late once there is one. */
-  (void)sg_flow_take_tones(&app.flow);
+  /* Played on the tone task: the loop does not wait for them. */
+  sg_tone_play(sg_flow_take_tones(&app.flow));
 
   sg_flow_view_get(&app.flow, &tick, &app.view);
   /* The focus starts on the safe button of every screen, and goes back to it when the question changes. */
@@ -627,12 +638,51 @@ static void read_finger(bool touch_ok) {
 #endif
   read_ok = touch_ok && sg_touch_read(&down, &x, &y);
   if (!read_ok) down = false;
+  if (down) app.quiet_since_ms = now;
+  /* The finger that lit a dark screen answers nothing until it lifts: not a tap, not a swipe, not a part of a hold
+   * (plan Review Focus 1). Nothing of it reaches the press reading. */
+  if (app.waking_finger) {
+    sg_press_drop(&app.finger);
+    if (!down) app.waking_finger = false;
+    return;
+  }
+  if (down && !app.finger.down && sg_sleep_wake_eats_touch(app.dark)) {
+    app.dark = false;
+    app.waking_finger = true;
+    sg_panel_backlight(CONFIG_SG_BACKLIGHT_LEVEL);
+    sg_press_drop(&app.finger);
+    sg_press_queue_blanked(&app.queue, now);
+    ESP_LOGI(TAG, "screen lit by a touch");
+    return;
+  }
   in = sg_press_touch(&app.finger, down, x, y, now);
   TRACE(trace_finger(read_ok, was_down, since_ms, in, now));
   if (in.kind != SG_RAW_NONE) sg_press_queue_push(&app.queue, in, now);
   in = sg_press_tick(&app.finger, now);
   TRACE(if (in.kind != SG_RAW_NONE) ESP_LOGI(TAG, "trace: held 5 s: hold"));
   if (in.kind != SG_RAW_NONE) sg_press_queue_push(&app.queue, in, now);
+}
+
+/* Dark when the sleep rule says so, lit again as soon as it does not: asked after every turn, on every screen (the
+ * turn returns early on a few), so a level that leaves calm lights the screen at once (plan Review Focus 2). */
+static void sleep_turn(void) {
+  uint64_t now = mono_ms();
+  bool due;
+  sg_sleep_facts facts = {0};
+  facts.calm = app.fatal == SG_REASON_NONE && !app.setup_shown && app.view.screen == SG_SCREEN_STATUS &&
+               app.view.status && app.view.status->level == SG_LEVEL_CALM;
+  facts.alert_frame = app.view.flash_on;
+  facts.pairing = app.view.screen == SG_SCREEN_PAIRING;
+  facts.setup_or_menu = app.setup_shown || app.setup_wanted || app.setup.running;
+  facts.confirm = app.view.screen == SG_SCREEN_CONFIRM || app.view.screen == SG_SCREEN_RESET_CONFIRM;
+  /* The ten minutes count only while the screen has nothing to say: a level back to calm after an hour of alerts gets
+   * its own ten minutes. */
+  if (!sg_sleep_due(&facts, UINT64_MAX, 0)) app.quiet_since_ms = now;
+  due = sg_sleep_due(&facts, now - app.quiet_since_ms, SLEEP_AFTER_MS);
+  if (due == app.dark) return;
+  app.dark = due;
+  sg_panel_backlight(due ? 0 : CONFIG_SG_BACKLIGHT_LEVEL);
+  ESP_LOGI(TAG, "screen %s", due ? "dark: calm and untouched" : "lit: it has something to say");
 }
 
 void app_main(void) {
@@ -650,6 +700,14 @@ void app_main(void) {
   lv_obj_t *ground = lv_display_get_layer_bottom(disp);
   lv_obj_set_style_bg_color(ground, lv_color_hex(SG_UI_COLOR_BG), 0);
   lv_obj_set_style_bg_opa(ground, LV_OPA_COVER, 0);
+  /* Over that plain ground, the dial's (when there is PSRAM for it), and the boot screen: the first frame sent, so the
+   * backlight comes on with it. */
+  sg_dial_backdrop(disp);
+  sg_dial_boot(disp, BOOT_MS);
+  sg_tone_init();
+#if CONFIG_SG_DEV_BOOT_TONE
+  sg_tone_play(SG_FLOW_TONE_READY);
+#endif
 
   /* The shared "starting" screen while storage, the radio and the key come up. */
   {
@@ -675,6 +733,7 @@ void app_main(void) {
            (unsigned)uxTaskGetStackHighWaterMark(NULL));
 
   uint64_t next_report_ms = mono_ms() + 60000u;
+  app.quiet_since_ms = mono_ms();
   for (;;) {
     sg_raw_input input;
     char key[sizeof app.screen_key];
@@ -687,6 +746,7 @@ void app_main(void) {
     input = sg_press_queue_pop(&app.queue);
     TRACE(trace_popped(queued, &input));
     turn(&input);
+    sleep_turn();
     lv_timer_handler();
     TRACE(trace_turn(mono_ms() - turn_start));
     /* A different screen is on the glass now: what was pressed before it was an answer to the one that went. */

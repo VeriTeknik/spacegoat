@@ -6,7 +6,7 @@ It is the thin layer around [`core/`](../../core/), as the [CoreS3 board](../m5s
 
 > **Status: development.**
 > It runs the core's screen flow: it pairs, reads the status and the hub views and turns them, and opens the setup network.
-> It has no sound and no sleep yet.
+> It plays the tones on the board's amplifier (whether the board has a speaker is still to be heard on a device), and the screen goes dark when it has nothing to say.
 
 ## Wiring
 
@@ -15,6 +15,7 @@ It is the thin layer around [`core/`](../../core/), as the [CoreS3 board](../m5s
 | Panel, ST77916 on QSPI (SPI2, 40 MHz, 32-bit commands) | SCLK 9, D0-D3 11-14, CS 10, RESET 47 |
 | Backlight, active high, PWM | 15 |
 | Touch, CST816 family, I2C address 0x15, 100 kHz | SDA 7, SCL 8, RESET 40, IRQ 41 (not used: the loop polls) |
+| Amplifier, I2S (MAX98357 in DFRobot's example), 16 kHz, 16 bits, both slots | BCLK 18, WS 16, DIN 17; enable most likely on 48 (driven high; see "Development image") |
 
 The panel takes RGB565 with the high byte first, colours inverted, MADCTL 0.
 Its init sequence is our own file, `main/panel_init_table.h`, converted from Arduino_GFX (see "Third-party code"): the default sequence of the `esp_lcd_st77916` driver draws this glass skewed and without its lower half.
@@ -40,6 +41,26 @@ The setup network (`main/setup_net.c`) runs on a task of its own, the CoreS3 boa
 It opens by itself when no network is saved, or when the saved one does not come up within five minutes of starting (spec/device.md section 5).
 One network is saved.
 
+### Ground, boot screen, sleep and tones
+
+Beneath every screen, on LVGL's bottom layer, is the dial's ground (`main/dial.c`): a radial gradient from 0x061017 at the centre to 0x19343c at the edge and two thin arcs at radius 135, after Maylo Quota Dial's boot splash (see "Third-party code").
+It is a 360x360 RGB565 image in PSRAM (253 KB), built once; when there is no PSRAM for it, the plain black ground stays and the log says so.
+Its colours are none of spec/device.md section 10.3's: they say how things stand, the ground says nothing.
+Under the screens the arcs keep 40% of their colour, so that a line of text that crosses them stays readable; the boot screen shows them whole.
+The hub views stay in their 276x230 rectangle, whose canvas is opaque: the ground shows around it.
+
+At start the boot screen stands for 950 ms (Maylo's): "SpaceGoat" in the display face and, under it, the image's version (`esp_app_get_description()`, from `git describe` when the build sees the repository).
+It is the first frame sent: the backlight comes on with it.
+
+The screen goes dark (backlight 0, 155 when lit; `CONFIG_SG_BACKLIGHT_LEVEL`) after ten minutes in which it had nothing to say and nobody touched it: only while the status is calm, and not while the frame of a fresh alert, the pairing code, the setup network or a question (the company, the reset) is up (design 6a).
+The rule is `main/sleep_rule.c`, checked on the host by `tests/sleep_rule_test.c`, and asked after every turn: a level that leaves calm lights the screen at once, without a touch.
+The touch that lights a dark screen does nothing else, from the moment it comes down until it lifts: not a tap, not a swipe, not a part of the five-second hold.
+The flow and the screen go on while it is dark.
+
+The tones (spec/device.md section 7.6) are the CoreS3 board's, note for note (`sg_ui_tone`), as sine waves on the I2S amplifier (`main/tone.c`).
+They play on a task of their own, whose stack is in PSRAM: the loop hands them over and goes on turning.
+The I2S DMA buffers are internal (3 x 240 frames, about 3 KB); the log says at start how much internal memory the driver, the queue and the task took.
+
 ### Memory
 
 Internal memory is what runs out first: the radio, the setup network's web server, two secure channels and the draw buffers all need it.
@@ -56,6 +77,7 @@ From this directory:
 
 ```sh
 cc -Wall -Wextra -Werror -I main tests/worker_lane_test.c main/worker_lane.c -o /tmp/worker_lane_test && /tmp/worker_lane_test
+cc -std=c11 -Wall -Wextra -Werror -I main tests/sleep_rule_test.c main/sleep_rule.c -o /tmp/sleep_rule_test && /tmp/sleep_rule_test
 ```
 
 ## Partition tables
@@ -97,6 +119,8 @@ It also turns on `SG_DEV_INPUT_TRACE` (`main/Kconfig.projbuild`): lines starting
 They say when a finger comes down and lifts, each touch reading that fails while it is down, each input the queue drops, each input a turn takes and where it goes, and each change in how the setup session stands.
 They carry kinds, positions, phases and times, never a password or a network's name.
 The product configuration leaves the option off.
+Two more options of the same menu are for the speaker, which is still to be heard on a device: `SG_DEV_BOOT_TONE` (on in `sdkconfig.dev`) plays the ready tone at every start, and the choice `SG_DEV_AMP_ENABLE` drives GPIO48 high (the default) or low.
+A build without them, the product's, plays no tone at start and drives GPIO48 high.
 A partition it cannot read without erasing it stops the device with a storage fault ("storage cannot be read without erasing it, and this build keeps NVS (SG_DEV_KEEP_NVS): stopped" on the console); one it can read is opened ("store opened, NVS kept").
 
 Build it in its own build directory and sdkconfig, and check the result before writing anything:
@@ -127,3 +151,4 @@ The device's OTA data selects `app0`, so it starts the new image; writing its ow
 | Arduino_GFX, the `st77916_150_init_operations` table | `main/panel_init_table.h`, converted to the driver's command list (only the form changed; the file says how) | `src/display/Arduino_ST77916.h` at commit `6c7e342f44273a3c9a3adc853a87b476effda6e2` | BSD (the full notice is in the file) |
 | `espressif/esp_lcd_st77916` | fetched by the component manager (`main/idf_component.yml`, `dependencies.lock`) | 2.0.2 | Apache-2.0 |
 | LVGL and the fonts | [`common/lvgl/README.md`](../common/lvgl/README.md) | | |
+| Maylo Quota Dial, the boot splash (`MayloQuotaDial/BootSplash.h`, with `Dial::arc`, `Dial::mix`, `Dial::c565` and `radialBackground`) | `main/dial.c`, written again in C: the gradient's palette, the arcs and the splash's 950 ms (the file says what changed) | [github.com/ugurozer84/maylo-quota-dial](https://github.com/ugurozer84/maylo-quota-dial) at commit `3a343806e9a5f0f25efc2dac14e2f3312fd32a8b` | MIT (the full notice is in the file) |
