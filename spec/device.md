@@ -174,7 +174,7 @@ At most 2048 bytes, UTF-8, sent without white space:
 How a device reads it:
 
 - Every field above must be present once and of its type; a level, a label or a pair outside the table, or a calm headline over data that is not fresh, makes the body not a status.
-- A field it does not know is skipped, whatever it holds, as long as it is well-formed JSON. Seven levels of nesting are always accepted and nine are always refused, wherever the field sits; the rules for names and numbers below are for the fields of this table. The fields, levels and labels of a version change only with a new `v`.
+- A field it does not know is skipped, whatever it holds, as long as it is well-formed JSON. Seven levels of nesting are always accepted and nine are always refused, wherever the field sits; the rules for names and numbers below are for the fields of this table. The required fields, levels and labels of a version change only with a new `v`; an optional field may be added within it, and a device that does not know it skips it (the update hint of [`update.md`](update.md) section 6, the settings of 7.8).
 - An item `kind` it does not know is drawn as a service: that list may grow within a version. The kinds of this version are `vps`, `server`, `domain` and `contract_item`.
 - A critical headline has a `count` of at least 1 and at least the number of items listed.
 - A critical headline with no items, and names that are all `null` although `showNames` is `true`, are valid: the service shortens a body that would not fit.
@@ -208,6 +208,7 @@ A service cannot enforce this step; it is a duty of the device software, and the
 - One sound when a critical level gives way to `calm` or `decision_pending`. A change to `unknown` is not a recovery and makes no sound.
 - While the level stays critical, a short reminder every 10 minutes; after a time the hub could not be read, the 10 minutes start over. A touch on the screen silences the reminders until the level stops being critical. Nothing is sent to the service.
 - No sound for a pending decision, for unknown, for a hub that cannot be read, for a refusal, or before the company is confirmed.
+- No sound at all while the settings of 7.8 say so (`sound` `off`, or `quiet`).
 
 ### 7.7 Views from the hub service
 
@@ -318,6 +319,43 @@ Its tone is the view's own: it makes no sound and no flash, and does not change 
 
 Vectors: [`vectors/hub-views.json`](vectors/hub-views.json) holds bodies that are taken, with the pace and the hub views a device then holds, bodies that are refused whole, and single views that are left out.
 
+### 7.8 Settings from the hub service
+
+A person may set three things for one device in the hub service: how loud it is, a daily quiet time, and how long a calm screen stays lit.
+They reach the device in one field of the status answer, version 1 (7.3):
+
+```json
+"settings":{"sound":"low","quiet":true,"screenOff":600}
+```
+
+| Field | Value |
+|---|---|
+| `sound` | `off`, `low`, `normal` or `high`. `normal` is the board's sound without the field; each board maps the others to its own speaker |
+| `quiet` | `true` or `false`. `true` while the device's quiet time is on: the hub service converts the moment it makes the answer, and the moment 60 seconds later, each to the device's local time, and gives `true` when either falls in the daily range, its start included and its end not (a range whose start is after its end crosses midnight). It therefore turns `true` up to a minute before the quiet time begins. A time zone the hub service cannot read gives `false`, and the answer is still made. The device knows no time zone and no range |
+| `screenOff` | Seconds a calm screen stays lit outside the quiet time: `300`, `600`, `1800`, or `0` for never (8.5). An integer by the rule of 7.3 |
+
+**The field.**
+
+- It is present only when at least one value differs from its default, and then it holds all three. The defaults are `normal`, `false` and `600`: an answer without the field means exactly these.
+- It is an object holding each of these three fields once, with these values. A `settings` that is well-formed JSON within the rules of 7.3 but not of this shape (a field missing, repeated or extra, a value of another type or outside the table, `settings` itself repeated) is skipped whole and the defaults hold; the body is still a status. A body that breaks a rule of 7.3 is not a status, wherever it breaks it.
+- It counts in the 2048 bytes and the hub service keeps it when it shortens a body.
+- It is not part of `headline.revision`: equal revisions with different settings are the same screen.
+- It is an optional field of version 1 (7.3). A device that does not know it skips it and behaves as before.
+
+**When it holds.**
+
+- Only a version 1 status that is read (7.3) carries settings; nothing is taken from a body that is not a status or is of another version.
+- The settings of an answer apply before anything else that answer leads to: the sounds of 7.6 and the screen of 8.5 for that answer are decided under them. Sound is on exactly when `quiet` is `false` and `sound` is not `off`. An answer that turns critical while sound is off makes no sound; one that turns critical and turns sound on makes the sound of 7.6.
+- They are kept in memory only, with the status (7.5), and go when it goes: when the status is older than its 60 seconds, after a restart, a refusal, a newer version, "pair again" or a reset. Without them the defaults hold.
+- Before the company is confirmed, the device ignores `settings` and follows 7.4.
+
+**What the values do.**
+
+- While `quiet` is `true`, or `sound` is `off`, the device makes no sound at all: none of 7.6 and none of 8.4. A sound held back is not made later. Only the sound is held back: the critical frame, its flash (8.4), what is drawn and what an input means on a lit screen are the same as without the field.
+- `low` and `high` change the loudness of every sound the device makes.
+- The 10 minutes of the critical reminder keep running while no sound is made. When sound comes back on while the level is still critical, the reminders are not silenced by a touch (7.6) and the hub was read throughout, the first sound is the next reminder, at most 10 minutes later. A `count` that grows while sound is on sounds at once, as in 7.6, even before that reminder.
+- `quiet` and `screenOff` darken the screen only on a board that can turn its screen's light off (8.5). A board that cannot ignores them for the screen; `sound` and the sound meaning of `quiet` still hold on it.
+
 ## 8. Screen flow
 
 Which screen stands for which state, and what an input means on it, is the same on every board.
@@ -375,6 +413,45 @@ If the state changed before the input arrived (the name on the screen changed, a
 - The frame of a new critical alert flashes for 10 seconds, on and off every 400 ms, and goes when the level stops being critical. Items turn every 4 seconds.
 - While the board's clock cannot be set, it is tried again after 15 seconds, doubling up to 5 minutes, counted from the end of each attempt.
 - A board that waits inside a request (it cannot draw meanwhile) still takes a name or a status off its screen when its 60 seconds are over.
+
+### 8.5 The screen going dark
+
+A dark screen is a screen whose light is off: the picture is taken off it and its backlight, or the light of the panel, goes out.
+Drawing black is not a dark screen, and dimming is not one either.
+A board that cannot turn the light off never darkens, and ignores `quiet` and `screenOff` for the screen (7.8).
+
+**Calm.** The screen is calm when the status screen is shown (8.2) with a status read in the last 60 seconds whose level is `calm`, and nothing stands in front of it: no company question, no reset question, no menu, no setup network and no other screen a board opens from its menu; and no card port of 9.5 is open, since a dark screen could not announce it.
+Every other screen of 8.2 is not calm, and neither is a status of any other level: `decision_pending`, `critical`, `unknown`, "cannot be read", refused, update needed, pairing, reading, no network, stopped.
+A status that ages past its 60 seconds is therefore not calm, and a device that loses the hub at night lights its screen.
+
+**The rule.** An input is any touch, key or button press the board reads, a key with no meaning of 8.1 included; its time is when it began. The input that lights a dark screen counts as an input too.
+The screen is dark exactly when it is calm and one of these holds:
+
+- `quiet` is `true`, and the last input was more than 30 seconds ago (or there was none since the device started);
+- `quiet` is `false`, `screenOff` is not 0, and more than `screenOff` seconds have passed since the later of the last input and the moment the screen became calm.
+
+The device judges this again whenever the screen, the settings or the time change it, on a clock that only runs forward; in every other case the screen is lit.
+Views taking turns (10.5) and a new calm answer do not start any count again, and neither does a change of settings.
+A device that has read no settings uses the defaults (7.8): not quiet, 600 seconds.
+
+**Lighting again.**
+
+- When the screen stops being calm, it lights in the same turn that learns it and is drawn anew whole. Nothing delays this: not the quiet time and not any setting.
+- A board that takes an old status off its screen while its loop waits (7.5, 8.4) also lights the screen then: what takes the status off is what lights it, at the 60 seconds, not the next turn of the loop.
+- An input on a dark screen lights it as soon as it begins: at the touch, not when the finger lifts or after a hold. That input does nothing else, from its beginning until it ends: no choice, no next view, no swipe, no hold, no silencing of reminders, even when the screen also lit for another reason meanwhile. A new input on the lit screen is needed. This is the rule a Linux board already keeps after it blanks a screen whose loop stood still (`sg_input_blanked`, [`boards/linux/README.md`](../boards/linux/README.md)).
+
+**While it is dark.** Dark is how the status screen is shown, not another screen: the device keeps reading the status and the views at their pace (7.2, 7.7), and the views it holds age and go as they do on a lit screen.
+Nothing is drawn while it is dark.
+When a calm screen lights again, the turning of 10.5 starts anew from the status view.
+
+What each board can do today:
+
+| Board | Turning the screen's light off | Does |
+|---|---|---|
+| M5Stack CoreS3 | Yes: the backlight is set through M5Unified (`M5.Display.setBrightness`, `boards/m5stack-cores3/main/ui.cpp`) | Darkens once its software implements this section; until then it never darkens |
+| Linux, HDMI screen | No: the DRM backend can only draw black (`sg_backend_drm_blank`), the signal and the screen's light stay on | Ignores `quiet` and `screenOff` for the screen |
+| Linux, SPI screen | No backend for an SPI screen exists | |
+| DFRobot DFR1221 | Not in this repository yet. Its board branch darkens after a fixed 10 minutes | Its board change takes `screenOff` and `quiet` into that rule |
 
 ## 9. Cards
 
@@ -609,7 +686,7 @@ It orders local views (and may place the status view among them); it cannot name
 - The status view cannot be left out: a rotation that does not name `status` has it first. A rotation that names `status` elsewhere puts it there, and the hub views stand right after the status, wherever it is. With the rotation `a status b` and two hub views held, the turn is `a`, the status, the two hub views in the order sent, `b`; under `decision_pending` the views shown are the status, `a`, the status, the first hub view, the status, the second hub view, the status, `b`, and again from the start.
 - A rotation that names an id starting with `hub-` is refused, as is any rotation the device cannot read; a device with a refused rotation turns as if none were set.
 - A view that is not live (a card that is not held, or whose time is over, a hub view the device no longer holds, or an id nothing has) is passed over without waiting. When the status view is the only live view, nothing turns.
-- Turning starts from the status view, whenever it starts: when the level becomes `calm` or `decision_pending`, and when a live hub or local view appears while only the status was live.
+- Turning starts from the status view, whenever it starts: when the level becomes `calm` or `decision_pending`, when a live hub or local view appears while only the status was live, and when a dark screen lights again while it is still calm (8.5).
 - When the hub or local view on the screen stops being live (its card is cleared or its time is over, or the device drops its hub views or takes an answer without that view's id), the status view is shown at once and stands for its whole time. When an answer that is taken holds a view with the id of the hub view on the screen, that view stays, drawn with its new parts, and its time goes on.
 - Taking a card off and putting it back changes nobody's turn. With no rotation set, a sender that keeps inventing new ids just after the one on the screen can keep the others waiting; whoever may send cards is trusted not to.
 
