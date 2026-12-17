@@ -2025,12 +2025,15 @@ static void test_views_dropped_when_names_turn_off(void) {
   status_body = CALM_NO_NAMES;
   CHECK_INT(views_at(&r, 1200), 1120);
   CHECK_INT(r.f.views_held, 0);
-  /* A critical status that turns names off drops them too. */
+  /* A critical level keeps them while names stay on; a critical status that turns names off drops them. */
   rig_views(&r, CALM);
   CHECK_INT(views_at(&r, 1100), 1000);
   views_answer(&r, 200, HV60);
-  status_body = CRITICAL_NO_NAMES;
+  status_body = CRIT;
   CHECK_INT(run_to(&r, 1015), SG_JOB_NONE);
+  CHECK_INT(r.f.views_held, 1);
+  status_body = CRITICAL_NO_NAMES;
+  CHECK_INT(run_to(&r, 1030), SG_JOB_NONE);
   CHECK_INT(r.f.views_held, 0);
 }
 

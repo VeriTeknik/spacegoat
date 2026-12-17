@@ -256,7 +256,7 @@ The device shows a view as it is sent: it judges no name in a view.
 It knows one thing about names: whether a status allowed them while the views it holds were taken or since.
 Views held while a status said `showNames` is `true` (when they were taken or at any read after) are dropped at once when a status answer says it is `false`, so that turning names off does not wait for the next views answer or the hold time.
 Views taken while it said `false`, with no status since saying `true`, stay.
-This drop does not end the conditions for reading views: no wait changes, and the next request is made at the pace, back-off or 5 minutes then running.
+This drop does not end the conditions for reading views: no wait changes, and the next request is made at the pace or back-off then running.
 A setting turned on and off again between two status reads is not seen: views taken in that time go with the next views answer or their hold time.
 
 **How a device reads it.** What a device finds decides whether it takes the whole body, a view, or neither:
