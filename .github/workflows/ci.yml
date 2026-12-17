@@ -146,13 +146,6 @@ jobs:
           set -eu
           cc -Wall -Wextra -Werror -DCONFIG_SG_HUB_URL='"https://hub.example.invalid"' -I tests/stubs -I . -I ../../../core/include -I ../../../core/third_party/monocypher tests/hub_client_test.c hub_client.c ../../../core/src/*.c ../../../core/third_party/monocypher/monocypher.c ../../../core/third_party/monocypher/monocypher-ed25519.c -lm -o /tmp/hub_client_test
           /tmp/hub_client_test
-      - name: The round screen goes dark only when calm, and the touch that wakes it does nothing else
-        working-directory: boards/dfrobot-dfr1221
-        shell: bash
-        run: |
-          set -eu
-          cc -std=c11 -Wall -Wextra -Werror -I main -I ../common/lvgl/src -I ../../core/include tests/sleep_rule_test.c main/sleep_rule.c ../common/lvgl/src/press.c -o /tmp/sleep_rule_test
-          /tmp/sleep_rule_test
       - name: Build
         working-directory: boards/m5stack-cores3
         shell: bash
@@ -191,6 +184,62 @@ jobs:
             fi
             echo "refused '$origin'"
           done
+
+  board-dfr1221:
+    name: Board firmware (DFRobot DFR1221)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The same pinned toolchain image as the CoreS3 job. The builds prove the firmware compiles and fits, nothing more:
+    # the hub origin is a placeholder, so neither image is one to put on a device.
+    container: espressif/idf:v5.5.6@sha256:bf72fe7a15c22849a9a94147301165a545fb8905d97c176cf748e3e4614cac84
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The loop stops waiting for a views request at its deadline, never takes its late answer, and the status lane goes on
+        working-directory: boards/dfrobot-dfr1221
+        shell: bash
+        run: |
+          set -eu
+          cc -Wall -Wextra -Werror -I main tests/worker_lane_test.c main/worker_lane.c -o /tmp/worker_lane_test
+          /tmp/worker_lane_test
+      - name: The round screen goes dark only when calm, and the touch that wakes it does nothing else
+        working-directory: boards/dfrobot-dfr1221
+        shell: bash
+        run: |
+          set -eu
+          cc -std=c11 -Wall -Wextra -Werror -I main -I ../common/lvgl/src -I ../../core/include tests/sleep_rule_test.c main/sleep_rule.c ../common/lvgl/src/press.c -o /tmp/sleep_rule_test
+          /tmp/sleep_rule_test
+      - name: Build, the product image
+        working-directory: boards/dfrobot-dfr1221
+        shell: bash
+        run: |
+          set -eu
+          . "$IDF_PATH/export.sh" >/dev/null
+          printf 'CONFIG_SG_HUB_URL="https://hub.example.invalid"\n' > sdkconfig.ci
+          idf.py -B build -D SDKCONFIG=build/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci" build
+      - name: Build, the development image that keeps NVS, on the development device's partition table
+        working-directory: boards/dfrobot-dfr1221
+        shell: bash
+        run: |
+          set -eu
+          . "$IDF_PATH/export.sh" >/dev/null
+          # Its own build directory and sdkconfig: the one the build above wrote would otherwise win over the fragment.
+          idf.py -B build-dev -D SDKCONFIG=build-dev/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.dev;sdkconfig.ci" build
+          grep -qx 'CONFIG_SG_DEV_KEEP_NVS=y' build-dev/sdkconfig
+          grep -qx '# CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE is not set' build-dev/sdkconfig
+          grep -qx 'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-dev.csv"' build-dev/sdkconfig
+      - name: The development image fits the development device's application slot (app0, 3584K)
+        working-directory: boards/dfrobot-dfr1221
+        shell: bash
+        run: |
+          set -eu
+          # The slot the image is written to on that device (partitions-dev.csv). Checked here on its own, so that a
+          # table changed in the same commit cannot move the limit unseen.
+          limit=$((3584 * 1024))
+          size=$(stat -c %s build-dev/spacegoat_dfr1221.bin)
+          echo "development image: $size bytes of $limit"
+          test "$size" -le "$limit"
 
   board-linux:
     name: Board, Linux (screens)

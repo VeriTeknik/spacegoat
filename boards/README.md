@@ -5,7 +5,7 @@ One directory per board: the thin layer that gives [`core/`](../core/) a screen,
 | Board | State |
 |---|---|
 | [`m5stack-cores3/`](m5stack-cores3/) | Development: pairs, asks for the company's name to be confirmed, shows the status |
-| [`dfrobot-dfr1221/`](dfrobot-dfr1221/) | Development, first step: the round panel, LVGL and touch; does not pair yet |
+| [`dfrobot-dfr1221/`](dfrobot-dfr1221/) | Development: the round screen, touch and the setup network; asks to be paired and turns the hub views; reached the hub on a test card, pairing not yet seen there |
 | [`linux/`](linux/) | Development: runs on a Raspberry Pi 3's own screen as a service; pairs, asks for the company's name to be confirmed, shows the status |
 
 [`common/`](common/) holds what every board shares: the texts of the screens, in every language.

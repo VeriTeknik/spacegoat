@@ -5,8 +5,11 @@ The display device firmware for the DFRobot DFR1221 (ESP32-S3, 16 MB flash, 8 MB
 It is the thin layer around [`core/`](../../core/), as the [CoreS3 board](../m5stack-cores3/) is: storage, network, clock and the HTTPS client are the shared ESP32 platform layer ([`sg_esp`](../esp-common/sg_esp/), with the core as [`sg_core`](../esp-common/sg_core/)), and the screens are the ones every LVGL board shares ([`common/lvgl`](../common/lvgl/)), drawn in round mode: the screens take the whole circle, with letters sized by it, and the views the rectangle their two columns need inside it.
 
 > **Status: development.**
-> It runs the core's screen flow: it pairs, reads the status and the hub views and turns them, and opens the setup network.
+> It runs the core's screen flow: it asks to be paired, reads the status and the hub views and turns them, and opens the setup network.
+> On the test card it has opened its setup network (a phone joined it from the QR code and opened the form), joined the office network and reached the production hub over verified TLS.
+> The hub refused the pairing request (403) because the device's fingerprint was not registered, so pairing, the status and the views have not yet been seen on a card.
 > It sends the tones to the board's I2S amplifier, but on the test card none was heard (see "Known limits"), and the screen goes dark when it has nothing to say.
+> **Do not hand a device with this firmware to anyone:** see "Known limits".
 
 ## Wiring
 
@@ -36,6 +39,12 @@ The worker (`main/worker.c`) sends the hub requests and sets the clock on two Fr
 `sg_hub_views` bounds what it answers to those 5 seconds but not how long the call takes: a name lookup, a handshake or a peer that trickles its answer can hold it longer.
 At the deadline the flow is told the request did not get through and goes on to its next job on the hub lane; whatever the late call brings back is dropped, and a new views request is refused until it has returned.
 The rule is `main/worker_lane.c`, without FreeRTOS, and `tests/worker_lane_test.c` checks it on the host.
+
+A request that does not get through is tried again later, and the wait doubles each time, as on every board (the core's rule).
+The enrollment request waits 10 seconds after the first failure, then 20, 40 and so on up to 5 minutes, and starts from 10 seconds again only after an answer the hub accepted (`core/src/sg_enroll.c`).
+The views request does the same from 60 seconds up to 10 minutes, and starts again after an answer it read (`core/src/sg_flow.c`).
+Each wait has up to a quarter of itself added at random.
+A views request the worker refuses, because the late one has not returned, counts as one that did not get through: its wait doubles like any other.
 
 The setup network (`main/setup_net.c`) runs on a task of its own, the CoreS3 board's session with the screen taken out, and the loop draws how it stands as a menu with one item that closes it (`main/setup_menu.c`, as the Linux board's).
 It opens by itself when no network is saved, or when the saved one does not come up within five minutes of starting (spec/device.md section 5).
@@ -81,6 +90,11 @@ cc -Wall -Wextra -Werror -I main tests/worker_lane_test.c main/worker_lane.c -o 
 cc -std=c11 -Wall -Wextra -Werror -I main -I ../common/lvgl/src -I ../../core/include tests/sleep_rule_test.c main/sleep_rule.c ../common/lvgl/src/press.c -o /tmp/sleep_rule_test && /tmp/sleep_rule_test
 ```
 
+CI runs both in the job "Board firmware (DFRobot DFR1221)" (`.github/workflows/ci.yml`).
+The same job builds the product image and the development image, with the placeholder hub origin `https://hub.example.invalid` (`sdkconfig.ci`, written by the job), and checks that the development image fits `app0` (3584K).
+Neither image is one to put on a device.
+That every line of a round screen stays inside the circle is checked by `round_fit_test`, in the Linux board's job.
+
 ## Partition tables
 
 | File | Used by | Layout |
@@ -124,6 +138,10 @@ Two more options of the same menu are for the speaker, which was not heard on th
 A build without them, the product's, plays no tone at start and drives GPIO48 high.
 A partition it cannot read without erasing it stops the device with a storage fault ("storage cannot be read without erasing it, and this build keeps NVS (SG_DEV_KEEP_NVS): stopped" on the console); one it can read is opened ("store opened, NVS kept").
 
+The boot screen shows the image's version, which the build takes from `git describe`.
+In a git worktree, `.git` is a file that points into the main repository's `.git` directory.
+A build in a container must therefore mount the main repository's `.git` at its own path as well as the worktree; without it the build cannot read the repository, and the boot screen shows "1".
+
 Build it in its own build directory and sdkconfig, and check the result before writing anything:
 
 ```sh
@@ -145,8 +163,28 @@ esptool --chip esp32s3 --port <port> write-flash 0x10000 build-dev/spacegoat_dfr
 
 The device's OTA data selects `app0`, so it starts the new image; writing its own application back to 0x10000 restores it.
 
+### Rules for the development device
+
+The development device is Uğur's (the author of Maylo Quota Dial), and its own program and settings must survive every step.
+
+- Verify the backups first: before anything is written, the device's flash has been read out and each backup checked against its digest.
+- Write only the application slot, `app0` at 0x10000, with the command above.
+- The development build keeps NVS: it is built with `sdkconfig.dev` (`CONFIG_SG_DEV_KEEP_NVS`, `partitions-dev.csv`), and the check above has printed its line.
+- Never run `espefuse`, `idf.py efuse-*`, a build with `SG_SECURE_STORAGE=y`, or an erase of the whole flash (`erase-flash`).
+  An eFuse cannot be written back, and an erase takes the device's own program and settings with it.
+- NVS backups never leave the owner's machine: they hold Wi-Fi passwords.
+- The product's protection is flash encryption together with NVS encryption.
+  Neither is enabled in this image, so everything in NVS, the device key's seed included, is plain text in flash.
+
 ## Known limits
 
+- Storage is not encrypted: flash encryption and NVS encryption are both off, so the device key's seed and the saved network's password are plain text in flash, readable by anyone with a USB cable (see "Memory").
+- This board takes no cards (spec/device.md section 9.3): it runs no second program to take them from senders, and its views are the status and the hub's.
+- One network is saved; the setup form replaces it.
+- The reset and storage-fault texts are still worded for the Linux board, because the shared screen layer (`boards/common/lvgl/src/ui.c`) uses `SG_T_RESET_BODY_HOST` and `SG_T_STORAGE_FAULT_HOST`.
+  The reset confirmation says the key and the pairing are erased, and does not say that the saved network goes too.
+  The storage fault asks the reader to check a storage directory and its owner, which this board does not have.
+- There is no software update: the product table has two application slots for it, but the contract's `esp-app` updater is not written.
 - Tones (spec/device.md section 7.6): on the test card (17-18.12.2026) the ready tone played at start (`SG_DEV_BOOT_TONE`) was not heard, with GPIO48 driven high and, in a second build, driven low.
   Until that changes, the tones need an external speaker, or are silent on this board.
   It is not known whether a speaker is fitted: only that nothing was heard.
@@ -159,5 +197,6 @@ The device's OTA data selects `app0`, so it starts the new image; writing its ow
 |---|---|---|---|
 | Arduino_GFX, the `st77916_150_init_operations` table | `main/panel_init_table.h`, converted to the driver's command list (only the form changed; the file says how) | `src/display/Arduino_ST77916.h` at commit `6c7e342f44273a3c9a3adc853a87b476effda6e2` | BSD (the full notice is in the file) |
 | `espressif/esp_lcd_st77916` | fetched by the component manager (`main/idf_component.yml`, `dependencies.lock`) | 2.0.2 | Apache-2.0 |
+| `espressif/cmake_utilities` | fetched by the component manager as a dependency of `esp_lcd_st77916` (`dependencies.lock`) | 0.5.3 | Apache-2.0 |
 | LVGL and the fonts | [`common/lvgl/README.md`](../common/lvgl/README.md) | | |
 | Maylo Quota Dial, the boot splash (`MayloQuotaDial/BootSplash.h`, with `Dial::arc`, `Dial::mix`, `Dial::c565` and `radialBackground`) | `main/dial.c`, written again in C: the gradient's palette, the arcs and the splash's 950 ms (the file says what changed) | [github.com/ugurozer84/maylo-quota-dial](https://github.com/ugurozer84/maylo-quota-dial) at commit `3a343806e9a5f0f25efc2dac14e2f3312fd32a8b` | MIT (the full notice is in the file) |
