@@ -7,7 +7,7 @@ It is the thin layer around [`core/`](../../core/), as the [CoreS3 board](../m5s
 > **Status: development.**
 > It runs the core's screen flow: it asks to be paired, reads the status and the hub views and turns them, and opens the setup network.
 > On the test card it has opened its setup network (a phone joined it from the QR code and opened the form), joined the office network and reached the production hub over verified TLS.
-> The hub refused the pairing request (403) because the device's fingerprint was not registered, so pairing, the status and the views have not yet been seen on a card.
+> On 18.12.2026 (development build 653a387, production hub), with its fingerprint registered in the panel, it paired, read the status and the views (200 at every poll) and drew them as dials; a swipe turned the views, and the screen went dark after ten calm, untouched minutes and woke on a touch.
 > It sends the tones to the board's I2S amplifier, but on the test card none was heard (see "Known limits"), and the screen goes dark when it has nothing to say.
 > **Do not hand a device with this firmware to anyone:** see "Known limits".
 
