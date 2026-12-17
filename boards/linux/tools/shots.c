@@ -836,35 +836,129 @@ static int any_cut(lv_obj_t *obj) {
   return 0;
 }
 
-/* The parts of a dial that must never cover one another, each one box; the bars and their names and values are one
- * part, "bars". */
-#define DIAL_PARTS 9
+/* The parts of a dial that must never cover one another, each its own box: every bar, name and value too, so that a
+ * name running into its neighbour's bar is seen. A bar's fill stands inside its bar and is not one of them. */
+#define DIAL_PARTS (12 + 3 * SG_SHAPE_LABELS_MAX)
 static unsigned dial_parts(lv_area_t *box, const char **name) {
-  static const char *const parts[] = {"dot", "dev-mark", "notice", "eyebrow", "number", "line", "small", "progress"};
-  static const char *const bars[] = {"bar", "list-name", "list-value"};
-  lv_obj_t *found[SG_SHAPE_LABELS_MAX * 2 + 2];
+  static const char *const parts[] = {"dot", "dev-mark", "notice", "eyebrow", "number", "line", "small", "progress", "bar", "list-name", "list-value"};
+  lv_obj_t *found[DIAL_PARTS];
   unsigned n = 0, k, j, got;
-  lv_area_t a, all = {0, 0, -1, -1};
   for (k = 0; k < sizeof parts / sizeof parts[0]; k++) {
-    got = collect(sg_ui_root(), parts[k], found, 2, 0);
-    for (j = 0; j < got && j < 2 && n < DIAL_PARTS; j++) {
+    got = collect(sg_ui_root(), parts[k], found, DIAL_PARTS, 0);
+    for (j = 0; j < got && j < DIAL_PARTS && n < DIAL_PARTS; j++) {
       lv_obj_get_coords(found[j], &box[n]);
       name[n++] = parts[k];
     }
   }
-  for (k = 0; k < sizeof bars / sizeof bars[0]; k++) {
-    got = collect(sg_ui_root(), bars[k], found, SG_SHAPE_LABELS_MAX * 2 + 2, 0);
-    for (j = 0; j < got && j < SG_SHAPE_LABELS_MAX * 2 + 2; j++) {
-      lv_obj_get_coords(found[j], &a);
-      if (all.x2 < all.x1) all = a;
-      else join(&all, &a);
+  return n;
+}
+
+/* The gauge's annulus on a circle 360 across: radius 141 to 154, from 139 degrees 263 round (clockwise from three
+ * o'clock), that is everywhere but the foot where the pills stand. */
+static int on_gauge(int x, int y, int w, int h) {
+  const double side = w < h ? w : h, dx = x + 0.5 - w / 2.0, dy = y + 0.5 - h / 2.0, d = sqrt(dx * dx + dy * dy);
+  double deg = atan2(dy, dx) * 180.0 / 3.14159265358979;
+  if (deg < 0) deg += 360.0;
+  return d >= 141.0 * side / 360.0 && d <= 154.0 * side / 360.0 && (deg >= 139.0 || deg <= 42.0);
+}
+
+/* The hue a view is drawn in where its gauge carries no fill (spec/device.md 10.3): blue for a local view, its tone for
+ * a service view; HUE_NONE when it has no tone of a level. */
+static int tone_hue(sg_tone tone);
+static int fill_hue(sg_tone tone, unsigned fill);
+static int own_hue(const sg_view *v) {
+  if (v->source == SG_VIEW_LOCAL) return HUE_BLUE;
+  if (v->tone == SG_TONE_CALM || v->tone == SG_TONE_ATTENTION || v->tone == SG_TONE_CRITICAL) return tone_hue(v->tone);
+  return HUE_NONE;
+}
+
+/* The emphasised part of the view's line, as bytes. */
+static void mark_text(const sg_view *v, char *out, size_t cap) {
+  size_t i, a = 0, b = 0, o = 0;
+  unsigned cp = 0;
+  for (i = 0;; i++) {
+    if (!v->line[i] || ((unsigned char)v->line[i] & 0xc0) != 0x80) {
+      if (cp == v->mark_start) a = i;
+      if (cp == (unsigned)v->mark_start + v->mark_len) b = i;
+      if (!v->line[i]) break;
+      cp++;
     }
   }
-  if (all.x2 >= all.x1 && n < DIAL_PARTS) {
-    box[n] = all;
-    name[n++] = "bars";
+  if (!v->mark_len || b < a) b = a;
+  for (i = a; i < b && o + 1 < cap; i++) out[o++] = v->line[i];
+  out[o] = 0;
+}
+
+/* The number a dial must draw in its large digits, worked out from the view and not from the drawer: a ring's or a
+ * stream's fill with its sign where the language puts it; else an emphasis that is a number; else, for the status, the
+ * count its sentence holds. "" when it has none of at most four digits. */
+static void expected_number(const sg_view *v, int lang, char *out, size_t cap) {
+  char mark[64];
+  size_t i, o = 0;
+  int digits = 0, ok = 1;
+  out[0] = 0;
+  if (v->shape.kind == SG_SHAPE_RING || v->shape.kind == SG_SHAPE_STREAM) {
+    if (lang == SG_LANG_TR) snprintf(out, cap, "%%%u", (unsigned)v->shape.fill);
+    else snprintf(out, cap, "%u%%", (unsigned)v->shape.fill);
+    return;
   }
-  return n;
+  if (v->shape.kind == SG_SHAPE_BODIES || v->shape.kind == SG_SHAPE_CONSTELLATION) return;
+  mark_text(v, mark, sizeof mark);
+  for (i = 0; mark[i]; i++) {
+    const char c = mark[i];
+    if (c >= '0' && c <= '9') digits++;
+    else if (c == ' ' && (i == 0 || !mark[i + 1])) continue;
+    else if (c != '%' && c != '+' && c != '.' && c != ',') ok = 0;
+    if (o + 1 < cap) out[o++] = c;
+  }
+  out[o] = 0;
+  if (ok && digits >= 1 && digits <= 4) return;
+  out[0] = 0;
+  if (v->shape.kind != SG_SHAPE_SPHERE) return;
+  for (i = 0; v->line[i] && !(v->line[i] >= '0' && v->line[i] <= '9'); i++) {
+  }
+  for (o = 0, digits = 0; v->line[i] >= '0' && v->line[i] <= '9' && o + 1 < cap; i++, digits++) out[o++] = v->line[i];
+  out[o] = 0;
+  if (digits > 4) out[0] = 0;
+}
+
+/* The characters the large number on the screen shows, read from its pixels: each digit by its seven segments (Maylo's
+ * cell, 36 by 55, 40 apart, scaled to the box), against `want`'s widths for the signs between them. 1 when every digit
+ * of `want` is drawn with exactly its segments. */
+static int digits_drawn(const uint8_t *rgb, int w, const lv_area_t *box, const char *want, char *seen, size_t cap) {
+  static const uint8_t seven_bits[10] = {0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f};
+  /* The middle of each segment in the cell: top, upper right, lower right, bottom, lower left, upper left, middle. */
+  static const float at[7][2] = {{18, 2.5f}, {32.5f, 15}, {32.5f, 40}, {18, 52.5f}, {3.5f, 40}, {3.5f, 15}, {18, 27.5f}};
+  const float k = (float)(lv_area_get_height(box) - 1) / 55.0f;
+  float x = (float)box->x1;
+  size_t i, o = 0;
+  int all = 1;
+  for (i = 0; want[i]; i++) {
+    const char c = want[i];
+    float gw = c >= '0' && c <= '9' ? 36 : c == '%' ? 24 : c == '+' ? 30 : 9;
+    if (c >= '0' && c <= '9') {
+      unsigned bits = 0, b, d;
+      for (b = 0; b < 7; b++) {
+        const int px = (int)lroundf(x + at[b][0] * k), py = (int)lroundf((float)box->y1 + at[b][1] * k);
+        int dx, dy, lit = 0;
+        for (dy = -1; dy <= 1; dy++)
+          for (dx = -1; dx <= 1; dx++) {
+            const uint8_t *p = rgb + 3 * ((py + dy) * w + px + dx);
+            if (p[0] > 150 && p[1] > 150 && p[2] > 150) lit = 1;
+          }
+        if (lit) bits |= 1u << b;
+      }
+      for (d = 0; d < 10 && seven_bits[d] != bits; d++) {
+      }
+      if (d == 10 || (char)('0' + d) != c) all = 0;
+      if (o + 1 < cap) seen[o++] = d < 10 ? (char)('0' + d) : '?';
+    } else if (o + 1 < cap) {
+      seen[o++] = c;
+    }
+    x += (gw + 4) * k;
+  }
+  seen[o] = 0;
+  return all;
 }
 
 /* The pixels of the gauge's ring (radius 141 to 154 on a circle 360 across), counted by hue. */
@@ -989,6 +1083,103 @@ static int check_dial(lv_display_t *disp, const sg_view *v, sg_level level, unsi
   if (!may_cut && any_cut(sg_ui_root())) {
     printf("A DIAL GAVE WAY %dx%d %s: something is cut\n", w, h, what);
     failures++;
+  }
+  /* The "!" says "!". */
+  if (dev_mark_now && (!sg_ui_text_of("dev-mark-sign", got, sizeof got) || strcmp(got, "!") != 0)) {
+    printf("THE DEVELOPMENT MARK DOES NOT SAY ! %dx%d %s\n", w, h, what);
+    failures++;
+  }
+  /* Nothing stands on the gauge: every part's box is clear of its annulus. */
+  {
+    lv_obj_t *root = sg_ui_root();
+    uint32_t c, kids = lv_obj_get_child_count(root);
+    for (c = 0; c < kids; c++) {
+      lv_obj_t *part = lv_obj_get_child(root, (int32_t)c);
+      const char *own = lv_obj_get_user_data(part);
+      lv_area_t pa;
+      int x, y, hit = 0;
+      lv_obj_get_coords(part, &pa);
+      for (y = pa.y1 < 0 ? 0 : pa.y1; y <= pa.y2 && y < h && !hit; y++)
+        for (x = pa.x1 < 0 ? 0 : pa.x1; x <= pa.x2 && x < w && !hit; x++) hit = on_gauge(x, y, w, h);
+      if (hit) {
+        printf("A PART OF A DIAL STANDS ON ITS GAUGE %dx%d %s: %s %d,%d-%d,%d\n", w, h, what, own ? own : "?", (int)pa.x1, (int)pa.y1, (int)pa.x2,
+               (int)pa.y2);
+        failures++;
+      }
+    }
+  }
+  /* A view whose gauge carries no fill (a horizon, bodies) still shows its own colour, on a thin edge ring. */
+  if ((v->shape.kind == SG_SHAPE_HORIZON || v->shape.kind == SG_SHAPE_BODIES) && own_hue(v) != HUE_NONE) {
+    unsigned ring[HUE_COUNT];
+    ring_hues(rgb_now, w, h, ring);
+    if (ring[own_hue(v)] < 12) {
+      printf("A DIAL DOES NOT SHOW ITS VIEW'S COLOUR %dx%d %s: %u pixels of it on the edge\n", w, h, what, ring[own_hue(v)]);
+      failures++;
+    }
+  }
+  /* A fill gauge is lit as far as its fill, in its colour: read along the gauge's middle, degree by degree. */
+  if ((v->shape.kind == SG_SHAPE_RING || v->shape.kind == SG_SHAPE_STREAM) && own_hue(v) != HUE_NONE) {
+    const int want_hue = v->source == SG_VIEW_LOCAL ? HUE_BLUE : fill_hue(v->tone, v->shape.fill);
+    const double side = w < h ? w : h, r = 147.5 * side / 360.0;
+    unsigned lit = 0, steps = 0;
+    double deg;
+    for (deg = 139.0; deg < 139.0 + 263.0; deg += 0.5, steps++) {
+      const int x = (int)floor(w / 2.0 + cos(deg * 3.14159265358979 / 180.0) * r), y = (int)floor(h / 2.0 + sin(deg * 3.14159265358979 / 180.0) * r);
+      if (hue_of(rgb_now + 3 * (y * w + x)) == want_hue) lit++;
+    }
+    if (fabs((double)lit / steps - v->shape.fill / 100.0) > 0.03) {
+      printf("A DIAL'S GAUGE IS NOT LIT AS FAR AS ITS FILL %dx%d %s: %.0f%% lit for %u\n", w, h, what, 100.0 * lit / steps, (unsigned)v->shape.fill);
+      failures++;
+    }
+  }
+  /* The large digits are the number the view holds, read from the pixels; and a line beside them drops its emphasis
+   * only when the emphasis is that same number, sign and decimals and all. */
+  {
+    char want[24], seen[24], mark[64];
+    lv_obj_t *num[1];
+    expected_number(v, lang, want, sizeof want);
+    if (collect(sg_ui_root(), "number", num, 1, 0) == 1) {
+      lv_area_t na;
+      lv_obj_get_coords(num[0], &na);
+      if (!want[0] || !digits_drawn(rgb_now, w, &na, want, seen, sizeof seen)) {
+        printf("A DIAL DRAWS THE WRONG NUMBER %dx%d %s: \"%s\" for \"%s\"\n", w, h, what, want[0] ? seen : "?", want);
+        failures++;
+      }
+    }
+    mark_text(v, mark, sizeof mark);
+    if (sg_ui_text_of("line", got, sizeof got)) {
+      char *nb;
+      while ((nb = strstr(got, "\xC2\xA0")) != NULL) {
+        *nb = ' ';
+        memmove(nb + 1, nb + 2, strlen(nb + 2) + 1);
+      }
+    } else {
+      got[0] = 0;
+    }
+    if (got[0] && v->mark_len && count_of(disp, "line-cut") == 0 && strcmp(got, v->line) != 0) {
+      char trimmed[64];
+      size_t a0 = 0, b0 = strlen(mark);
+      while (mark[a0] == ' ') a0++;
+      while (b0 > a0 && mark[b0 - 1] == ' ') b0--;
+      snprintf(trimmed, sizeof trimmed, "%.*s", (int)(b0 - a0), mark + a0);
+      if (strcmp(trimmed, want) != 0) {
+        printf("A DIAL DROPS AN EMPHASIS THAT IS NOT ITS NUMBER %dx%d %s: \"%s\" under \"%s\"\n", w, h, what, got, want);
+        failures++;
+      }
+    }
+  }
+  /* Under the digits the line takes two lines at most: a longer one goes to smaller letters, and is cut only when the
+   * smallest cannot hold it. */
+  if (sg_ui_has("number")) {
+    lv_area_t la;
+    lv_obj_t *line = the_one(disp, "line", &la);
+    if (line) {
+      const int32_t lines = lv_spangroup_get_expand_height(line, lv_obj_get_content_width(line)) / lv_font_get_line_height(lv_obj_get_style_text_font(line, 0));
+      if (lines > 2) {
+        printf("A LINE UNDER THE DIGITS TAKES %d LINES %dx%d %s\n", (int)lines, w, h, what);
+        failures++;
+      }
+    }
   }
   n = dial_parts(box, names);
   for (a = 0; a < n; a++)
@@ -1663,8 +1854,8 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
       }
     }
     /* Bodies and nodes large, their names whole in a list: every count, short names and names at the bound in the
-     * widest letters, in a service view of each tone and in a card. */
-    if (big) {
+     * widest letters, in a service view of each tone and in a card. On a round display every count as a dial. */
+    if (big || round_now) {
       static const char *const everyday[] = {"web-1", "db-1", "mail", "cache", "build", "backup", "edge"};
       static const sg_tone tones[] = {SG_TONE_CALM, SG_TONE_ATTENTION, SG_TONE_CRITICAL};
       unsigned kind, c, which, k;
@@ -1699,7 +1890,7 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
             snprintf(what, sizeof what, "%s of %u, %s", kind ? "nodes" : "bodies", c,
                      which == 0 ? "widest names" : which == 1 ? "widest names in words, service" : which == 2 ? "service" : "card");
             failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 3, what, w, h, lang, drawn);
-            failures += list_faults(disp, rgb, &v, what, w, h);
+            if (!round_now) failures += list_faults(disp, rgb, &v, what, w, h);
           }
     }
     /* A number stays with its word: the paused sentence breaks before its parenthesis, not inside it. */
@@ -2045,6 +2236,184 @@ static int hub_view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const
   return failures;
 }
 
+/* The boxes of the objects of that name on the screen, in drawing order; how many. */
+static unsigned boxes_of(lv_display_t *disp, const char *name, lv_area_t *out, unsigned cap) {
+  lv_obj_t *found[16];
+  unsigned n, k;
+  lv_obj_update_layout(lv_display_get_screen_active(disp));
+  n = collect(lv_display_get_screen_active(disp), name, found, 16, 0);
+  for (k = 0; k < n && k < cap && k < 16; k++) lv_obj_get_coords(found[k], &out[k]);
+  return n;
+}
+
+/* A dial's own cases (round displays only): what changes is drawn again, fills keep their proportion, a stream's peak
+ * never meets the dot or the "!", long names stay off the gauge, an emphasis that is not the gauge's number keeps its
+ * line, and a long line keeps off the pills. */
+static int dial_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *drawn) {
+  int failures = 0, lang = SG_LANG_EN;
+  sg_view v;
+  lv_area_t a[16], b[16];
+  unsigned n, k;
+  if (!round_now) return 0;
+  sg_view_set_lang(SG_LANG_EN);
+  /* A body's size alone changes: its bar is drawn again, wider in a row of three, thicker in a table. */
+  {
+    static const unsigned counts[] = {3, 5};
+    unsigned c;
+    for (c = 0; c < 2; c++) {
+      v = plain_view("disks", SG_VIEW_LOCAL, SG_SHAPE_BODIES, lang);
+      v.shape.count = (uint8_t)counts[c];
+      for (k = 0; k < counts[c]; k++) {
+        snprintf(v.shape.bodies[k].name, sizeof v.shape.bodies[k].name, "disk-%u", k);
+        v.shape.bodies[k].fill = 50;
+        v.shape.bodies[k].size = 1;
+      }
+      sg_view_forget();
+      sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 300, 0, 3);
+      n = boxes_of(disp, "bar", a, 16);
+      for (k = 0; k < counts[c]; k++) v.shape.bodies[k].size = 3;
+      sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 300, 0, 3);
+      *drawn += 2;
+      if (boxes_of(disp, "bar", b, 16) != n || n != counts[c] ||
+          (c == 0 ? lv_area_get_width(&b[0]) <= lv_area_get_width(&a[0]) : lv_area_get_height(&b[0]) <= lv_area_get_height(&a[0]))) {
+        printf("A BODY'S SIZE DOES NOT SHOW %dx%d with %u bodies: %d to %d pixels\n", w, h, counts[c],
+               (int)(c == 0 ? lv_area_get_width(&a[0]) : lv_area_get_height(&a[0])), (int)(n ? (c == 0 ? lv_area_get_width(&b[0]) : lv_area_get_height(&b[0])) : -1));
+        failures++;
+      }
+    }
+  }
+  /* Fills in proportion: bodies at 1, 50 and 100, in a row and in a table, and nodes of 1, 500 and 999 (the one of 1
+   * still a pixel). */
+  {
+    static const unsigned fills[] = {1, 50, 100};
+    unsigned c;
+    for (c = 0; c < 3; c++) {
+      const unsigned count = c == 1 ? 5 : 3;
+      v = plain_view("disks", SG_VIEW_LOCAL, c == 2 ? SG_SHAPE_CONSTELLATION : SG_SHAPE_BODIES, lang);
+      v.shape.count = (uint8_t)count;
+      for (k = 0; k < count; k++) {
+        snprintf(v.shape.bodies[k < SG_VIEW_BODIES_MAX ? k : 0].name, sizeof v.shape.bodies[0].name, "disk-%u", k);
+        snprintf(v.shape.nodes[k].name, sizeof v.shape.nodes[k].name, "node-%u", k);
+        v.shape.bodies[k].fill = (uint8_t)fills[k % 3];
+        v.shape.bodies[k].size = 3;
+        v.shape.nodes[k].count = (uint16_t)(k == 0 ? 1 : k == 1 ? 500 : 999);
+      }
+      sg_view_forget();
+      sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 300, 0, 3);
+      (*drawn)++;
+      if (boxes_of(disp, "bar", a, 16) != count || boxes_of(disp, "bar-fill", b, 16) != count) {
+        printf("A FILL IS MISSING %dx%d case %u: %u fills of %u\n", w, h, c, boxes_of(disp, "bar-fill", b, 16), count);
+        failures++;
+        continue;
+      }
+      for (k = 0; k < 3; k++) {
+        const int table = c == 1, whole = table ? lv_area_get_width(&a[k]) : lv_area_get_height(&a[k]);
+        const int got = table ? lv_area_get_width(&b[k]) : lv_area_get_height(&b[k]);
+        const double share = c == 2 ? (k == 0 ? 1.0 / 999 : k == 1 ? 500.0 / 999 : 1.0) : fills[k] / 100.0;
+        const double want = whole * share;
+        if (got < 1 || fabs(got - want) > 1.0 + (want < 1 ? 1 : 0)) {
+          printf("A FILL IS OUT OF PROPORTION %dx%d case %u, part %u: %d of %d pixels for %.3f\n", w, h, c, k, got, whole, share);
+          failures++;
+        }
+      }
+    }
+  }
+  /* A stream's peak at 37, 63 and 100, with the development mark: the dot and the "!" are what they are with no
+   * peak, pixel for pixel. */
+  {
+    static const unsigned peaks[] = {37, 63, 100};
+    const size_t bytes = (size_t)w * (size_t)h * 3u;
+    uint8_t *bare = malloc(bytes);
+    unsigned p;
+    lv_area_t dot, mark;
+    if (!bare) return failures + 1;
+    set_dev_mark(1);
+    for (p = 0; p < 3; p++) {
+      int x, y, differ = 0;
+      v = plain_view("tokens", SG_VIEW_LOCAL, SG_SHAPE_STREAM, lang);
+      v.shape.fill = 20;
+      v.shape.peak = 0;
+      sg_view_forget();
+      sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 300, 0, 3);
+      lv_refr_now(disp);
+      memcpy(bare, rgb, bytes);
+      if (boxes_of(disp, "dot", &dot, 1) != 1 || boxes_of(disp, "dev-mark", &mark, 1) != 1) {
+        printf("NO DOT OR NO MARK ON A STREAM %dx%d\n", w, h);
+        failures++;
+        break;
+      }
+      v.shape.peak = (uint8_t)peaks[p];
+      sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 300, 0, 3);
+      lv_refr_now(disp);
+      *drawn += 2;
+      for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+          const int in_dot = x >= dot.x1 - 1 && x <= dot.x2 + 1 && y >= dot.y1 - 1 && y <= dot.y2 + 1;
+          const int in_mark = x >= mark.x1 - 1 && x <= mark.x2 + 1 && y >= mark.y1 - 1 && y <= mark.y2 + 1;
+          if ((in_dot || in_mark) && memcmp(bare + 3 * (y * w + x), rgb + 3 * (y * w + x), 3) != 0) differ++;
+        }
+      if (differ) {
+        printf("A STREAM'S PEAK MEETS THE DOT OR THE MARK %dx%d at peak %u: %d pixels\n", w, h, peaks[p], differ);
+        failures++;
+      }
+    }
+    set_dev_mark(0);
+    free(bare);
+  }
+  /* Three nodes with long names, an emphasis that is not the gauge's number, and a long line on a ring: each as a dial
+   * (check_dial: nothing on the gauge, the line, the parts apart). */
+  {
+    char name[96];
+    v = hub_view("hub-services", SG_TONE_CALM, SG_SHAPE_CONSTELLATION, lang);
+    v.shape.count = 3;
+    for (k = 0; k < 3; k++) {
+      wide(v.shape.nodes[k].name, sizeof v.shape.nodes[k].name, SG_VIEW_NODE_NAME_POINTS, 0);
+      v.shape.nodes[k].count = (uint16_t)(10 + 40 * k);
+      v.shape.nodes[k].tone = SG_TONE_CALM;
+    }
+    sg_view_forget();
+    failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 3, "three long-named nodes, widest", w, h, lang, drawn);
+    v = plain_view("quota", SG_VIEW_SERVICE, SG_SHAPE_RING, lang);
+    v.shape.fill = 15;
+    set_line(&v, "*1.5* GB free");
+    sg_view_forget();
+    failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 3, "an emphasis of 1.5 on a fill of 15", w, h, lang, drawn);
+    for (k = 0; k < 2; k++) {
+      char line[300];
+      v = plain_view("quota", SG_VIEW_SERVICE, SG_SHAPE_RING, lang);
+      v.shape.fill = 62;
+      wide(line, sizeof line, SG_VIEW_LINE_POINTS, k ? 5 : 3);
+      set_line(&v, line);
+      sg_view_forget();
+      snprintf(name, sizeof name, "a ring's longest line, words of %u", k ? 5u : 3u);
+      failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 3, name, w, h, lang, drawn);
+    }
+    /* A horizon and bodies in each tone, and local: the view's colour on the edge. */
+    for (k = 0; k < 4; k++) {
+      static const sg_tone tones[] = {SG_TONE_CALM, SG_TONE_ATTENTION, SG_TONE_CRITICAL};
+      unsigned shape;
+      for (shape = 0; shape < 2; shape++) {
+        v = k < 3 ? hub_view("hub-x", tones[k], shape ? SG_SHAPE_BODIES : SG_SHAPE_HORIZON, lang)
+                  : plain_view("x", SG_VIEW_LOCAL, shape ? SG_SHAPE_BODIES : SG_SHAPE_HORIZON, lang);
+        set_line(&v, "Everything is quiet");
+        if (shape) {
+          unsigned j;
+          v.shape.count = 2;
+          for (j = 0; j < 2; j++) {
+            snprintf(v.shape.bodies[j].name, sizeof v.shape.bodies[j].name, "disk-%u", j);
+            v.shape.bodies[j].fill = 10;
+            v.shape.bodies[j].size = 1;
+          }
+        }
+        sg_view_forget();
+        snprintf(name, sizeof name, "%s in tone %u", shape ? "bodies" : "a horizon", k);
+        failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 3, name, w, h, lang, drawn);
+      }
+    }
+  }
+  return failures;
+}
+
 /* When LVGL said something at error level since the last call, says so, with where it was drawing. The
  * line itself is on standard error, with SG_LVGL_ERROR_PREFIX. A screen's objects are deleted when the next one is
  * built, so both are named. */
@@ -2193,15 +2562,29 @@ int main(int argc, char **argv) {
     lvgl_said(w, h, "the views", "the views (polish)");
     failures += hub_view_checks(disp, rgb, w, h, argc > 1 ? argv[1] : NULL, &drawn);
     lvgl_said(w, h, "the views (polish)", "the hub views");
+    failures += dial_checks(disp, rgb, w, h, &drawn);
+    lvgl_said(w, h, "the hub views", "the dial's own cases");
     if (round_now) {
       /* The cloud of a view, drawn frame by frame, and then a screen in place of the view. */
       sg_view views[16];
       shape_views(views, SG_LANG_EN);
+      /* A dial's next frame differs from the last in its pill, its fill and its words, and only what changed is drawn. */
+      const size_t bytes = (size_t)w * (size_t)h * 3u;
+      uint8_t *before = malloc(bytes);
+      if (!before) return 2;
       sg_view_forget();
       sg_view_draw(&views[3], SG_LEVEL_CALM, "Example Ltd", VIEW_T, 300, 0, 3);
       lv_refr_now(disp);
-      sg_view_draw(&views[3], SG_LEVEL_CALM, "Example Ltd", VIEW_T + 1.0f / 30.0f, 300, 0, 3);
+      memcpy(before, rgb, bytes);
+      views[3].shape.fill = (uint8_t)(views[3].shape.fill + 9);
+      sg_view_draw(&views[3], SG_LEVEL_CALM, "Example Ltd", VIEW_T + 1.0f / 30.0f, 700, 0, 3);
+      lv_refr_now(disp);
       drawn += 2;
+      if (memcmp(before, rgb, bytes) == 0) {
+        printf("A VIEW'S NEXT FRAME IS THE SAME FRAME %dx%d\n", w, h);
+        failures++;
+      }
+      free(before);
       failures += trace_checks(disp, rgb, "a view's next frame", w, h);
     }
     {
@@ -2226,6 +2609,28 @@ int main(int argc, char **argv) {
     lv_display_delete(disp);
     lvgl_said(w, h, last, "no display");
     last = "nothing";
+    if (round_now) {
+      /* A second round display after the first is gone: its dials have their gauge too. */
+      lv_display_t *again = sg_backend_headless(w, h, rgb);
+      sg_view v = plain_view("quota", SG_VIEW_LOCAL, SG_SHAPE_RING, SG_LANG_EN);
+      unsigned ring[HUE_COUNT];
+      v.shape.fill = 62;
+      if (!again || sg_ui_create(again, ttf, ttf_len) != 0) return 2;
+      lv_obj_set_style_bg_color(lv_display_get_layer_bottom(again), lv_color_black(), 0);
+      lv_obj_set_style_bg_opa(lv_display_get_layer_bottom(again), LV_OPA_COVER, 0);
+      sg_view_forget();
+      sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T, 300, 0, 3);
+      lv_refr_now(again);
+
+      drawn++;
+      ring_hues(rgb, w, h, ring);
+      if (ring[HUE_BLUE] < 100) {
+        printf("A SECOND ROUND DISPLAY DRAWS NO GAUGE %dx%d: %u blue pixels on it\n", w, h, ring[HUE_BLUE]);
+        failures++;
+      }
+      lv_display_delete(again);
+      lvgl_said(w, h, "a second round display", "no display");
+    }
   }
   round_now = 0;
   sg_ui_set_round(0);

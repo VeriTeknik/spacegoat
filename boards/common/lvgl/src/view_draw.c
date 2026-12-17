@@ -1053,17 +1053,26 @@ static void draw_cloud(const sg_view *v, float t) {
 #define TICK_OUT 173
 #define TICK_IN 168
 #define TICK_IN_LONG 162
-/* What stands inside the gauge stays within this radius; with no gauge (bars, a horizon) within the ticks. */
+/* What stands inside the gauge stays within this radius: every view has a gauge or an edge ring there. The pills of
+ * the turn stand in the gauge's gap at the foot, within the ticks. */
 #define DIAL_ROOM_GAUGE 134
 #define DIAL_ROOM_OPEN 156
+/* A view whose gauge says no fill (a horizon, bodies): a thin ring in the view's own colour on the gauge's line,
+ * quieter than a fill (spec/device.md 10.3: a view is drawn in its tone, a local view in blue). */
+#define DIAL_EDGE_R 143
+#define DIAL_EDGE_W 3
+#define DIAL_EDGE_OPA 150
 /* The large digits: a cell 36 wide and 55 high, 40 apart (Maylo's Dial::number). */
 #define DIGIT_W 36
 #define DIGIT_H 55
 #define DIGIT_GAP 4
 #define DIGIT_SEG 5
 /* The rows the parts stand on, on a circle 360 across. */
-#define ROW_DOT_ANGLE 236 /* the status dot: in the upper left quarter, between the title and the gauge */
-#define ROW_DOT_R 124
+/* The status dot: in the upper left quarter, between the title and the gauge; the "!" across from it. Both well
+ * inside the thin ring a stream's peak runs on (DIAL_INNER_R less its width and the peak's point), so that the peak
+ * never meets either, wherever it stands. */
+#define ROW_DOT_ANGLE 242
+#define ROW_DOT_R 108
 #define ROW_TITLE 98
 #define ROW_DIGITS 130
 #define ROW_PAGES 290
@@ -1106,7 +1115,7 @@ static uint32_t mix_rgb(uint32_t a, uint32_t b, float t) {
 }
 
 /* What the dial draws on the root beneath its children, kept for the draw hook. */
-typedef enum { GAUGE_NONE, GAUGE_FILL, GAUGE_PARTS } gauge_kind;
+typedef enum { GAUGE_NONE, GAUGE_FILL, GAUGE_PARTS, GAUGE_EDGE } gauge_kind;
 #define DIAL_PARTS_MAX (SG_VIEW_NODES_MAX > SG_VIEW_STEPS_MAX ? SG_VIEW_NODES_MAX : SG_VIEW_STEPS_MAX)
 static struct {
   int on, hooked;
@@ -1131,6 +1140,8 @@ typedef struct {
   uint8_t fill, peak, count;
   uint8_t steps[SG_VIEW_STEPS_MAX];
   uint16_t counts[SG_VIEW_NODES_MAX];
+  uint8_t node_tones[SG_VIEW_NODES_MAX];
+  uint8_t body_fills[SG_VIEW_BODIES_MAX], body_sizes[SG_VIEW_BODIES_MAX];
   int dev_mark;
 } dial_model;
 
@@ -1225,6 +1236,11 @@ static void dial_paint(lv_event_t *e) {
     lv_draw_line(layer, &l);
   }
   if (dial.gauge == GAUGE_NONE) return;
+  if (dial.gauge == GAUGE_EDGE) {
+    gauge_arc(layer, &a, DIAL_FROM, DIAL_SPAN, dpx(side, DIAL_EDGE_R), dpx(side, DIAL_EDGE_W), (hue){dial.track_hue.light, dial.track_hue.light},
+              DIAL_EDGE_OPA);
+    return;
+  }
   {
     const int32_t r = dpx(side, DIAL_R), w = dpx(side, DIAL_W);
     /* The track, faint, in the view's own hue: the whole of what the gauge can show. */
@@ -1428,14 +1444,6 @@ static int rest_ok(const text_model *m) {
   return m->mark_len && (a == 0 || m->line[a - 1] == ' ') && (!m->line[b] || m->line[b] == ' ' || m->line[b] == ',' || m->line[b] == '.');
 }
 
-/* The digits of a number, its signs left out. */
-static void digits_of(const char *s, char *out, size_t cap) {
-  size_t o = 0;
-  for (; *s && o + 1 < cap; s++)
-    if (*s >= '0' && *s <= '9') out[o++] = *s;
-  out[o] = 0;
-}
-
 /* The figures on one line, "7 watched / 7 reachable", or `more`: whichever fits on one line of `font` within `w`
  * (figures first); 0 when neither does. */
 static int one_small_line(const text_model *m, const lv_font_t *font, int32_t w, char *out, size_t cap) {
@@ -1473,36 +1481,45 @@ static int32_t centred_line(lv_obj_t *root, const text_model *m, const lv_font_t
   return h;
 }
 
-/* A vertical bar: its track and its fill from the foot, in its hue, `fill` of its height (at least a round end). */
-static void bar(lv_obj_t *root, int32_t x, int32_t y, int32_t w, int32_t h, unsigned fill, hue hh) {
+/* How much of `len` pixels a share of `part` in `whole` fills: in proportion, rounded, and a pixel at least for any
+ * share above none. */
+static int32_t filled(int32_t len, unsigned part, unsigned whole) {
+  int32_t f;
+  if (!whole || !part) return 0;
+  if (part > whole) part = whole;
+  f = (int32_t)(((int64_t)len * part + whole / 2) / whole);
+  return f < 1 ? 1 : f;
+}
+
+/* A vertical bar: its track and its fill from the foot, in its hue, `part` of `whole` of its height, in proportion;
+ * its corners no rounder than the fill is high. */
+static void bar(lv_obj_t *root, int32_t x, int32_t y, int32_t w, int32_t h, unsigned part, unsigned whole, hue hh) {
   lv_obj_t *track = box_obj(root, "bar", hh.light), *in;
-  int32_t f = (int32_t)((int64_t)h * (fill > 100 ? 100 : fill) / 100);
+  const int32_t f = filled(h, part, whole);
   lv_obj_set_style_bg_opa(track, 40, 0);
   lv_obj_set_style_radius(track, w / 3, 0);
   lv_obj_set_pos(track, x, y);
   lv_obj_set_size(track, w, h);
-  if (fill == 0) return;
-  if (f < w) f = w;
+  if (f == 0) return;
   in = box_obj(root, "bar-fill", hh.light);
-  lv_obj_set_style_radius(in, w / 3, 0);
+  lv_obj_set_style_radius(in, w / 3 < f / 2 ? w / 3 : f / 2, 0);
   lv_obj_set_style_bg_grad_color(in, lv_color_hex(hh.dark), 0);
   lv_obj_set_style_bg_grad_dir(in, LV_GRAD_DIR_VER, 0);
   lv_obj_set_pos(in, x, y + h - f);
   lv_obj_set_size(in, w, f);
 }
 
-/* A horizontal bar under a row of a list: as bar(), lying down, filled from the left. */
-static void hbar(lv_obj_t *root, int32_t x, int32_t y, int32_t w, int32_t h, unsigned fill, hue hh) {
+/* A horizontal bar in a row of a list: as bar(), lying down, filled from the left. */
+static void hbar(lv_obj_t *root, int32_t x, int32_t y, int32_t w, int32_t h, unsigned part, unsigned whole, hue hh) {
   lv_obj_t *track = box_obj(root, "bar", hh.light), *in;
-  int32_t f = (int32_t)((int64_t)w * (fill > 100 ? 100 : fill) / 100);
+  const int32_t f = filled(w, part, whole);
   lv_obj_set_style_bg_opa(track, 40, 0);
   lv_obj_set_style_radius(track, h / 2, 0);
   lv_obj_set_pos(track, x, y);
   lv_obj_set_size(track, w, h);
-  if (fill == 0) return;
-  if (f < h) f = h;
+  if (f == 0) return;
   in = box_obj(root, "bar-fill", hh.light);
-  lv_obj_set_style_radius(in, h / 2, 0);
+  lv_obj_set_style_radius(in, h / 2 < f / 2 ? h / 2 : f / 2, 0);
   /* From the dark left to the light end. */
   lv_obj_set_style_bg_color(in, lv_color_hex(hh.dark), 0);
   lv_obj_set_style_bg_grad_color(in, lv_color_hex(hh.light), 0);
@@ -1534,8 +1551,13 @@ static void dial_bars(lv_obj_t *root, const text_model *m, const sg_view *v, int
       if (v->shape.nodes[i].count > top) top = v->shape.nodes[i].count;
   if (n <= 3) {
     const lv_font_t *value_f = sg_ui_display_font(0, SG_UI_FONT_SMALL);
-    const int32_t lh_v = lv_font_get_line_height(value_f), pitch = n == 2 ? dpx(side, 110) : dpx(side, 92);
-    const int32_t col_w = n == 1 ? dpx(side, 180) : pitch - dpx(side, 6);
+    /* The columns as wide as the circle lets them be at the names' row, the lowest and so the narrowest: the outer
+     * ones' names stay inside radius `r`, off the gauge. */
+    const int32_t half = band_w(side, y2 - lv_font_get_line_height(sg_ui_font(0, SG_UI_FONT_SMALL)), y2, r) / 2 - dpx(side, 4);
+    const int32_t most = n == 2 ? half + dpx(side, 3) : (2 * half + dpx(side, 6)) / 3, want = n == 2 ? dpx(side, 110) : dpx(side, 92);
+    const int32_t pitch = want < most ? want : most;
+    const int32_t col_w = n == 1 ? (dpx(side, 180) < 2 * half ? dpx(side, 180) : 2 * half) : pitch - dpx(side, 6);
+    const int32_t lh_v = lv_font_get_line_height(value_f);
     const int32_t bar_y = y1 + lh_v + dpx(side, 4);
     const lv_font_t *name_f = sg_ui_font(0, SG_UI_FONT_SMALL);
     unsigned step;
@@ -1552,11 +1574,12 @@ static void dial_bars(lv_obj_t *root, const text_model *m, const sg_view *v, int
     bar_h = y2 - lh_n - dpx(side, 6) - bar_y;
     for (i = 0; i < n; i++) {
       const int32_t cx = side / 2 + (int32_t)(2 * i - (n - 1)) * pitch / 2;
-      const unsigned fill = m->kind == SG_SHAPE_BODIES ? v->shape.bodies[i].fill : v->shape.nodes[i].count * 100u / top;
-      const int32_t bw = m->kind == SG_SHAPE_BODIES ? dpx(side, 16 + 6 * v->shape.bodies[i].size) : dpx(side, 26);
+      const unsigned part = m->kind == SG_SHAPE_BODIES ? v->shape.bodies[i].fill : v->shape.nodes[i].count, whole = m->kind == SG_SHAPE_BODIES ? 100u : top;
+      int32_t bw = m->kind == SG_SHAPE_BODIES ? dpx(side, 16 + 6 * v->shape.bodies[i].size) : dpx(side, 26);
       const hue hh = bar_hue(m, v, i);
       lv_obj_t *obj;
-      bar(root, cx - bw / 2, bar_y, bw, bar_h, fill, hh);
+      if (bw > col_w) bw = col_w;
+      bar(root, cx - bw / 2, bar_y, bw, bar_h, part, whole, hh);
       obj = text(root, "list-value", m->values[i], value_f, hh.light, col_w, 1);
       lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, 0);
       lv_obj_set_pos(obj, cx - col_w / 2, y1);
@@ -1568,7 +1591,7 @@ static void dial_bars(lv_obj_t *root, const text_model *m, const sg_view *v, int
     /* A table as wide as the circle is at its narrowest row, the same for every row; under notices of section 9.5, in
      * two columns side by side when its rows, at the smallest letters, are more than its room is high. */
     const lv_font_t *f = sg_ui_font(0, SG_UI_FONT_TINY);
-    const int32_t gap = dpx(side, 8), bh = dpx(side, 6);
+    const int32_t gap = dpx(side, 8);
     int32_t lh, row_h, y, w, x, cw, name_w = 0, value_w = 0, bar_w;
     unsigned step, cols, rows;
     /* The rows' letters: the tiny ones, or the list's smaller ones while the rows do not fit, never under a line of
@@ -1597,17 +1620,35 @@ static void dial_bars(lv_obj_t *root, const text_model *m, const sg_view *v, int
     if (cols > 1 && name_w > cw - value_w - 2 * gap - dpx(side, 16)) name_w = cw - value_w - 2 * gap - dpx(side, 16);
     bar_w = cw - name_w - value_w - 2 * gap;
     for (i = 0; i < n; i++) {
-      const unsigned fill = m->kind == SG_SHAPE_BODIES ? v->shape.bodies[i].fill : v->shape.nodes[i].count * 100u / top;
+      const unsigned part = m->kind == SG_SHAPE_BODIES ? v->shape.bodies[i].fill : v->shape.nodes[i].count, whole = m->kind == SG_SHAPE_BODIES ? 100u : top;
+      /* A body's size is its bar's thickness, as it is its column's width above; a node's bars are all alike. */
+      int32_t bh = m->kind == SG_SHAPE_BODIES ? dpx(side, 3 + 2 * v->shape.bodies[i].size) : dpx(side, 6);
       const hue hh = bar_hue(m, v, i);
       const int32_t cx = x + (int32_t)(i / rows) * (cw + 2 * gap), ry = y + (int32_t)(i % rows) * row_h;
+      if (bh > lh - 2) bh = lh - 2;
       lv_obj_t *obj = text(root, width_of(m->names[i], f) > name_w ? "list-name-cut" : "list-name", m->names[i], f, SG_UI_COLOR_TEXT, name_w + 1, 1);
       lv_obj_set_pos(obj, cx, ry);
-      hbar(root, cx + name_w + gap, ry + (lh - bh) / 2, bar_w, bh, fill, hh);
+      hbar(root, cx + name_w + gap, ry + (lh - bh) / 2, bar_w, bh, part, whole, hh);
       obj = text(root, "list-value", m->values[i], f, hh.light, value_w, 1);
       lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_RIGHT, 0);
       lv_obj_set_pos(obj, cx + cw - value_w, ry);
     }
   }
+}
+
+/* The texts a dial is built from while it is built: static, so that they take nothing of the stack the main task
+ * shares with the font rasteriser (on a board that places this file's .bss in PSRAM, they go there too). */
+static struct {
+  char number[16], extra[sizeof(((text_model *)0)->more) + 64], eyebrow[sizeof(((text_model *)0)->eyebrow) * 2];
+  char part[sizeof(((text_model *)0)->line)], found[16];
+  text_model rest; /* the line without its emphasis, when that is the gauge's number */
+} dial_work;
+
+/* The root the dial's paint hook is on was deleted (a display gone): a new root gets the hook again. */
+static void dial_root_gone(lv_event_t *e) {
+  (void)e;
+  dial.hooked = 0;
+  dial.on = 0;
 }
 
 /* The dial for `v`. `density` 0: the usual sizes; 1 and 2: smaller letters for a view with more to say. */
@@ -1616,13 +1657,13 @@ static void build_dial(const text_model *m, const sg_view *v, int density) {
   const int32_t side = m->w;
   const int d = density ? 1 : 0;
   const lv_font_t *title_f = sg_ui_display_font(d, SG_UI_FONT_SMALL), *small = sg_ui_font(d, SG_UI_FONT_SMALL);
-  const int gauged = m->kind == SG_SHAPE_RING || m->kind == SG_SHAPE_STREAM || m->kind == SG_SHAPE_SPHERE || m->kind == SG_SHAPE_ROW ||
-                     m->kind == SG_SHAPE_CONSTELLATION;
   const int barred = m->kind == SG_SHAPE_BODIES || m->kind == SG_SHAPE_CONSTELLATION;
-  const int32_t room_r = dpx(side, gauged ? DIAL_ROOM_GAUGE : DIAL_ROOM_OPEN);
+  /* Every view has a gauge or an edge ring: everything else stands inside it. */
+  const int32_t room_r = dpx(side, DIAL_ROOM_GAUGE);
   const int32_t pages_y = dpx(side, ROW_PAGES);
   const hue view_hue = hue_of(m->source, m->tone);
-  char number[16] = "", rest[sizeof m->line], extra[sizeof m->more + 64], eyebrow[sizeof m->eyebrow * 2];
+  char *const number = dial_work.number, *const extra = dial_work.extra, *const eyebrow = dial_work.eyebrow;
+  const char *rest = NULL;
   int32_t y, w;
   int have_number = 0, rest_is_line = 0;
   unsigned i;
@@ -1634,8 +1675,9 @@ static void build_dial(const text_model *m, const sg_view *v, int density) {
   vd.shape_count = 0;
   vd.listed = 0;
 
-  /* What the gauge draws. */
-  dial.gauge = GAUGE_NONE;
+  /* What the gauge draws: by default the thin edge ring in the view's colour. */
+  number[0] = 0;
+  dial.gauge = GAUGE_EDGE;
   dial.peak = -1;
   dial.track_hue = view_hue;
   dial.accent = view_hue.light;
@@ -1651,8 +1693,8 @@ static void build_dial(const text_model *m, const sg_view *v, int density) {
         dial.peak_hue = hue_of(m->source, sg_view_fill_tone(v, v->shape.peak));
       }
       /* The gauge's own number: how full. */
-      if (m->lang == SG_LANG_TR) snprintf(number, sizeof number, "%%%u", (unsigned)v->shape.fill);
-      else snprintf(number, sizeof number, "%u%%", (unsigned)v->shape.fill);
+      if (m->lang == SG_LANG_TR) snprintf(number, sizeof dial_work.number, "%%%u", (unsigned)v->shape.fill);
+      else snprintf(number, sizeof dial_work.number, "%u%%", (unsigned)v->shape.fill);
       have_number = 1;
       rest_is_line = 1;
       break;
@@ -1689,25 +1731,27 @@ static void build_dial(const text_model *m, const sg_view *v, int density) {
     }
     default: break;
   }
-  rest[0] = 0;
   if (!barred && m->mark_len) {
     /* The line's emphasised part, when it is a number: the large digits, and the rest of the line under them when
      * taking it out leaves a sentence; otherwise the whole line. A gauge's own number stands whatever the line says,
-     * and the line loses its number only when that number is the gauge's. */
-    char part[sizeof m->line], found[16], a_digits[16], b_digits[16];
+     * and the line loses its number only when it is that very number, its sign and decimals and all: "1.5" in "1.5 GB
+     * free" is not a fill of 15. */
+    char *const part = dial_work.part, *const found = dial_work.found;
+    const int gauge_number = have_number;
     const size_t a = byte_of(m->line, m->mark_start), b = byte_of(m->line, (unsigned)m->mark_start + m->mark_len);
     memcpy(part, m->line + a, b - a);
     part[b - a] = 0;
-    if (drawable_number(part, found, sizeof found)) {
-      digits_of(found, a_digits, sizeof a_digits);
-      digits_of(number, b_digits, sizeof b_digits);
+    if (drawable_number(part, found, sizeof dial_work.found)) {
       if (!have_number) {
-        snprintf(number, sizeof number, "%s", found);
+        snprintf(number, sizeof dial_work.number, "%s", found);
         have_number = 1;
         rest_is_line = 1;
       }
-      if (strcmp(a_digits, b_digits) == 0 && rest_ok(m)) {
-        line_rest(m, rest, sizeof rest);
+      if (gauge_number && strcmp(found, number) == 0 && rest_ok(m)) {
+        dial_work.rest = *m;
+        line_rest(m, dial_work.rest.line, sizeof dial_work.rest.line);
+        dial_work.rest.mark_len = 0;
+        rest = dial_work.rest.line[0] ? dial_work.rest.line : NULL;
         rest_is_line = 0;
       }
     }
@@ -1717,7 +1761,7 @@ static void build_dial(const text_model *m, const sg_view *v, int density) {
      * which says the level in words. */
     size_t k = 0, j = 0;
     while (m->line[j] && !(m->line[j] >= '0' && m->line[j] <= '9')) j++;
-    while (m->line[j] >= '0' && m->line[j] <= '9' && k + 1 < sizeof number) number[k++] = m->line[j++];
+    while (m->line[j] >= '0' && m->line[j] <= '9' && k + 1 < sizeof dial_work.number) number[k++] = m->line[j++];
     number[k] = 0;
     if (k && k <= 4) {
       have_number = 1;
@@ -1779,7 +1823,7 @@ static void build_dial(const text_model *m, const sg_view *v, int density) {
   }
 
   /* The title: the view's short name in capitals, a little spaced, on one line. */
-  caps(eyebrow, sizeof eyebrow, m->eyebrow, m->lang);
+  caps(eyebrow, sizeof dial_work.eyebrow, m->eyebrow, m->lang);
   w = band_w(side, y, y + lv_font_get_line_height(title_f), room_r) - dpx(side, 12);
   {
     const int32_t ls = dpx(side, 2);
@@ -1796,10 +1840,12 @@ static void build_dial(const text_model *m, const sg_view *v, int density) {
     /* The line small under the title, two lines at most; the bars under it. */
     const lv_font_t *f = small;
     const int32_t lw = band_w(side, y, y + 2 * lv_font_get_line_height(f), room_r) - dpx(side, 16);
-    text_model lm = *m;
-    /* Two lines at most, cut past them: the bars keep their room; under notices at the last density, one. */
-    const int most = density >= 2 && (m->notices[0][0] || m->notices[1][0]) ? 1 : 2;
-    int32_t h = centred_line(root, &lm, f, side, y, lw, most, lines_in(root, m, f, lw) > most);
+    /* Two lines at most: past them the next density first, and cut only at the last; under notices at the last
+     * density, one. */
+    const int most = density >= 2 && (m->notices[0][0] || m->notices[1][0]) ? 1 : 2, lines = lines_in(root, m, f, lw);
+    int32_t h;
+    if (lines > most && density < 2) dial_crowded = 1;
+    h = centred_line(root, m, f, side, y, lw, most, lines > most);
     y += h + dpx(side, 10);
     /* The bars need a line's height for each name or row, and the room of a bar besides. */
     if (pages_y - dpx(side, 12) - y < dpx(side, m->labels <= 3 ? 90 : 16 * (int32_t)m->labels)) dial_crowded = 1;
@@ -1825,18 +1871,19 @@ static void build_dial(const text_model *m, const sg_view *v, int density) {
       int32_t h = 0;
       const int32_t lh = lv_font_get_line_height(small);
       const int32_t lw = band_w(side, y, y + 2 * lh, room_r) - dpx(side, 12);
+      /* Its real height decides: past two lines the next density; only the last cuts it to two. */
       if (rest_is_line) {
         h = centred_line(root, m, small, side, y, lw, 2, density >= 2);
-      } else if (rest[0]) {
-        text_model lm = *m;
-        snprintf(lm.line, sizeof lm.line, "%s", rest);
-        lm.mark_len = 0;
-        h = centred_line(root, &lm, small, side, y, lw, 2, density >= 2);
-      } else if (one_small_line(m, small, band_w(side, y, y + lh, room_r) - dpx(side, 12), extra, sizeof extra)) {
+      } else if (rest) {
+        h = centred_line(root, &dial_work.rest, small, side, y, lw, 2, density >= 2);
+      } else if (one_small_line(m, small, band_w(side, y, y + lh, room_r) - dpx(side, 12), extra, sizeof dial_work.extra)) {
         centred_text(root, "small", extra, small, DIAL_SOFT, side, y, band_w(side, y, y + lh, room_r) - dpx(side, 12), 1);
         h = lh;
       }
-      if (h > 2 * lh) h = 2 * lh; /* a cut line stands in its two lines */
+      if (h > 2 * lh) {
+        if (density < 2) dial_crowded = 1;
+        else h = 2 * lh;
+      }
       if (y + h > pages_y - dpx(side, 4)) dial_crowded = 1;
     }
   } else {
@@ -1846,17 +1893,21 @@ static void build_dial(const text_model *m, const sg_view *v, int density) {
     int32_t h = 0, lw = 0;
     const lv_font_t *f = tries[0];
     size_t k;
+    int lines = 0;
     for (k = 0; k < 3; k++) {
       f = tries[k];
       lw = band_w(side, top, bottom, room_r) - dpx(side, 8);
-      h = lines_in(root, m, f, lw) * lv_font_get_line_height(f);
+      lines = lines_in(root, m, f, lw);
+      h = lines * lv_font_get_line_height(f);
       if (h <= (bottom - top) * 2 / 3) break;
     }
+    /* Three lines at most: past them the next density first, and cut only at the last. */
+    if (lines > 3 && density < 2) dial_crowded = 1;
     {
       /* Centred between the title and the turn, and the one small line under it when there is room. */
       const int32_t lh = lv_font_get_line_height(small);
       const int32_t sw = band_w(side, bottom - lh, bottom, room_r) - dpx(side, 12);
-      const int extra_on = one_small_line(m, small, sw, extra, sizeof extra) && h + lh + dpx(side, 10) <= bottom - top;
+      const int extra_on = one_small_line(m, small, sw, extra, sizeof dial_work.extra) && h + lh + dpx(side, 10) <= bottom - top;
       const int32_t block = h + (extra_on ? lh + dpx(side, 10) : 0);
       int32_t ly = top + (bottom - top - block) / 2;
       lw = band_w(side, ly, ly + h, room_r) - dpx(side, 8);
@@ -1899,13 +1950,15 @@ static void build_dial(const text_model *m, const sg_view *v, int density) {
   dial.on = 1;
   if (!dial.hooked) {
     lv_obj_add_event_cb(root, dial_paint, LV_EVENT_DRAW_MAIN_END, NULL);
+    lv_obj_add_event_cb(root, dial_root_gone, LV_EVENT_DELETE, NULL);
     dial.hooked = 1;
   }
   lv_obj_invalidate(root);
 }
 
 void sg_view_draw(const sg_view *v, sg_level status_level, const char *company, float t, unsigned progress, unsigned index, unsigned count) {
-  text_model m;
+  /* Static: the model is 2 KB, and the main task's stack is shared with the font rasteriser. */
+  static text_model m;
   int taken, density;
   char where[64];
   if (!v || !sg_ui_root()) return;
@@ -1915,15 +1968,22 @@ void sg_view_draw(const sg_view *v, sg_level status_level, const char *company, 
   describe(v, status_level, company, count, &m);
   if (sg_ui_is_round()) {
     /* A round display draws the dial: no cloud. What the gauge and the bars draw is part of what is compared. */
-    static dial_model shown_dial;
-    dial_model dm;
+    static dial_model shown_dial, dm;
+    unsigned k;
     memset(&dm, 0, sizeof dm);
     dm.t = m;
     dm.fill = v->shape.fill;
     dm.peak = v->shape.peak;
     dm.count = v->shape.count;
     memcpy(dm.steps, v->shape.steps, sizeof dm.steps);
-    for (density = 0; density < SG_VIEW_NODES_MAX; density++) dm.counts[density] = v->shape.nodes[density].count;
+    for (k = 0; k < SG_VIEW_NODES_MAX; k++) {
+      dm.counts[k] = v->shape.nodes[k].count;
+      dm.node_tones[k] = (uint8_t)v->shape.nodes[k].tone;
+    }
+    for (k = 0; k < SG_VIEW_BODIES_MAX; k++) {
+      dm.body_fills[k] = v->shape.bodies[k].fill;
+      dm.body_sizes[k] = v->shape.bodies[k].size;
+    }
     dm.dev_mark = dev_mark_on;
     if (taken || !vd.have_shown || memcmp(&dm, &shown_dial, sizeof dm) != 0) {
       for (density = 0; density < 3; density++) {
