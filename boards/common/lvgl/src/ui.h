@@ -45,9 +45,9 @@ typedef struct {
 /* A round display (called before sg_ui_create; 0, the default: a rectangular one). Everything is then drawn inside the
  * circle, centred on the screen, with letters sized by the circle's diameter. The screens take the whole circle:
  * sg_ui_root is the circle's square, and every line of their column is as wide as the circle is where that line
- * stands. The views take the rectangle their two columns need inside it, and sg_ui_root and sg_ui_size are that
- * rectangle while they draw. The root and the screen around it are transparent, so that a board may draw beneath
- * them on LVGL's bottom layer. */
+ * stands. The views take the circle as well and are drawn as dials (view_draw.c, "a round display: the dial"): sg_ui_root
+ * is the same square while they draw. The root and the screen around it are transparent, so that a board may draw
+ * beneath them on LVGL's bottom layer. */
 void sg_ui_set_round(int round);
 int sg_ui_is_round(void);
 /* `ttf` must stay valid for as long as the display does. Returns 0, or -1 when the font cannot be used. */
@@ -97,6 +97,9 @@ void sg_ui_clean_root(void);
 void sg_ui_size(int32_t *w, int32_t *h);
 /* `n` pixels of a 320x240 display, at this display's size. */
 int32_t sg_ui_px(int32_t n);
+/* On a round display: how wide a box centred on the circle may be from row y1 to row y2 of the root and still stand
+ * inside the circle, less `inset` on each side; 0 on a rectangular one. */
+int32_t sg_ui_round_chord(int32_t y1, int32_t y2, int32_t inset);
 typedef enum { SG_UI_FONT_SMALL, SG_UI_FONT_TEXT, SG_UI_FONT_TITLE, SG_UI_FONT_BIG, SG_UI_FONT_TINY } sg_ui_font_role;
 /* `density` 0: the usual sizes; anything else: the smaller ones. */
 const lv_font_t *sg_ui_font(int density, sg_ui_font_role role);

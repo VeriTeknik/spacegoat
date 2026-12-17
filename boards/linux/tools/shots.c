@@ -810,6 +810,197 @@ static int round_device_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, c
  * at 1024x768, and a little. */
 #define MARK_STEP 8u
 
+/* Defined with the checks that read them, below. */
+enum { HUE_NONE, HUE_GREEN, HUE_AMBER, HUE_RED, HUE_BLUE, HUE_OTHER, HUE_COUNT };
+static int hue_of(const uint8_t *p);
+static int intersect(const lv_area_t *a, const lv_area_t *b);
+static void join(lv_area_t *a, const lv_area_t *b);
+
+/* ---- a round display: every view is a dial (view_draw.c, "a round display: the dial") ---- */
+
+/* Whether the views were told to show the development "!" (sg_view_set_dev_mark): what the dial must then show. */
+static int dev_mark_now;
+static void set_dev_mark(int on) {
+  dev_mark_now = on;
+  sg_view_set_dev_mark(on);
+}
+
+/* 1 when anything on the screen was made to give way ("-cut"). */
+static int any_cut(lv_obj_t *obj) {
+  uint32_t i, n = lv_obj_get_child_count(obj);
+  const char *own = lv_obj_get_user_data(obj);
+  size_t len = own ? strlen(own) : 0;
+  if (len > 4 && strcmp(own + len - 4, "-cut") == 0) return 1;
+  for (i = 0; i < n; i++)
+    if (any_cut(lv_obj_get_child(obj, (int32_t)i))) return 1;
+  return 0;
+}
+
+/* The parts of a dial that must never cover one another, each one box; the bars and their names and values are one
+ * part, "bars". */
+#define DIAL_PARTS 9
+static unsigned dial_parts(lv_area_t *box, const char **name) {
+  static const char *const parts[] = {"dot", "dev-mark", "notice", "eyebrow", "number", "line", "small", "progress"};
+  static const char *const bars[] = {"bar", "list-name", "list-value"};
+  lv_obj_t *found[SG_SHAPE_LABELS_MAX * 2 + 2];
+  unsigned n = 0, k, j, got;
+  lv_area_t a, all = {0, 0, -1, -1};
+  for (k = 0; k < sizeof parts / sizeof parts[0]; k++) {
+    got = collect(sg_ui_root(), parts[k], found, 2, 0);
+    for (j = 0; j < got && j < 2 && n < DIAL_PARTS; j++) {
+      lv_obj_get_coords(found[j], &box[n]);
+      name[n++] = parts[k];
+    }
+  }
+  for (k = 0; k < sizeof bars / sizeof bars[0]; k++) {
+    got = collect(sg_ui_root(), bars[k], found, SG_SHAPE_LABELS_MAX * 2 + 2, 0);
+    for (j = 0; j < got && j < SG_SHAPE_LABELS_MAX * 2 + 2; j++) {
+      lv_obj_get_coords(found[j], &a);
+      if (all.x2 < all.x1) all = a;
+      else join(&all, &a);
+    }
+  }
+  if (all.x2 >= all.x1 && n < DIAL_PARTS) {
+    box[n] = all;
+    name[n++] = "bars";
+  }
+  return n;
+}
+
+/* The pixels of the gauge's ring (radius 141 to 154 on a circle 360 across), counted by hue. */
+static void ring_hues(const uint8_t *rgb, int w, int h, unsigned *n) {
+  const double side = w < h ? w : h, r1 = 141.0 * side / 360.0, r2 = 154.0 * side / 360.0;
+  int x, y;
+  memset(n, 0, HUE_COUNT * sizeof *n);
+  for (y = 0; y < h; y++)
+    for (x = 0; x < w; x++) {
+      const double dx = x + 0.5 - w / 2.0, dy = y + 0.5 - h / 2.0, d = sqrt(dx * dx + dy * dy);
+      if (d >= r1 && d <= r2) n[hue_of(rgb + 3 * (y * w + x))]++;
+    }
+}
+
+/* The same ring's pixels as count_hues reads them (neutral, blue). */
+static void ring_count(const uint8_t *rgb, int w, int h, int floor, hues *c) {
+  const double side = w < h ? w : h, r1 = 141.0 * side / 360.0, r2 = 154.0 * side / 360.0;
+  int x, y;
+  for (y = 0; y < h; y++)
+    for (x = 0; x < w; x++) {
+      const double dx = x + 0.5 - w / 2.0, dy = y + 0.5 - h / 2.0, d = sqrt(dx * dx + dy * dy);
+      if (d >= r1 && d <= r2) {
+        const lv_area_t a = {x, y, x, y};
+        count_hues(rgb, w, h, &a, floor, c);
+      }
+    }
+}
+
+/* Draws `v` as a dial and checks it:
+ * - everything fits, inside the circle, and nothing reaches past it in pixels;
+ * - the status dot stands in the circle's upper left quarter;
+ * - the title, and the line or the number, are there; the status view says its whole sentence, which says the level
+ *   in words;
+ * - bodies and nodes each have their bar, name and value;
+ * - the development "!" is there exactly when it was asked for;
+ * - a pill for every view of the turn, none for one;
+ * - nothing is cut where the view's texts are not at their longest (no density drop past what fits whole);
+ * - no two parts cover one another (a notice of 9.5 never runs into the digits). */
+static int check_dial(lv_display_t *disp, const sg_view *v, sg_level level, unsigned count, const char *what, int w, int h, int lang) {
+  int failures = 0;
+  char where[64], got[400];
+  sg_shape_label labels[SG_SHAPE_LABELS_MAX];
+  const unsigned n_labels = sg_shape_labels(v, VIEW_T, labels);
+  const int may_cut = strstr(what, "longest") || strstr(what, "notice") || strstr(what, "widest");
+  lv_area_t box[DIAL_PARTS];
+  const char *names[DIAL_PARTS];
+  unsigned n, a, b, segs;
+  lv_obj_t *dot[1];
+  (void)level;
+  lv_obj_update_layout(lv_display_get_screen_active(disp));
+  if (sg_ui_overflowing(where, sizeof where)) {
+    printf("DOES NOT FIT %dx%d %s view %s: %s\n", w, h, lang == SG_LANG_EN ? "en" : "tr", what, where);
+    failures++;
+  }
+  failures += round_checks(disp, what, w, h);
+  failures += pixel_checks(disp, rgb_now, what, w, h);
+  failures += letter_checks(what, "view", w, h);
+  if (collect(sg_ui_root(), "dot", dot, 1, 0) != 1) {
+    printf("A DIAL WITHOUT ITS STATUS DOT %dx%d %s\n", w, h, what);
+    failures++;
+  } else {
+    lv_area_t d;
+    lv_obj_get_coords(dot[0], &d);
+    if (d.x2 >= w / 2 || d.y2 >= h / 2) {
+      printf("THE DOT IS NOT IN THE CIRCLE'S UPPER LEFT %dx%d %s: %d,%d-%d,%d\n", w, h, what, (int)d.x1, (int)d.y1, (int)d.x2, (int)d.y2);
+      failures++;
+    }
+  }
+  if (!sg_ui_has("eyebrow")) {
+    printf("A DIAL WITHOUT ITS TITLE %dx%d %s\n", w, h, what);
+    failures++;
+  }
+  if ((sg_ui_has("dev-mark") != 0) != (dev_mark_now != 0)) {
+    printf("THE DEVELOPMENT MARK IS %s %dx%d %s\n", dev_mark_now ? "MISSING" : "THERE UNASKED", w, h, what);
+    failures++;
+  }
+  /* The line: the view's own, or what is left of it beside the number; and the status's always whole. */
+  {
+    int have = sg_ui_text_of("line", got, sizeof got);
+    char *nb;
+    while (have && (nb = strstr(got, "\xC2\xA0")) != NULL) {
+      *nb = ' ';
+      memmove(nb + 1, nb + 2, strlen(nb + 2) + 1);
+    }
+    if (!have && !sg_ui_has("number")) {
+      printf("A DIAL SAYS NOTHING %dx%d %s\n", w, h, what);
+      failures++;
+    } else if (!have && strcmp(v->id, SG_VIEW_STATUS_ID) == 0) {
+      /* The status says its level in words: its sentence is always there, under the number too. */
+      printf("THE STATUS DIAL DOES NOT SAY ITS LEVEL %dx%d %s\n", w, h, what);
+      failures++;
+    } else if (have && count_of(disp, "line-cut") == 0 && strcmp(got, v->line) != 0 &&
+               (strcmp(v->id, SG_VIEW_STATUS_ID) == 0 || !sg_ui_has("number") || !strstr(v->line, got))) {
+      /* Beside a number the line may lose its emphasised number and keep its words in order; the status may not. */
+      int in_order = 1;
+      const char *at = v->line;
+      char copy[400], *word, *save_ptr = NULL;
+      snprintf(copy, sizeof copy, "%s", got);
+      for (word = strtok_r(copy, " ", &save_ptr); word && in_order; word = strtok_r(NULL, " ", &save_ptr)) {
+        const char *hit = strstr(at, word);
+        if (!hit) in_order = 0;
+        else at = hit + strlen(word);
+      }
+      if (strcmp(v->id, SG_VIEW_STATUS_ID) == 0 || !sg_ui_has("number") || !in_order) {
+        printf("THE LINE IS NOT THE VIEW'S %dx%d %s: \"%s\"\n", w, h, what, got);
+        failures++;
+      }
+    }
+  }
+  if (v->shape.kind == SG_SHAPE_BODIES || v->shape.kind == SG_SHAPE_CONSTELLATION) {
+    if (count_of(disp, "list-name") != n_labels || count_of(disp, "list-value") != n_labels || count_of(disp, "bar") != n_labels) {
+      printf("A DIAL'S BARS ARE NOT ALL SHOWN %dx%d %s: %u names, %u bars of %u\n", w, h, what, count_of(disp, "list-name"), count_of(disp, "bar"),
+             n_labels);
+      failures++;
+    }
+  }
+  segs = count_of(disp, "segment");
+  if ((count >= 2) != (sg_ui_has("progress") != 0) || segs != (count >= 2 ? count : 0)) {
+    printf("THE PILLS ARE WRONG %dx%d %s: %u pills for %u\n", w, h, what, segs, count);
+    failures++;
+  }
+  if (!may_cut && any_cut(sg_ui_root())) {
+    printf("A DIAL GAVE WAY %dx%d %s: something is cut\n", w, h, what);
+    failures++;
+  }
+  n = dial_parts(box, names);
+  for (a = 0; a < n; a++)
+    for (b = a + 1; b < n; b++)
+      if (intersect(&box[a], &box[b])) {
+        printf("TWO PARTS OF A DIAL OVERLAP %dx%d %s: %s %d,%d-%d,%d and %s %d,%d-%d,%d\n", w, h, what, names[a], (int)box[a].x1, (int)box[a].y1,
+               (int)box[a].x2, (int)box[a].y2, names[b], (int)box[b].x1, (int)box[b].y1, (int)box[b].x2, (int)box[b].y2);
+        failures++;
+      }
+  return failures;
+}
+
 /* Draws `v` and checks it: everything fits, and every part it has is on the screen. */
 static int check_view(lv_display_t *disp, const sg_view *v, sg_level level, const char *company, unsigned count, const char *what, int w, int h,
                       int lang, int *drawn) {
@@ -821,6 +1012,7 @@ static int check_view(lv_display_t *disp, const sg_view *v, sg_level level, cons
   size_t i;
   sg_view_draw(v, level, company, VIEW_T, 300, count ? count - 1 : 0, count);
   (*drawn)++;
+  if (round_now) return check_dial(disp, v, level, count, what, w, h, lang);
   if (sg_ui_overflowing(where, sizeof where)) {
     printf("DOES NOT FIT %dx%d %s view %s: %s\n", w, h, lang == SG_LANG_EN ? "en" : "tr", what, where);
     failures++;
@@ -921,6 +1113,19 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
       lv_refr_now(disp);
       save(dir, name, rgb, w, h);
     }
+    /* On a round display a development build marks every view with a "!" (the sentence itself is in the menu): every
+     * view again with it, and none without (above). */
+    if (round_now) {
+      set_dev_mark(1);
+      for (i = 0; i < n; i++) {
+        snprintf(name, sizeof name, "view-%s-dev-%.24s", lang == SG_LANG_EN ? "en" : "tr", views[i].id);
+        sg_view_forget();
+        failures += check_view(disp, &views[i], SG_LEVEL_CALM, "Example Ltd", 4, name, w, h, lang, drawn);
+        lv_refr_now(disp);
+        if (i == 0) save(dir, name, rgb, w, h);
+      }
+      set_dev_mark(0);
+    }
     /* The longest texts everywhere, in words and in one solid run, and the longest company. */
     for (i = 0; i < 4; i++) {
       v = longest_view(i % 2 ? SG_SHAPE_CONSTELLATION : SG_SHAPE_BODIES, i < 2 ? 5 : 0);
@@ -937,14 +1142,20 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
       const char *dev = sg_text_of((sg_lang)lang, SG_T_DEV_MODE), *net = sg_text_of((sg_lang)lang, SG_T_NET_BADGE);
       const char *pairs[3][2] = {{dev, NULL}, {NULL, net}, {dev, net}};
       unsigned p, k, j, want;
+      /* On a round display also a status of a few digits and a ring, whose number is drawn big: two notices never run
+       * into the digits (check_dial). */
+      const unsigned kinds = round_now ? 5 : 3;
       for (p = 0; p < 3; p++) {
-        for (k = 0; k < 3; k++) {
+        for (k = 0; k < kinds; k++) {
           lv_obj_t *found[3];
           const char *expect[2];
           sg_status s;
           if (k < 2) v = longest_view(k ? SG_SHAPE_CONSTELLATION : SG_SHAPE_BODIES, 5);
-          else {
-            status_of(&s, SG_LEVEL_DECISION_PENDING, SG_LABEL_DECISIONS_PENDING, 12345678u, 0);
+          else if (k == 4) {
+            v = plain_view("quota", SG_VIEW_LOCAL, SG_SHAPE_RING, lang);
+            v.shape.fill = 88;
+          } else {
+            status_of(&s, SG_LEVEL_DECISION_PENDING, SG_LABEL_DECISIONS_PENDING, k == 3 ? 7u : 12345678u, 0);
             sg_view_from_status(&s, (sg_lang)lang, &v);
           }
           sg_view_set_notices(pairs[p][0], pairs[p][1]);
@@ -967,7 +1178,7 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
             }
           }
           lv_refr_now(disp);
-          if (k == 0) save(dir, name, rgb, w, h);
+          if (k == 0 || (round_now && k == 1 && p == 2)) save(dir, name, rgb, w, h);
         }
       }
       sg_view_set_notices(NULL, NULL);
@@ -1028,6 +1239,16 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
             failures++;
           }
         }
+        if (round_now) {
+          /* On a dial the gauge says the fill: blue only on a local view. */
+          unsigned ring[HUE_COUNT];
+          ring_hues(rgb, w, h, ring);
+          if (kinds[k] == SG_SHAPE_RING && (!ring[HUE_BLUE] || ring[HUE_AMBER] || ring[HUE_RED] || ring[HUE_GREEN])) {
+            printf("A LOCAL DIAL'S GAUGE IS NOT BLUE %dx%d %s: %u blue, %u green, %u amber, %u red\n", w, h, name, ring[HUE_BLUE], ring[HUE_GREEN],
+                   ring[HUE_AMBER], ring[HUE_RED]);
+            failures++;
+          }
+        }
         if (k == 0) save(dir, lang == SG_LANG_EN ? "view-en-local-95" : "view-tr-local-95", rgb, w, h);
       }
       /* The count is not blind: a service view at 95 has red in it. */
@@ -1074,7 +1295,8 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
         }
       }
     }
-    /* The same inputs after a forget draw the same frame; a change of view is a morph, not a cut. */
+    /* The same inputs after a forget draw the same frame; a change of view is a morph, not a cut (a dial stands still:
+     * the same frame only). */
     {
       size_t bytes = (size_t)w * (size_t)h * 3u;
       uint8_t *first = malloc(bytes);
@@ -1098,7 +1320,7 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
       sg_view_forget();
       sg_view_draw(&views[1], SG_LEVEL_CALM, "Example Ltd", 7.5f + 1.0f / 30.0f, 250, 1, 3);
       lv_refr_now(disp);
-      if (memcmp(first, rgb, bytes) == 0) {
+      if (!round_now && memcmp(first, rgb, bytes) == 0) {
         printf("A NEW VIEW IS A CUT, NOT A MORPH %dx%d\n", w, h);
         failures++;
       }
@@ -1107,8 +1329,8 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
     }
     /* Particles leave a trail: four frames into the morph from the ring to the bodies, the particles on their way
      * light 1.6 times as much of the screen as the same particles standing still in a frame of their own: measured
-     * 1.8 to 2.6 with the trail, 0.9 to 1.4 without one. */
-    {
+     * 1.8 to 2.6 with the trail, 0.9 to 1.4 without one. A dial has no particles. */
+    if (!round_now) {
       lv_area_t room;
       hues still = {0, 0, 0}, moving = {0, 0, 0};
       unsigned frame;
@@ -1347,7 +1569,8 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
       lv_refr_now(disp);
       if (the_one(disp, "dot", &a)) count_hues(rgb, w, h, &a, 24, &dot);
       if (the_one(disp, "eyebrow", &a)) count_hues(rgb, w, h, &a, 24, &eyebrow);
-      if (cloud_room(disp, &a)) count_hues(rgb, w, h, &a, 60, &cloud);
+      if (round_now) ring_count(rgb, w, h, 60, &cloud);
+      else if (cloud_room(disp, &a)) count_hues(rgb, w, h, &a, 60, &cloud);
       if (!dot.all || !eyebrow.all || !cloud.all || dot.neutral != dot.all || eyebrow.neutral != eyebrow.all || cloud.neutral != cloud.all) {
         printf("UNKNOWN IS NOT GREY %dx%d %s: dot %u/%u, eyebrow %u/%u, cloud %u/%u neutral\n", w, h, ln, dot.neutral, dot.all, eyebrow.neutral,
                eyebrow.all, cloud.neutral, cloud.all);
@@ -1362,8 +1585,11 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
       (*drawn)++;
       lv_refr_now(disp);
       if (the_one(disp, "eyebrow", &a)) count_hues(rgb, w, h, &a, 24, &eyebrow);
-      if (cloud_room(disp, &a)) count_hues(rgb, w, h, &a, 60, &cloud);
-      if (!eyebrow.all || !cloud.all || eyebrow.neutral || cloud.neutral || eyebrow.blue != eyebrow.all || cloud.blue != cloud.all) {
+      /* On a dial the title is white, and the gauge is what says local. */
+      if (round_now) ring_count(rgb, w, h, 60, &cloud);
+      else if (cloud_room(disp, &a)) count_hues(rgb, w, h, &a, 60, &cloud);
+      if (!cloud.all || cloud.neutral || cloud.blue != cloud.all ||
+          (!round_now && (!eyebrow.all || eyebrow.neutral || eyebrow.blue != eyebrow.all))) {
         printf("THE GREY CHECK IS BLIND %dx%d %s: a local view's eyebrow %u/%u and cloud %u/%u neutral, %u and %u blue\n", w, h, ln,
                eyebrow.neutral, eyebrow.all, cloud.neutral, cloud.all, eyebrow.blue, cloud.blue);
         failures++;
@@ -1508,8 +1734,9 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
         }
       }
     }
-    /* The figures leave room above the progress bar: half a label's height at least. */
-    {
+    /* The figures leave room above the progress bar: half a label's height at least (a dial has no figures: its
+     * parts never touching is check_dial's). */
+    if (!round_now) {
       unsigned which;
       for (which = 0; which < 2; which++) {
         lv_obj_t *labels[SG_VIEW_FIGURES_MAX];
@@ -1611,7 +1838,6 @@ static int polish_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *dr
 
 /* ---- hub views: a service view in its own tone (spec/device.md, "Colour") ---- */
 
-enum { HUE_NONE, HUE_GREEN, HUE_AMBER, HUE_RED, HUE_BLUE, HUE_OTHER, HUE_COUNT };
 
 /* The hue a pixel of the cloud is read as: none for black and greys, else the nearest of the device's colours. */
 static int hue_of(const uint8_t *p) {
@@ -1661,6 +1887,21 @@ static int hues_are(const unsigned *n, int lit, int also, const char *what, int 
   return 0;
 }
 
+/* The box of the k-th body or node: its place in the cloud, or on a dial the filled part of its bar. */
+static int part_box(lv_display_t *disp, unsigned k, int32_t *box) {
+  lv_obj_t *fills[SG_SHAPE_LABELS_MAX];
+  lv_area_t a;
+  if (!round_now) return sg_view_shape_box(k, box);
+  lv_obj_update_layout(lv_display_get_screen_active(disp));
+  if (collect(lv_display_get_screen_active(disp), "bar-fill", fills, SG_SHAPE_LABELS_MAX, 0) <= k) return 0;
+  lv_obj_get_coords(fills[k], &a);
+  box[0] = a.x1;
+  box[1] = a.y1;
+  box[2] = a.x2;
+  box[3] = a.y2;
+  return 1;
+}
+
 static sg_view hub_view(const char *id, sg_tone tone, sg_shape_kind kind, int lang) {
   sg_view v = plain_view(id, SG_VIEW_SERVICE, kind, lang);
   v.tone = tone;
@@ -1700,7 +1941,7 @@ static int hub_view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const
       lv_refr_now(disp);
       if (lang == 0) save(dir, name, rgb, w, h);
       for (k = 0; k < 3; k++) {
-        if (!sg_view_shape_box(k, box)) {
+        if (!part_box(disp, k, box)) {
           printf("NO BOX FOR BODY %u %dx%d %s\n", k, w, h, name);
           failures++;
           continue;
@@ -1718,7 +1959,12 @@ static int hub_view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const
         sg_view_forget();
         failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 4, name, w, h, lang, drawn);
         lv_refr_now(disp);
-        if (cloud_room(disp, &room)) {
+        if (round_now) {
+          /* On a dial the gauge is the ring. */
+          if (f == 2) save(dir, name, rgb, w, h);
+          ring_hues(rgb, w, h, n);
+          failures += hues_are(n, fill_hue(tone, fills[f]), tone_hue(tone), name, w, h);
+        } else if (cloud_room(disp, &room)) {
           if (f == 2) save(dir, name, rgb, w, h);
           hues_in(rgb, w, h, room.x1, room.y1, room.x2, room.y2, n);
           failures += hues_are(n, fill_hue(tone, fills[f]), tone_hue(tone), name, w, h);
@@ -1739,7 +1985,7 @@ static int hub_view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const
       if (lang == 0) save(dir, name, rgb, w, h);
       for (k = 0; k < 4; k++) {
         int nh = tone_hue(node_tones[k]);
-        if (!sg_view_shape_box(k, box)) {
+        if (!part_box(disp, k, box)) {
           printf("NO BOX FOR NODE %u %dx%d %s\n", k, w, h, name);
           failures++;
           continue;
@@ -1788,7 +2034,10 @@ static int hub_view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const
   sg_view_forget();
   failures += check_view(disp, &v, SG_LEVEL_CRITICAL, "Example Ltd", 3, "local ring 95", w, h, SG_LANG_EN, drawn);
   lv_refr_now(disp);
-  if (cloud_room(disp, &room)) {
+  if (round_now) {
+    ring_hues(rgb, w, h, n);
+    failures += hues_are(n, HUE_BLUE, HUE_BLUE, "local ring 95", w, h);
+  } else if (cloud_room(disp, &room)) {
     hues_in(rgb, w, h, room.x1, room.y1, room.x2, room.y2, n);
     failures += hues_are(n, HUE_BLUE, HUE_BLUE, "local ring 95", w, h);
   }

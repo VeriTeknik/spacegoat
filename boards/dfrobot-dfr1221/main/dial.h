@@ -18,4 +18,8 @@ void sg_dial_backdrop(lv_display_t *disp);
  * on the glass, with the arcs at full colour, then taken away. Blocks for that long. The first frame sent: the
  * backlight comes on with it. */
 void sg_dial_boot(lv_display_t *disp, uint32_t ms);
+/* 1: the views have the screen, and draw a gauge of their own along the edge: the ground's arcs are taken away, so
+ * that only one ring stands there. 0: the screens have it, and the arcs are back, dimmed. Redraws the ground only when
+ * this changes. */
+void sg_dial_views(int on);
 #endif

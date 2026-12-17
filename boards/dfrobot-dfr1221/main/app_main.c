@@ -495,8 +495,12 @@ static int draw_views(const sg_flow_tick *tick, bool setup_on, int turn) {
    * copied: what is drawn does not point into the flow's memory. */
   if (hub) view = *hub;
   else status_view(body, &view);
-  /* What the board's other screens say above everything, said here too. */
-  sg_view_set_notices(sg_text_of(app.lang, SG_T_DEV_MODE), NULL);
+  /* What the board's other screens say above everything (a development build) is a "!" on the dial: its words stand
+   * on those screens, the setup menu among them. This board takes no cards, so no notice of section 9.5 is ever
+   * set. */
+  sg_view_set_notices(NULL, NULL);
+  sg_view_set_dev_mark(1);
+  sg_dial_views(1);
   progress = sg_rotation_progress(&app.rotation, tick->mono_ms, &index, &count);
   sg_view_draw(&view, body->level, body->company, (float)((double)(tick->mono_ms - app.started_ms) / 1000.0), progress, index, count);
   snprintf(app.view_id, sizeof app.view_id, "%s", view.id);
@@ -618,6 +622,7 @@ static void turn(const sg_raw_input *input) {
   frame.fingerprint = app.fingerprint;
   frame.wall_unix = tick.wall_unix;
   frame.focus_secondary = app.focus_secondary;
+  sg_dial_views(0);
   sg_ui_draw(&frame);
   /* Whatever comes back as views next is built anew, from the status view. */
   sg_view_forget();

@@ -31,6 +31,11 @@ void sg_view_forget(void);
  * screen says so"). NULL or "": none. Copied; at most SG_VIEW_NOTICE_MAX bytes of each are kept. */
 #define SG_VIEW_NOTICE_MAX 160
 void sg_view_set_notices(const char *first, const char *second);
+/* On a round display, where a view is a dial with no room for a sentence across its top: 1 puts a small "!" in the
+ * attention colour on every view, across from the status dot, for a development build whose words the board's other
+ * screens carry (sg_ui_frame.dev_mode). A notice of section 9.5 is never one of these: it goes to
+ * sg_view_set_notices and is said in words. 0 (the default): none. Nothing on a rectangular display. */
+void sg_view_set_dev_mark(int on);
 /* For tests: where body or node `k` of the view last drawn stands on the screen, as far as its particles reach, as
  * x1, y1, x2, y2; 0 when that view has no such body or node. */
 int sg_view_shape_box(unsigned k, int32_t box[4]);

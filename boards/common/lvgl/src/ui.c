@@ -115,23 +115,17 @@ static int32_t chord(int32_t y1, int32_t y2, int32_t inset) {
   return w > 0 ? (int32_t)w : 0;
 }
 
-/* Where the root stands on a round display, for whoever draws in it: the screens take the circle (each line as wide
- * as the circle is where it stands, round_fit), the views the rectangle their two columns need (VIEW_ROOM_*). */
-#define VIEW_ROOM_W 77 /* in hundredths of the diameter */
-static void round_room(sg_ui_owner who, int32_t *x, int32_t *y, int32_t *w, int32_t *h) {
-  if (who == SG_UI_OWNER_VIEWS) {
-    /* The widest rectangle of this width inside the circle: as tall as the circle lets it be. */
-    /* Both even, so that the rectangle is as far from the circle on one side as on the other. */
-    const int64_t d = ui.side, rw = d * VIEW_ROOM_W / 100 / 2 * 2;
-    int64_t rh = 0;
-    while ((rh + 2) * (rh + 2) + rw * rw <= d * d) rh += 2;
-    *w = (int32_t)rw;
-    *h = (int32_t)rh;
-  } else {
-    *w = *h = ui.side;
-  }
+/* Where the root stands on a round display: the circle's square, for the screens and the views alike. Each lays
+ * itself out in the circle (the screens' lines as wide as the circle is where they stand, round_fit; the views as
+ * view_draw.c says). */
+static void round_room(int32_t *x, int32_t *y, int32_t *w, int32_t *h) {
+  *w = *h = ui.side;
   *x = (ui.screen_w - *w) / 2;
   *y = (ui.screen_h - *h) / 2;
+}
+
+int32_t sg_ui_round_chord(int32_t y1, int32_t y2, int32_t inset) {
+  return round_display ? chord(y1 + ui.y, y2 + ui.y, inset) : 0;
 }
 
 int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len) {
@@ -149,7 +143,7 @@ int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len) {
     ui.screen_w = ui.w;
     ui.screen_h = ui.h;
     ui.side = ui.w < ui.h ? ui.w : ui.h;
-    round_room(SG_UI_OWNER_SCREENS, &ui.x, &ui.y, &ui.w, &ui.h);
+    round_room(&ui.x, &ui.y, &ui.w, &ui.h);
   }
   static const int32_t list_sizes[SG_UI_LIST_SIZES] = {12, 11, 10, 9, 8, 7, 6};
   for (d = 0; d < 2; d++) {
@@ -1004,11 +998,11 @@ void sg_ui_clean_root(void) {
     /* Where the root stands for whoever now draws in it, as it is on every build: nothing of a style survives
      * plain(). Transparent, for whatever the board draws beneath it. For the screens it is the circle itself, and
      * the frame of a fresh alert a ring along its edge. */
-    round_room(ui.owner == SG_UI_OWNER_VIEWS ? SG_UI_OWNER_VIEWS : SG_UI_OWNER_SCREENS, &ui.x, &ui.y, &ui.w, &ui.h);
+    round_room(&ui.x, &ui.y, &ui.w, &ui.h);
     lv_obj_set_pos(root, ui.x, ui.y);
     lv_obj_set_size(root, ui.w, ui.h);
     lv_obj_set_style_bg_opa(root, LV_OPA_TRANSP, 0);
-    if (ui.owner != SG_UI_OWNER_VIEWS) lv_obj_set_style_radius(root, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_radius(root, LV_RADIUS_CIRCLE, 0);
   } else {
     lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
   }
@@ -1017,7 +1011,7 @@ void sg_ui_clean_root(void) {
 void sg_ui_size(int32_t *w, int32_t *h) {
   if (round_display) {
     int32_t x, y;
-    round_room(ui.owner == SG_UI_OWNER_VIEWS ? SG_UI_OWNER_VIEWS : SG_UI_OWNER_SCREENS, &x, &y, w, h);
+    round_room(&x, &y, w, h);
     return;
   }
   *w = ui.w;

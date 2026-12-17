@@ -150,6 +150,17 @@ static void reshade(float shade) {
   lv_obj_invalidate(shown);
 }
 
+void sg_dial_views(int on) {
+  static int views;
+  on = on ? 1 : 0;
+  if (!px || on == views) return;
+  views = on;
+  /* The ground again, whole: the arcs were drawn into it. */
+  ground(px);
+  if (!on) arcs(ARC_SHADE_SCREENS);
+  lv_obj_invalidate(shown);
+}
+
 void sg_dial_backdrop(lv_display_t *disp) {
   px = heap_caps_malloc(SIDE * SIDE * sizeof *px, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!px) {
