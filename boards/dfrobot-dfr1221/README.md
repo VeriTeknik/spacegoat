@@ -6,7 +6,7 @@ It is the thin layer around [`core/`](../../core/), as the [CoreS3 board](../m5s
 
 > **Status: development.**
 > It runs the core's screen flow: it pairs, reads the status and the hub views and turns them, and opens the setup network.
-> It plays the tones on the board's amplifier (whether the board has a speaker is still to be heard on a device), and the screen goes dark when it has nothing to say.
+> It sends the tones to the board's I2S amplifier, but on the test card none was heard (see "Known limits"), and the screen goes dark when it has nothing to say.
 
 ## Wiring
 
@@ -15,7 +15,7 @@ It is the thin layer around [`core/`](../../core/), as the [CoreS3 board](../m5s
 | Panel, ST77916 on QSPI (SPI2, 40 MHz, 32-bit commands) | SCLK 9, D0-D3 11-14, CS 10, RESET 47 |
 | Backlight, active high, PWM | 15 |
 | Touch, CST816 family, I2C address 0x15, 100 kHz | SDA 7, SCL 8, RESET 40, IRQ 41 (not used: the loop polls) |
-| Amplifier, I2S (MAX98357 in DFRobot's example), 16 kHz, 16 bits, both slots | BCLK 18, WS 16, DIN 17; enable most likely on 48 (driven high; see "Development image") |
+| Amplifier, I2S (MAX98357 in DFRobot's example), 16 kHz, 16 bits, both slots | BCLK 18, WS 16, DIN 17; enable most likely on 48 (driven high); no tone heard on the test card with 48 high or low (see "Known limits") |
 
 The panel takes RGB565 with the high byte first, colours inverted, MADCTL 0.
 Its init sequence is our own file, `main/panel_init_table.h`, converted from Arduino_GFX (see "Third-party code"): the default sequence of the `esp_lcd_st77916` driver draws this glass skewed and without its lower half.
@@ -120,7 +120,7 @@ It also turns on `SG_DEV_INPUT_TRACE` (`main/Kconfig.projbuild`): lines starting
 They say when a finger comes down and lifts, each touch reading that fails while it is down, each input the queue drops, each input a turn takes and where it goes, and each change in how the setup session stands.
 They carry kinds, positions, phases and times, never a password or a network's name.
 The product configuration leaves the option off.
-Two more options of the same menu are for the speaker, which is still to be heard on a device: `SG_DEV_BOOT_TONE` (on in `sdkconfig.dev`) plays the ready tone at every start, and the choice `SG_DEV_AMP_ENABLE` drives GPIO48 high (the default) or low.
+Two more options of the same menu are for the speaker, which was not heard on the test card with either level (see "Known limits"): `SG_DEV_BOOT_TONE` (on in `sdkconfig.dev`) plays the ready tone at every start, and the choice `SG_DEV_AMP_ENABLE` drives GPIO48 high (the default) or low.
 A build without them, the product's, plays no tone at start and drives GPIO48 high.
 A partition it cannot read without erasing it stops the device with a storage fault ("storage cannot be read without erasing it, and this build keeps NVS (SG_DEV_KEEP_NVS): stopped" on the console); one it can read is opened ("store opened, NVS kept").
 
@@ -144,6 +144,14 @@ esptool --chip esp32s3 --port <port> write-flash 0x10000 build-dev/spacegoat_dfr
 ```
 
 The device's OTA data selects `app0`, so it starts the new image; writing its own application back to 0x10000 restores it.
+
+## Known limits
+
+- Tones (spec/device.md section 7.6): on the test card (17-18.12.2026) the ready tone played at start (`SG_DEV_BOOT_TONE`) was not heard, with GPIO48 driven high and, in a second build, driven low.
+  Until that changes, the tones need an external speaker, or are silent on this board.
+  It is not known whether a speaker is fitted: only that nothing was heard.
+  The one suspect not yet tried is the I2S slot layout (`main/tone.c` sends the same sample in both slots of a 16-bit stereo frame).
+  The tone code stays as it is.
 
 ## Third-party code
 
