@@ -3,15 +3,195 @@
  * Host check of when the screen goes dark (../main/sleep_rule.c, plan Review Focus 1 and 2): only while the status is
  * calm and no alert frame, pairing, setup network, menu or question is up, and only after the limit; a level that
  * leaves calm lights it again without a touch; and the touch that wakes a dark screen does nothing else.
+ * The loop's step (sg_sleep_*) is run here as app_main.c runs it, a reading every 20 ms through the shared press
+ * reading (../../common/lvgl/src/press.c), so what the person did is seen as the inputs the loop would take.
  * Build: from boards/dfrobot-dfr1221,
- *   cc -std=c11 -Wall -Werror -I main tests/sleep_rule_test.c main/sleep_rule.c -o /tmp/sleep_rule_test && /tmp/sleep_rule_test
+ *   cc -std=c11 -Wall -Wextra -Werror -I main -I ../common/lvgl/src -I ../../core/include tests/sleep_rule_test.c \
+ *     main/sleep_rule.c ../common/lvgl/src/press.c -o /tmp/sleep_rule_test && /tmp/sleep_rule_test
  */
-/* The checks are asserts: never compiled away. */
+#include <stdio.h>
+#include <string.h>
+
+/* The brief's checks are asserts: never compiled away. */
 #undef NDEBUG
 #include <assert.h>
-#include <stdio.h>
 
+#include "press.h"
 #include "sleep_rule.h"
+
+static int failures, checks;
+
+#define CHECK(name, cond)                                          \
+  do {                                                             \
+    checks++;                                                      \
+    if (!(cond)) {                                                 \
+      printf("FAIL %s (%s:%d): %s\n", name, __FILE__, __LINE__, #cond); \
+      failures++;                                                  \
+    }                                                              \
+  } while (0)
+
+#define TURN_MS 20u
+#define LIMIT_MS 600000u
+
+/* The loop around the step, as app_main.c has it: the finger's readings, the press reading and its queue, and the
+ * facts the turn would find. */
+typedef struct {
+  sg_sleep sleep;
+  sg_press finger;
+  sg_press_queue queue;
+  sg_sleep_facts facts;
+  uint64_t now;
+  unsigned inputs[16]; /* the inputs the loop took, by kind */
+  unsigned taken;
+  int ever_dark;
+} rig;
+
+static void rig_init(rig *r) {
+  memset(r, 0, sizeof *r);
+  r->facts.calm = 1;
+  r->now = 1000;
+  sg_sleep_init(&r->sleep, r->now);
+}
+
+/* One turn: a reading of the finger, the input the turn takes, then the step's turn. */
+static void step(rig *r, int down, int32_t x, int32_t y) {
+  int woke = 0;
+  sg_raw_input in;
+  r->now += TURN_MS;
+  if (sg_sleep_finger(&r->sleep, down, r->now, &woke)) {
+    in = sg_press_touch(&r->finger, down, x, y, r->now);
+    if (in.kind != SG_RAW_NONE) sg_press_queue_push(&r->queue, in, r->now);
+    in = sg_press_tick(&r->finger, r->now);
+    if (in.kind != SG_RAW_NONE) sg_press_queue_push(&r->queue, in, r->now);
+  } else {
+    sg_press_drop(&r->finger);
+    if (woke) sg_press_queue_blanked(&r->queue, r->now);
+  }
+  in = sg_press_queue_pop(&r->queue);
+  if (in.kind != SG_RAW_NONE) {
+    r->taken++;
+    if ((unsigned)in.kind < 16u) r->inputs[in.kind]++;
+  }
+  sg_sleep_turn(&r->sleep, &r->facts, r->now, LIMIT_MS);
+  if (sg_sleep_dark(&r->sleep)) r->ever_dark = 1;
+}
+
+static void run(rig *r, uint64_t ms, int down) {
+  uint64_t until = r->now + ms;
+  while (r->now < until) step(r, down, 100, 100);
+}
+
+/* Calm and untouched past the limit: dark. */
+static void go_dark(rig *r) {
+  run(r, LIMIT_MS + 1000u, 0);
+}
+
+static void waking_hold_does_nothing(void) {
+  rig r;
+  rig_init(&r);
+  go_dark(&r);
+  CHECK("waking hold: dark before", sg_sleep_dark(&r.sleep));
+  run(&r, 6000, 1);
+  CHECK("waking hold: lit at once", !sg_sleep_dark(&r.sleep));
+  run(&r, 1000, 0);
+  CHECK("waking hold: no input at all", r.taken == 0);
+  CHECK("waking hold: no setup hold", r.inputs[SG_RAW_HOLD] == 0);
+  CHECK("waking hold: no press", r.inputs[SG_RAW_TOUCH] == 0);
+  CHECK("waking hold: no long press", r.inputs[SG_RAW_BUTTON_LONG] == 0 && r.inputs[SG_RAW_BUTTON_SHORT] == 0);
+  CHECK("waking hold: still lit after", !sg_sleep_dark(&r.sleep));
+}
+
+static void waking_tap_does_nothing(void) {
+  rig r;
+  rig_init(&r);
+  go_dark(&r);
+  run(&r, 100, 1);
+  run(&r, 200, 0);
+  CHECK("waking tap: lit", !sg_sleep_dark(&r.sleep));
+  CHECK("waking tap: no input", r.taken == 0);
+}
+
+static void waking_swipe_does_nothing(void) {
+  rig r;
+  int i;
+  rig_init(&r);
+  go_dark(&r);
+  for (i = 0; i < 10; i++) step(&r, 1, 300 - 20 * i, 180);
+  run(&r, 200, 0);
+  CHECK("waking swipe: no input", r.taken == 0);
+}
+
+static void next_touch_acts(void) {
+  rig r;
+  rig_init(&r);
+  go_dark(&r);
+  run(&r, 100, 1);
+  run(&r, 200, 0);
+  /* A tap after the waking one has lifted. */
+  run(&r, 100, 1);
+  run(&r, 100, 0);
+  CHECK("next touch: one tap", r.taken == 1 && r.inputs[SG_RAW_TOUCH] == 1);
+  /* And a hold after it. */
+  run(&r, 5200, 1);
+  run(&r, 100, 0);
+  CHECK("next touch: a hold opens setup", r.inputs[SG_RAW_HOLD] == 1);
+}
+
+static void leaving_calm_lights_without_touch(void) {
+  const char *names[5] = {"not calm", "alert frame", "pairing", "setup or menu", "question"};
+  int which;
+  for (which = 0; which < 5; which++) {
+    rig r;
+    char name[128];
+    rig_init(&r);
+    go_dark(&r);
+    snprintf(name, sizeof name, "leaving calm (%s): dark before", names[which]);
+    CHECK(name, sg_sleep_dark(&r.sleep));
+    switch (which) {
+      case 0: r.facts.calm = 0; break;
+      case 1: r.facts.alert_frame = 1; break;
+      case 2: r.facts.pairing = 1; break;
+      case 3: r.facts.setup_or_menu = 1; break;
+      default: r.facts.confirm = 1; break;
+    }
+    step(&r, 0, 0, 0);
+    snprintf(name, sizeof name, "leaving calm (%s): lit the same turn, no touch", names[which]);
+    CHECK(name, !sg_sleep_dark(&r.sleep));
+    CHECK(name, r.taken == 0);
+    /* Back to calm: ten minutes of its own before it is dark again. */
+    memset(&r.facts, 0, sizeof r.facts);
+    r.facts.calm = 1;
+    run(&r, LIMIT_MS - 1000u, 0);
+    snprintf(name, sizeof name, "leaving calm (%s): back to calm, not dark before its own ten minutes", names[which]);
+    CHECK(name, !sg_sleep_dark(&r.sleep));
+    run(&r, 2000, 0);
+    snprintf(name, sizeof name, "leaving calm (%s): dark after them", names[which]);
+    CHECK(name, sg_sleep_dark(&r.sleep));
+  }
+}
+
+static void never_dark_unless_calm(void) {
+  rig r;
+  rig_init(&r);
+  r.facts.calm = 0;
+  run(&r, 2u * 3600u * 1000u, 0);
+  CHECK("not calm: never dark in two idle hours", !r.ever_dark);
+  rig_init(&r);
+  r.facts.pairing = 1;
+  run(&r, 2u * 3600u * 1000u, 0);
+  CHECK("calm with the pairing code up: never dark in two idle hours", !r.ever_dark);
+}
+
+static void touch_keeps_it_lit(void) {
+  rig r;
+  rig_init(&r);
+  run(&r, LIMIT_MS - 1000u, 0);
+  run(&r, 100, 1);
+  run(&r, 100, 0);
+  run(&r, LIMIT_MS - 1000u, 0);
+  CHECK("a touch starts the ten minutes again", !r.ever_dark);
+  CHECK("that touch, on a lit screen, is a tap", r.inputs[SG_RAW_TOUCH] == 1);
+}
 
 int main(void) {
   sg_sleep_facts calm = {1, 0, 0, 0, 0};
@@ -28,6 +208,15 @@ int main(void) {
   f = calm; f.confirm = 2;                      assert(!sg_sleep_due(&f, 9000000, 600000));
   /* No facts at all is not calm. */
   assert(!sg_sleep_due(NULL, 9000000, 600000));
-  printf("sleep_rule_test: ok\n");
-  return 0;
+
+  /* The loop's step. */
+  waking_hold_does_nothing();
+  waking_tap_does_nothing();
+  waking_swipe_does_nothing();
+  next_touch_acts();
+  leaving_calm_lights_without_touch();
+  never_dark_unless_calm();
+  touch_keeps_it_lit();
+  printf("sleep_rule_test: %d checks, %d failures\n", checks, failures);
+  return failures ? 1 : 0;
 }

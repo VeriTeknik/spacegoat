@@ -97,10 +97,10 @@ static struct {
   /* The finger, and what it did, until a turn takes it. */
   sg_press finger;
   sg_press_queue queue;
-  /* Sleep: the backlight is off; the finger that lit the screen is still on the glass and answers nothing; since when
-   * the screen has had nothing to say and nobody has touched it. */
-  bool dark, waking_finger;
-  uint64_t quiet_since_ms;
+  /* Sleep: whether the screen is dark and the finger that lit it is still down (sleep_rule.h), and whether the
+   * backlight was last set off. */
+  sg_sleep sleep;
+  bool backlight_off;
   char screen_key[SG_VIEW_ID_MAX + 16 + SG_COMPANY_NAME_POINTS * 4 + 32];
 } app;
 
@@ -625,6 +625,15 @@ static void turn(const sg_raw_input *input) {
   snprintf(app.drawn, sizeof app.drawn, "screen %s %d", frame.menu ? "setup" : "flow", (int)app.view.screen);
 }
 
+/* The backlight as the sleep step has it: 0 dark, CONFIG_SG_BACKLIGHT_LEVEL lit; set and logged only when it changes. */
+static void apply_backlight(const char *why) {
+  bool off = sg_sleep_dark(&app.sleep) != 0;
+  if (off == app.backlight_off) return;
+  app.backlight_off = off;
+  sg_panel_backlight(off ? 0 : CONFIG_SG_BACKLIGHT_LEVEL);
+  ESP_LOGI(TAG, "screen %s", why);
+}
+
 /* What the finger did since the last look. A reading that fails counts as no finger on the glass: the controller
  * does not answer while it sleeps, which is when nothing touches it. */
 static void read_finger(bool touch_ok) {
@@ -638,22 +647,18 @@ static void read_finger(bool touch_ok) {
 #endif
   read_ok = touch_ok && sg_touch_read(&down, &x, &y);
   if (!read_ok) down = false;
-  if (down) app.quiet_since_ms = now;
-  /* The finger that lit a dark screen answers nothing until it lifts: not a tap, not a swipe, not a part of a hold
-   * (plan Review Focus 1). Nothing of it reaches the press reading. */
-  if (app.waking_finger) {
-    sg_press_drop(&app.finger);
-    if (!down) app.waking_finger = false;
-    return;
-  }
-  if (down && !app.finger.down && sg_sleep_wake_eats_touch(app.dark)) {
-    app.dark = false;
-    app.waking_finger = true;
-    sg_panel_backlight(CONFIG_SG_BACKLIGHT_LEVEL);
-    sg_press_drop(&app.finger);
-    sg_press_queue_blanked(&app.queue, now);
-    ESP_LOGI(TAG, "screen lit by a touch");
-    return;
+  {
+    /* The finger that lit a dark screen answers nothing until it lifts: not a tap, not a swipe, not a part of a hold
+     * (plan Review Focus 1). Nothing of it reaches the press reading. */
+    int woke = 0;
+    if (!sg_sleep_finger(&app.sleep, down, now, &woke)) {
+      sg_press_drop(&app.finger);
+      if (woke) {
+        sg_press_queue_blanked(&app.queue, now);
+        apply_backlight("lit by a touch");
+      }
+      return;
+    }
   }
   in = sg_press_touch(&app.finger, down, x, y, now);
   TRACE(trace_finger(read_ok, was_down, since_ms, in, now));
@@ -663,11 +668,9 @@ static void read_finger(bool touch_ok) {
   if (in.kind != SG_RAW_NONE) sg_press_queue_push(&app.queue, in, now);
 }
 
-/* Dark when the sleep rule says so, lit again as soon as it does not: asked after every turn, on every screen (the
+/* Dark when the sleep step says so, lit again as soon as it does not: asked after every turn, on every screen (the
  * turn returns early on a few), so a level that leaves calm lights the screen at once (plan Review Focus 2). */
 static void sleep_turn(void) {
-  uint64_t now = mono_ms();
-  bool due;
   sg_sleep_facts facts = {0};
   facts.calm = app.fatal == SG_REASON_NONE && !app.setup_shown && app.view.screen == SG_SCREEN_STATUS &&
                app.view.status && app.view.status->level == SG_LEVEL_CALM;
@@ -675,14 +678,8 @@ static void sleep_turn(void) {
   facts.pairing = app.view.screen == SG_SCREEN_PAIRING;
   facts.setup_or_menu = app.setup_shown || app.setup_wanted || app.setup.running;
   facts.confirm = app.view.screen == SG_SCREEN_CONFIRM || app.view.screen == SG_SCREEN_RESET_CONFIRM;
-  /* The ten minutes count only while the screen has nothing to say: a level back to calm after an hour of alerts gets
-   * its own ten minutes. */
-  if (!sg_sleep_due(&facts, UINT64_MAX, 0)) app.quiet_since_ms = now;
-  due = sg_sleep_due(&facts, now - app.quiet_since_ms, SLEEP_AFTER_MS);
-  if (due == app.dark) return;
-  app.dark = due;
-  sg_panel_backlight(due ? 0 : CONFIG_SG_BACKLIGHT_LEVEL);
-  ESP_LOGI(TAG, "screen %s", due ? "dark: calm and untouched" : "lit: it has something to say");
+  sg_sleep_turn(&app.sleep, &facts, mono_ms(), SLEEP_AFTER_MS);
+  apply_backlight(sg_sleep_dark(&app.sleep) ? "dark: calm and untouched" : "lit: it has something to say");
 }
 
 void app_main(void) {
@@ -733,7 +730,7 @@ void app_main(void) {
            (unsigned)uxTaskGetStackHighWaterMark(NULL));
 
   uint64_t next_report_ms = mono_ms() + 60000u;
-  app.quiet_since_ms = mono_ms();
+  sg_sleep_init(&app.sleep, mono_ms());
   for (;;) {
     sg_raw_input input;
     char key[sizeof app.screen_key];
