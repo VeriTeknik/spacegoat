@@ -252,7 +252,11 @@ A hub view's source is `service`; the body does not say so, and nothing in it ch
 
 **Names.** The views body carries no `showNames`.
 When the device's "show service names" setting is off, the hub service leaves service names out of the views it sends, in every text and every shape.
-The device shows a view as it is sent: it has no rule of its own about names in views.
+The device shows a view as it is sent: it judges no name in a view.
+It knows one thing about names: whether the status it held allowed them when it took the views.
+Views taken while the status said `showNames` is `true` are dropped at once when a status answer says it is `false` ("When the conditions end" below), so that turning names off does not wait for the next views answer or the hold time.
+Views taken while it said `false` stay when it says `true`, and stay when it says `false` again.
+A setting turned on and off again between two status reads is not seen: views taken in that time go with the next views answer or their hold time.
 
 **How a device reads it.** What a device finds decides whether it takes the whole body, a view, or neither:
 
@@ -299,7 +303,7 @@ These are the conditions for reading views.
 - Once started it is not cut short for a status read: a status read that falls due meanwhile waits for it.
 - Its limit of 5 seconds is for the whole exchange: connecting, the secure channel and the answer together. A status read is therefore held up by at most 5 seconds, and the 6 seconds make even that rare.
 
-**When the conditions end.** The hub views are dropped at once when the status is no longer fresh (its 60 seconds, 7.5), when the device is refused (7.2), when it meets a newer status version, when the company's confirmation is erased (a reset, "pair again", a new device id), and when the device's language changes.
+**When the conditions end.** The hub views are dropped at once when the status is no longer fresh (its 60 seconds, 7.5), when the device is refused (7.2), when it meets a newer status version, when the company's confirmation is erased (a reset, "pair again", a new device id), when the device's language changes, and, for views taken while the status allowed service names, when a status answer says `showNames` is `false`.
 They are kept in memory only: nothing of them is kept across a restart.
 
 - A views request that is out when one of these happens, or when the conditions for reading views end in any other way, is discarded whole, whatever its answer, and whether or not the device held any views: nothing is taken from it, it is not an answer that was read, it forgives nothing and adds no step to the back-off.
