@@ -71,6 +71,8 @@ static struct {
   int have_shown;
   lv_obj_t *primary, *secondary;
   lv_obj_t *items[SG_UI_MENU_ITEMS];
+  lv_obj_t *round_lines[32]; /* on a round display: the lines round_fit fits, for the current build */
+  uint32_t round_count;
 } ui;
 
 enum { F_SMALL = SG_UI_FONT_SMALL, F_TEXT = SG_UI_FONT_TEXT, F_TITLE = SG_UI_FONT_TITLE, F_BIG = SG_UI_FONT_BIG, F_TINY = SG_UI_FONT_TINY };
@@ -622,16 +624,22 @@ static int whole_beside(const model *m, lv_obj_t *row, lv_obj_t *code, const lv_
  * width at the end of it farther from the middle. A line made narrower may take more lines and move the others, so
  * this is done again until nothing changes, at most ROUND_PASSES times; what still does not fit is fits()'s to say. */
 #define ROUND_PASSES 12
-#define ROUND_LINES 32
+#define ROUND_LINES ((uint32_t)(sizeof ui.round_lines / sizeof ui.round_lines[0]))
 static void round_fit(void) {
   const int32_t inset = px(6);
-  lv_obj_t *wide[ROUND_LINES];
-  uint32_t i, n = lv_obj_get_child_count(ui.root), count = 0;
+  lv_obj_t **wide = ui.round_lines;
+  uint32_t i, j, count, n = lv_obj_get_child_count(ui.root);
   int pass;
-  for (i = 0; i < n && count < ROUND_LINES; i++) {
+  /* The lines are the root's children as wide as the root when they were made. The first call gives them widths of
+   * their own, so they are kept for the build (sg_ui_clean_root forgets them): a later call, after a line has grown
+   * taller or longer, fits every one of them again, not only those made since. */
+  for (i = 0; i < n && ui.round_count < ROUND_LINES; i++) {
     lv_obj_t *child = lv_obj_get_child(ui.root, (int32_t)i);
-    if (lv_obj_get_style_width(child, 0) == lv_pct(100)) wide[count++] = child;
+    if (lv_obj_get_style_width(child, 0) != lv_pct(100)) continue;
+    for (j = 0; j < ui.round_count; j++) if (wide[j] == child) break;
+    if (j == ui.round_count) wide[ui.round_count++] = child;
   }
+  count = ui.round_count;
   for (pass = 0; pass < ROUND_PASSES; pass++) {
     int changed = 0;
     lv_obj_update_layout(ui.root);
@@ -988,6 +996,7 @@ void sg_ui_clean_root(void) {
   lv_obj_t *root = ui.root;
   if (!root) return;
   lv_obj_clean(root);
+  ui.round_count = 0;
   plain(root);
   lv_obj_set_clickable(root, true); /* a pointer device reports where the screen was touched */
   lv_obj_set_style_bg_color(root, lv_color_hex(COLOR_BG), 0);

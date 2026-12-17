@@ -109,6 +109,14 @@ add_executable(view_leave_test tests/view_leave_test.c)
 target_link_libraries(view_leave_test sg_ui)
 target_compile_options(view_leave_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 
+# On a round display a line that grows after it was fitted is fitted again, and the screen keeps its largest letters.
+# It includes ui.c itself to reach round_fit, so it takes the rest of the screens' layer but not ui.c.
+add_executable(round_fit_test tests/round_fit_test.c ${SG_LVGL_LAYER}/src/view_draw.c src/backend_headless.c ${SG_FONT_C} ${SG_DISPLAY_FONT_C}
+  ${ROOT}/boards/common/sg_strings.c ${ROOT}/boards/common/sg_status_view.c)
+target_include_directories(round_fit_test PRIVATE ${SG_LVGL_LAYER}/src src ${ROOT}/boards/common)
+target_link_libraries(round_fit_test sg_core lvgl)
+target_compile_options(round_fit_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+
 add_executable(press_test tests/press_test.c)
 target_link_libraries(press_test sg_board)
 target_compile_options(press_test PRIVATE -Wall -Wextra -Werror -Wshadow)

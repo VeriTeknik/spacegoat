@@ -208,6 +208,7 @@ jobs:
           cmake --build build -j"$(nproc)"
           ./build/shots
           ./build/view_leave_test
+          ./build/round_fit_test
           ./build/store_test
           ./build/press_test
           ./build/net_address_test
