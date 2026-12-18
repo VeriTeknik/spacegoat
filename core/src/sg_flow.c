@@ -241,6 +241,7 @@ int sg_flow_views(sg_flow *f, struct sg_hubviews *store, const char *lang) {
 const char *sg_flow_views_path(const sg_flow *f) { return f->views ? f->views_path : ""; }
 
 void sg_flow_cover(sg_flow *f, int covered) {
+  if (f->covered && !covered) f->anew = 1;
   f->covered = covered ? 1 : 0;
   if (f->covered) views_hide(f);
 }
@@ -266,6 +267,22 @@ void sg_flow_ask_reset(sg_flow *f) {
 }
 
 void sg_flow_drop_reset(sg_flow *f) { f->asking_reset = f->want_wipe = 0; }
+
+void sg_flow_shown_anew(sg_flow *f) { f->anew = 1; }
+
+int sg_commit_too_soon(uint64_t shown_ms, uint64_t down_ms) { return down_ms < shown_ms + SG_FLOW_COMMIT_GUARD_MS; }
+
+/* What an input does on a screen, by what it does: 1 when it commits something (stores the confirmation, erases,
+ * pairs again), 0 when it commits nothing (cancel, "not my company?" which asks a question, a tap that silences
+ * reminders, a hold). */
+static int commits(sg_screen screen, sg_input input) {
+  switch (screen) {
+    case SG_SCREEN_RESET_CONFIRM: return input == SG_IN_SECONDARY; /* erase */
+    case SG_SCREEN_CONFIRM: return input == SG_IN_SECONDARY;       /* "correct": the confirmation is stored */
+    case SG_SCREEN_REFUSED: return input == SG_IN_PRIMARY;         /* pair again: the pairing is erased */
+    default: return 0;
+  }
+}
 
 unsigned sg_flow_take_tones(sg_flow *f) {
   unsigned tones = f->tones;
@@ -301,6 +318,8 @@ static void take_input(sg_flow *f, const sg_flow_tick *t) {
     return;
   }
   if (f->shown != now_screen) return;
+  /* A committing button takes no press that began within the guard of its question being put on the glass. */
+  if (commits(now_screen, t->input) && sg_commit_too_soon(f->shown_at_ms, t->input_down_ms ? t->input_down_ms : t->mono_ms)) return;
   switch (now_screen) {
     case SG_SCREEN_RESET_CONFIRM:
       if (t->input == SG_IN_SECONDARY) f->want_wipe = 1;
@@ -575,7 +594,11 @@ void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
     f->want_store_confirmed = 0;
     sg_wipe(f->pressed_company, sizeof f->pressed_company);
   }
-  /* What the person is looking at when the next input comes. */
+  /* What the person is looking at when the next input comes, and since when it is new to them: another screen, another
+   * name on the company question, or the flow's screen back on the glass after the board's own (sg_flow_shown_anew). */
+  if (f->anew || f->shown != out->screen ||
+      (out->screen == SG_SCREEN_CONFIRM && strcmp(f->shown_company, f->status.body.company) != 0)) f->shown_at_ms = t->mono_ms;
+  f->anew = 0;
   f->shown = out->screen;
   if (out->screen == SG_SCREEN_CONFIRM) memcpy(f->shown_company, f->status.body.company, sizeof f->shown_company);
   else sg_wipe(f->shown_company, sizeof f->shown_company);

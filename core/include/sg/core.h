@@ -385,7 +385,20 @@ typedef struct {
   int net_up;
   sg_input input;     /* what the person did since the last step, on the screen the last step left */
   uint32_t jitter;    /* a random number */
+  /* When the press that made `input` began, on the clock of mono_ms (a key: when it went down; a touch: when the
+   * finger came down). 0: not known, and the step's own mono_ms is taken, which is never earlier. */
+  uint64_t input_down_ms;
 } sg_flow_tick;
+
+/* A button that commits something (stores a confirmation, erases, pairs again) does not take a press that began
+ * within this many milliseconds of its question being put on the glass (spec/device.md 8.1): a second tap meant for
+ * the screen that went, at the same spot, commits nothing. A button that commits nothing (cancel, "not my company?",
+ * close) is not held back. The flow applies it to its own questions; a board applies it to its own menus with
+ * sg_commit_too_soon. */
+#define SG_FLOW_COMMIT_GUARD_MS 700u
+/* 1 when a press that began at `down_ms` is too soon for a committing button on a screen put on the glass at
+ * `shown_ms` (both on one monotonic millisecond clock). */
+int sg_commit_too_soon(uint64_t shown_ms, uint64_t down_ms);
 
 /* Declared in full below, with the views and the hub views. */
 struct sg_view;
@@ -449,6 +462,8 @@ typedef struct {
   uint32_t views_backoff_s;
   uint8_t views_held, views_paced, views_void, views_named;
   uint8_t covered; /* the board covers the status screen with something of its own (sg_flow_cover) */
+  uint8_t anew;    /* the next screen handed out is new to the person, whatever was handed out before */
+  uint64_t shown_at_ms; /* when the screen handed out last was new on the glass (mono_ms) */
 } sg_flow;
 
 /*
@@ -488,6 +503,10 @@ void sg_flow_ask_reset(sg_flow *f);
  * it that waits behind a request is not done. Leaving setup goes back to the device's own screen, never to the erase
  * question; only the person asks it again (the setup screen's "Reset", or the board's own way). */
 void sg_flow_drop_reset(sg_flow *f);
+/* The board put the flow's screen back on the glass after something of its own stood in front of it, or after the
+ * glass was dark: the next screen handed out is new to the person, and its committing buttons wait
+ * SG_FLOW_COMMIT_GUARD_MS as for any new question. sg_flow_cover(f, 0) does this too. */
+void sg_flow_shown_anew(sg_flow *f);
 /* SG_FLOW_TONE_* bits to play; reading clears them. */
 unsigned sg_flow_take_tones(sg_flow *f);
 const char *sg_flow_code(const sg_flow *f);

@@ -62,8 +62,12 @@ static sg_job step(rig *r) {
   view(r);
   return job;
 }
+/* A person looks before pressing: a press comes after the guard of a committing button (SG_FLOW_COMMIT_GUARD_MS).
+ * Only the clock of what blinks and turns moves; the presses that come too soon are tried in their own test. */
+static void look(rig *r) { r->t.mono_ms += SG_FLOW_COMMIT_GUARD_MS; }
 static sg_job press(rig *r, sg_input input) {
   sg_job job;
+  look(r);
   r->t.input = input;
   job = sg_flow_step(&r->f, &r->t);
   r->t.input = SG_IN_NONE;
@@ -73,6 +77,7 @@ static sg_job press(rig *r, sg_input input) {
 /* The input arrives before the board drew again. */
 static sg_job press_undrawn(rig *r, sg_input input) {
   sg_job job;
+  look(r);
   r->t.input = input;
   job = sg_flow_step(&r->f, &r->t);
   r->t.input = SG_IN_NONE;
@@ -927,6 +932,106 @@ static void test_setup_drops_the_reset_question(void) {
   CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_WIPE_ALL);
 }
 
+/* A press with its own beginning, on the screen drawn last: `down_after` ms after that screen was new, and the step a
+ * little later (a tap is lifted after it came down). */
+static sg_job press_begun(rig *r, sg_input input, uint64_t down_after) {
+  sg_job job;
+  r->t.input_down_ms = r->f.shown_at_ms + down_after;
+  r->t.mono_ms = r->t.input_down_ms + 120u;
+  r->t.input = input;
+  job = sg_flow_step(&r->f, &r->t);
+  r->t.input = SG_IN_NONE;
+  r->t.input_down_ms = 0;
+  view(r);
+  return job;
+}
+
+/* spec/device.md 8.1: a committing button takes no press that began within SG_FLOW_COMMIT_GUARD_MS of its question
+ * being new on the glass; a button that commits nothing is not held back. */
+static void test_committing_buttons_wait_for_a_look(void) {
+  rig r;
+  const uint64_t soon = SG_FLOW_COMMIT_GUARD_MS - 1u, late = SG_FLOW_COMMIT_GUARD_MS;
+  /* Erase. */
+  rig_reading(&r, CALM);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  CHECK_INT(press_begun(&r, SG_IN_SECONDARY, soon), SG_JOB_NONE);
+  CHECK_INT(r.f.want_wipe, 0);
+  CHECK_INT(press_begun(&r, SG_IN_SECONDARY, late), SG_JOB_WIPE_ALL);
+  /* Cancel is at once. */
+  rig_reading(&r, CALM);
+  sg_flow_ask_reset(&r.f);
+  view(&r);
+  CHECK_INT(press_begun(&r, SG_IN_PRIMARY, 0), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  /* A press that began in the guard and was lifted long after it is still too soon: the beginning counts. */
+  rig_reading(&r, CALM);
+  sg_flow_ask_reset(&r.f);
+  view(&r);
+  r.t.input_down_ms = r.f.shown_at_ms + soon;
+  r.t.mono_ms = r.f.shown_at_ms + 4000u;
+  CHECK_INT(press_undrawn(&r, SG_IN_SECONDARY), SG_JOB_NONE);
+  r.t.input_down_ms = 0;
+  CHECK_INT(r.f.want_wipe, 0);
+  /* Not known when it began: the step's own time, which is never earlier. */
+  rig_reading(&r, CALM);
+  sg_flow_ask_reset(&r.f);
+  view(&r);
+  r.t.input = SG_IN_SECONDARY;
+  CHECK_INT(sg_flow_step(&r.f, &r.t), SG_JOB_NONE);
+  r.t.input = SG_IN_NONE;
+  CHECK_INT(r.f.want_wipe, 0);
+  /* Correct, and "not my company" at once. */
+  rig_asking(&r);
+  CHECK_INT(view(&r).screen, SG_SCREEN_CONFIRM);
+  CHECK_INT(press_begun(&r, SG_IN_SECONDARY, soon), SG_JOB_NONE);
+  CHECK_INT(r.f.want_store_confirmed, 0);
+  CHECK_INT(press_begun(&r, SG_IN_SECONDARY, late), SG_JOB_STORE_CONFIRMED);
+  rig_asking(&r);
+  view(&r);
+  CHECK_INT(press_begun(&r, SG_IN_PRIMARY, 0), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  /* Pair again. */
+  rig_reading(&r, CALM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 401, NULL);
+  CHECK_INT(step(&r), SG_JOB_CLOCK);
+  done_ok(&r, SG_JOB_CLOCK, 1);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 401, NULL);
+  CHECK_INT(view(&r).screen, SG_SCREEN_REFUSED);
+  CHECK_INT(press_begun(&r, SG_IN_PRIMARY, soon), SG_JOB_NONE);
+  CHECK_INT(press_begun(&r, SG_IN_PRIMARY, late), SG_JOB_ERASE_PAIRING);
+  /* The question back on the glass after the board's own screen stood in front of it is new again: by the cover, and
+   * by sg_flow_shown_anew. */
+  {
+    int how;
+    for (how = 0; how < 2; how++) {
+      uint64_t first;
+      rig_reading(&r, CALM);
+      sg_flow_ask_reset(&r.f);
+      view(&r);
+      first = r.f.shown_at_ms;
+      r.t.mono_ms += 5000u;
+      if (how) {
+        sg_flow_shown_anew(&r.f);
+      } else {
+        sg_flow_cover(&r.f, 1);
+        view(&r);
+        sg_flow_cover(&r.f, 0);
+      }
+      view(&r);
+      CHECK(r.f.shown_at_ms > first);
+      CHECK_INT(press_begun(&r, SG_IN_SECONDARY, soon), SG_JOB_NONE);
+      CHECK_INT(r.f.want_wipe, 0);
+    }
+  }
+  CHECK(sg_commit_too_soon(1000, 1699));
+  CHECK(!sg_commit_too_soon(1000, 1700));
+  CHECK(sg_commit_too_soon(1000, 999));
+}
+
 static void test_status_keeps_being_read_behind_the_reset_question(void) {
   rig r;
   rig_reading(&r, CALM);
@@ -1278,7 +1383,7 @@ static void test_random_campaign(void) {
   unsigned long i;
   unsigned violations = 0, walks = 0, statuses = 0, confirms = 0, wipes = 0, halts = 0;
   sg_job out = SG_JOB_NONE;
-  int confirmed_once = 0, had_want_wipe = 0;
+  int confirmed_once = 0, had_want_wipe = 0, soon = 0;
   uint64_t last_read_at = 0;
   rng_state = 20261202u;
   rig_init(&r, NULL, NULL, NULL, 1);
@@ -1317,6 +1422,9 @@ static void test_random_campaign(void) {
     if (roll < 55) {
       if (rnd() % 4u == 0) input = (sg_input)(rnd() % 5u);
       had_want_wipe = r.f.want_wipe;
+      /* Most presses come after a look; some come too soon for a committing button, and commit nothing. */
+      if (input != SG_IN_NONE) r.t.mono_ms += rnd() % 8u ? SG_FLOW_COMMIT_GUARD_MS : rnd() % SG_FLOW_COMMIT_GUARD_MS;
+      soon = sg_commit_too_soon(r.f.shown_at_ms, r.t.mono_ms);
       r.t.input = input;
       job = sg_flow_step(&r.f, &r.t);
       r.t.input = SG_IN_NONE;
@@ -1330,7 +1438,10 @@ static void test_random_campaign(void) {
         }
       }
       if (input == SG_IN_SECONDARY && before.screen == SG_SCREEN_RESET_CONFIRM && job != SG_JOB_WIPE_ALL && out != SG_JOB_WIPE_ALL &&
-          !r.f.want_wipe) violations++;
+          !r.f.want_wipe && !soon) violations++;
+      /* (g) a committing button takes no press that began within the guard */
+      if (soon && input == SG_IN_SECONDARY && before.screen == SG_SCREEN_RESET_CONFIRM && (job == SG_JOB_WIPE_ALL || (r.f.want_wipe && !had_want_wipe)))
+        violations++;
       if (input != SG_IN_SECONDARY && r.f.want_wipe && !had_want_wipe) violations++;
     } else if (roll < 85 && out != SG_JOB_NONE) {
       sg_flow_result res = {0};
@@ -2394,6 +2505,7 @@ void test_flow(void) {
   test_hold_opens_reset_only_when_the_board_says_so();
   test_a_board_with_its_own_menu_asks_for_the_reset_question();
   test_setup_drops_the_reset_question();
+  test_committing_buttons_wait_for_a_look();
   test_status_keeps_being_read_behind_the_reset_question();
   test_cancel_after_refusal_shows_refused();
   test_refused_pairs_again_by_hand();

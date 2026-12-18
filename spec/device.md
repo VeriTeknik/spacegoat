@@ -342,6 +342,22 @@ None of this sends anything to the hub service.
 An input belongs to the screen the board last drew.
 If the state changed before the input arrived (the name on the screen changed, a refusal came in), the input does nothing.
 
+A button that commits something takes no press that began within 700 ms (`SG_FLOW_COMMIT_GUARD_MS`) of its screen being new on the glass.
+A screen is new when another screen was up before, when the name on the company question changed, and when it comes back after something of the board's own stood in front of it (a setup screen, a menu) or after the glass was dark.
+What counts is when the press began (a key went down, a finger came down), not when it was lifted; a board that cannot tell takes the moment the input reached it, which is never earlier.
+A second tap meant for the screen that went, at the same spot, so commits nothing; a press after a look works as always.
+A button that commits nothing is not held back.
+
+| Button | Commits | Held back |
+|---|---|---|
+| "Yes, erase" (reset question, secondary) | Erases the device | Yes |
+| "Correct" (company question, secondary) | Stores the confirmation | Yes |
+| "Pair again" (refused, primary) | Erases the pairing | Yes |
+| A board's own menu item that changes something (Linux: the card network on or off, a new sender, removing a sender) | Changes the board's setup | Yes |
+| "Cancel" (reset question, primary), "Not my company?" (company question, primary: asks the reset question) | Nothing | No |
+| A tap on the status view (silences reminders), a hold | Nothing that stays | No |
+| A setup screen's "Reset" (asks the reset question), "Cancel", "Close"; a menu's way back and close, and the items that open a page, the setup network or the reset question | Nothing | No |
+
 ### 8.2 Screens
 
 | Screen | When | Primary | Secondary | Tap |
@@ -359,7 +375,7 @@ If the state changed before the input arrived (the name on the screen changed, a
 
 - Every way into the reset question is the primary input or a hold, and its "cancel" is the primary input: repeating the input that led there erases nothing.
 - The status keeps being read behind the reset question; "cancel" returns to whatever is true then.
-- A setup network that takes the screen while the reset question stands ends that question, and an "erase" chosen on it that waits is not done: leaving setup returns to the device's own screen, never to "erase". Only the person asks the question again.
+- A setup screen or a board's own menu that comes in front of the reset question ends that question, and an "erase" chosen on it that waits behind a request is not done: on the DFR1221 the setup screen, on Linux the menu (and the setup network opened from it), on the CoreS3 the setup screen its hold opens. Leaving it returns to the device's own screen, never to "erase"; only the person asks the question again (the setup screen's or the menu's "Reset", or "Not my company?").
 
 ### 8.3 What is stored, and in which order
 
