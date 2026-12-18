@@ -49,6 +49,8 @@ typedef struct {
   bool on;
   bool worker_busy;  /* a request to the hub is out: the start waits */
   bool shown;        /* the setup screen was on the glass the turn before (app.setup_shown) */
+  bool tap;          /* a tap is taken this turn, not on an item */
+  unsigned flow_taps; /* taps the turn gave the flow */
   sg_flow flow;      /* the real flow, behind the setup screen */
   sg_flow_tick t;
 } rig;
@@ -118,6 +120,11 @@ static void turn(rig *r, int item) {
     if (r->close_refused) sg_setup_gate_refused(&r->gate);
   }
   r->on = sg_setup_gate_on(&r->gate, &r->st);
+  if (r->tap) {
+    /* As turn() routes it: the setup screen's while it had the screen, the turn before or now; else the flow's. */
+    if (!sg_turn_input_is_setups(r->shown, seen)) r->flow_taps++;
+    r->tap = false;
+  }
   sg_turn_setup_took_screen(&r->flow, r->shown, seen);
   if (!r->on && sg_setup_gate_take_reset(&r->gate, &r->st)) {
     r->resets++;
@@ -409,6 +416,51 @@ static void setup_ends_the_reset_question(void) {
   }
 }
 
+/* CodeRabbit on 37 (app_main.c:536): a tap on a setup note in the turn the note runs out was on the note, not on the
+ * status screen behind it: the flow does not take it (it would silence reminders). The next tap is the flow's. */
+static void expiring_note_keeps_its_tap(void) {
+  rig r;
+  rig_init(&r, false);
+  r.start_ok = false;
+  turn(&r, -1);
+  CHECK("note: said", r.on && r.gate.note_until_ms != 0);
+  while (r.now + TURN_MS < r.gate.note_until_ms) turn(&r, -1);
+  CHECK("note: still on the glass the turn before it runs out", r.on);
+  r.tap = true;
+  turn(&r, -1);
+  CHECK("note: gone this turn", !r.on);
+  CHECK("note: the tap on it is not the flow's", r.flow_taps == 0);
+  r.tap = true;
+  turn(&r, -1);
+  CHECK("note: the next tap is the flow's", r.flow_taps == 1);
+  /* A tap on a note that still stands is the setup screen's. */
+  rig_init(&r, false);
+  r.start_ok = false;
+  turn(&r, -1);
+  r.tap = true;
+  turn(&r, -1);
+  CHECK("note: a tap while it stands is not the flow's", r.flow_taps == 0 && r.on);
+}
+
+/* CodeRabbit on 37 (app_main.c:666): a dark screen that lights again starts the views from the status view, not from
+ * the hub view that stood when it went dark (spec/device.md 10). */
+static void lit_again_starts_from_the_status(void) {
+  static const char *const hubs[2] = {"hub-a", "hub-b"};
+  const sg_rotation_live live = {NULL, 0, hubs, 2};
+  sg_rotation rot;
+  uint64_t t = 1000;
+  sg_rotation_init(&rot);
+  CHECK("lit again: the turn starts at the status", strcmp(sg_rotation_showing(&rot, SG_LEVEL_CALM, 1, t, 0, &live), SG_VIEW_STATUS_ID) == 0);
+  t += 10000;
+  CHECK("lit again: then the hub view", strcmp(sg_rotation_showing(&rot, SG_LEVEL_CALM, 1, t, 0, &live), "hub-a") == 0);
+  /* Dark now, nothing drawn; lit again a minute later. */
+  t += 60000;
+  sg_turn_lit_again(&rot, t);
+  CHECK("lit again: the status first", strcmp(sg_rotation_showing(&rot, SG_LEVEL_CALM, 1, t + 20, 0, &live), SG_VIEW_STATUS_ID) == 0);
+  CHECK("lit again: for its whole time", strcmp(sg_rotation_showing(&rot, SG_LEVEL_CALM, 1, t + 8000, 0, &live), SG_VIEW_STATUS_ID) == 0);
+  CHECK("lit again: then the turn goes on", strcmp(sg_rotation_showing(&rot, SG_LEVEL_CALM, 1, t + 9100, 0, &live), "hub-a") == 0);
+}
+
 int main(void) {
   start_failure_said_once();
   start_failure_dismissed();
@@ -420,6 +472,8 @@ int main(void) {
   saved_network_wait();
   question_takes_no_earlier_finger();
   setup_ends_the_reset_question();
+  expiring_note_keeps_its_tap();
+  lit_again_starts_from_the_status();
   printf("turn_rule_test: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

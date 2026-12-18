@@ -134,3 +134,10 @@ void sg_turn_spend_finger(sg_press *finger) { sg_press_spend(finger); }
 void sg_turn_setup_took_screen(sg_flow *flow, bool shown_before, bool seen) {
   if (seen && !shown_before) sg_flow_drop_reset(flow);
 }
+
+bool sg_turn_input_is_setups(bool shown_before, bool on_now) { return shown_before || on_now; }
+
+void sg_turn_lit_again(sg_rotation *rotation, uint64_t now_ms) {
+  /* Told once that nothing turns: the next call with a calm, fresh status starts the turn from the status. */
+  (void)sg_rotation_showing(rotation, SG_LEVEL_UNKNOWN, 0, now_ms, 0, NULL);
+}

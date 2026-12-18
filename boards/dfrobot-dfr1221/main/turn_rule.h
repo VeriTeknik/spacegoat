@@ -109,5 +109,15 @@ void sg_turn_spend_finger(sg_press *finger);
  * screen's "Cancel" and a second one at the same spot cannot meet the erase button. The setup screen's own "Reset"
  * still asks the question, after the session has closed (sg_setup_gate_take_reset). */
 void sg_turn_setup_took_screen(sg_flow *flow, bool shown_before, bool seen);
+/* Whose the input taken this turn is: the setup screen's when the setup network had the screen the turn before
+ * (`shown_before`, app.setup_shown) or has it now (`on_now`). One that left the screen this turn (its note ran out, its
+ * session ended) still had it when the finger was on the glass: that input answers nothing on the flow's screen, which
+ * was not on the glass, and the flow never takes it (a tap on a setup note that runs out is no silencing of
+ * reminders). */
+bool sg_turn_input_is_setups(bool shown_before, bool on_now);
+/* A dark screen lights again: the views start from the status view (spec/device.md 10, "Turning starts from the
+ * status view ... when a dark screen lights again while it is still calm"), not from the hub view that stood when it
+ * went dark. Called on the reading that lit it, before the turn that draws it. */
+void sg_turn_lit_again(sg_rotation *rotation, uint64_t now_ms);
 
 #endif

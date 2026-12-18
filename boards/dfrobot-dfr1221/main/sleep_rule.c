@@ -99,3 +99,9 @@ sg_raw_input sg_finger_tick(sg_press *finger, const sg_touch_silence *s, uint64_
   if (in.kind != SG_RAW_NONE && s->await_up) in.unconfirmed = 1;
   return in;
 }
+
+void sg_finger_swallowed(sg_touch_silence *s, int reading) {
+  if (reading == SG_FINGER_UNKNOWN) return;
+  s->unknown = 0;
+  if (reading == SG_FINGER_UP) s->await_up = 0;
+}

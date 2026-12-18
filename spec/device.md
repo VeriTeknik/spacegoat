@@ -379,6 +379,7 @@ None of this sends anything to the hub service.
 
 An input belongs to the screen the board last drew.
 If the state changed before the input arrived (the name on the screen changed, a refusal came in), the input does nothing.
+An input on a screen of the board's own (a setup screen, its note, a menu) that leaves the glass in the turn the input is taken, by its time running out or its session ending, does nothing on the screen that comes back: that screen was not on the glass.
 
 A button that commits something takes no press that began within 700 ms (`SG_FLOW_COMMIT_GUARD_MS`) of its screen being new on the glass.
 A screen is new when another screen was up before, when the name on the company question changed, when the items of a menu page changed (what an item does, or what it does it to: the network's state, a sender), and when it comes back after something of the board's own stood in front of it (a setup screen, a menu) or after the glass was dark, the machine's suspend included.
@@ -472,6 +473,8 @@ A device that has read no settings uses the defaults (7.8): not quiet, 600 secon
 - When the screen stops being calm, it lights in the same turn that learns it and is drawn anew whole. Nothing delays this: not the quiet time and not any setting.
 - A board that takes an old status off its screen while its loop waits (7.5, 8.4) also lights the screen then: what takes the status off is what lights it, at the 60 seconds, not the next turn of the loop.
 - An input on a dark screen lights it as soon as it begins: at the touch, not when the finger lifts or after a hold. That input does nothing else, from its beginning until it ends: no choice, no next view, no swipe, no hold, no silencing of reminders, even when the screen also lit for another reason meanwhile. A new input on the lit screen is needed. This is the rule a Linux board already keeps after it blanks a screen whose loop stood still (`sg_input_blanked`, [`boards/linux/README.md`](../boards/linux/README.md)).
+  A board whose touch controller answers its own sleep (nothing on the glass) and a fault on its bus the same way takes a second without an answer as the end of that input: a finger that stayed down through such a fault is a new input once it is read again, on the lit screen (the DFR1221, `boards/dfrobot-dfr1221/main/sleep_rule.h`).
+- The lit screen shows what it has to say when its light comes on: the frame drawn for it is sent to the panel first, never the one that stood when it went dark.
 
 **While it is dark.** Dark is how the status screen is shown, not another screen: the device keeps reading the status and the views at their pace (7.2, 7.7), and the views it holds age and go as they do on a lit screen.
 Nothing is drawn while it is dark.

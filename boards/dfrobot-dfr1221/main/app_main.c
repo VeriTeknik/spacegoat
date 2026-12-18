@@ -498,6 +498,9 @@ static void draw_halt(sg_ui_frame *frame) {
   snprintf(app.drawn, sizeof app.drawn, "screen halt");
 }
 
+/* Whether the screen is dark after this turn (sg_sleep_turn on the screen the turn has now); below. */
+static int sleep_decide(void);
+
 static void turn(const sg_raw_input *input) {
   sg_ui_frame frame;
   sg_flow_tick tick;
@@ -553,6 +556,11 @@ static void turn(const sg_raw_input *input) {
     }
     /* Said at once: closing (until the task has closed its network), or off the screen. */
     setup_on = sg_setup_gate_on(&app.gate, &app.setup);
+    tick.input = SG_IN_NONE;
+  } else if (did && sg_turn_input_is_setups(app.setup_shown, setup_on)) {
+    /* The setup screen left the glass this turn (its note ran out, its session ended): the finger was on it, not on
+     * the flow's screen, which the person did not see. It answers nothing. */
+    TRACE(trace_route(input, "setup: gone this turn, nothing", 0, -1));
     tick.input = SG_IN_NONE;
   } else if (did && input->kind == SG_RAW_HOLD) {
     /* Five seconds on the glass: the setup network, as on the CoreS3. Asked for now, started once the flow waits on
@@ -619,6 +627,14 @@ static void turn(const sg_raw_input *input) {
     frame.menu = sg_setup_menu(app.lang, &app.setup, &screen);
   }
   sg_wipe(app.setup.password, sizeof app.setup.password);
+  /* Dark (spec/device.md 8.5): the flow went on, nothing is drawn. Decided on this turn's screen, so an update that
+   * leaves calm draws in the very turn that lights the glass. */
+  if (sleep_decide()) {
+    sg_view_forget();
+    app.view_id[0] = 0;
+    snprintf(app.drawn, sizeof app.drawn, "dark");
+    return;
+  }
   if (draw_views(&tick, setup_on, view_turn)) return;
   frame.view = &app.view;
   frame.fingerprint = app.fingerprint;
@@ -637,6 +653,12 @@ static void apply_backlight(const char *why) {
   bool off = sg_sleep_dark(&app.sleep) != 0;
   if (off == app.backlight_off) return;
   app.backlight_off = off;
+  /* What this turn drew is sent to the panel before the light comes on: the glass lights on it, not on the frame
+   * that stood when it went dark. */
+  if (!off) {
+    lv_refr_now(NULL);
+    (void)sg_panel_wait_sent();
+  }
   sg_panel_backlight(off ? 0 : CONFIG_SG_BACKLIGHT_LEVEL);
   ESP_LOGI(TAG, "screen %s", why);
 }
@@ -658,12 +680,18 @@ static void read_finger(bool touch_ok) {
     /* The finger that lit a dark screen answers nothing until it lifts: not a tap, not a swipe, not a part of a hold
      * (plan Review Focus 1). Nothing of it reaches the press reading. */
     int woke = 0;
-    if (!sg_sleep_finger(&app.sleep, !read_ok ? SG_FINGER_UNKNOWN : down ? SG_FINGER_DOWN : SG_FINGER_UP, now, &woke)) {
+    const int reading = !read_ok ? SG_FINGER_UNKNOWN : down ? SG_FINGER_DOWN : SG_FINGER_UP;
+    if (!sg_sleep_finger(&app.sleep, reading, now, &woke)) {
       sg_press_drop(&app.finger);
+      /* Still a reading of the glass: its lift ends a press a silence left "not found free" before the screen went
+       * dark. */
+      sg_finger_swallowed(&app.silence, reading);
       if (woke) {
         sg_press_queue_blanked(&app.queue, now);
         sg_flow_shown_anew(&app.flow); /* the screen is new to the person again */
-        apply_backlight("lit by a touch");
+        /* The views start again from the status view. The light comes on after this loop's turn has drawn it
+         * (sleep_turn, apply_backlight): the glass never shows what stood when it went dark. */
+        sg_turn_lit_again(&app.rotation, now);
       }
       return;
     }
@@ -678,7 +706,7 @@ static void read_finger(bool touch_ok) {
 
 /* Dark when the sleep step says so, lit again as soon as it does not: asked after every turn, on every screen (the
  * turn returns early on a few), so a level that leaves calm lights the screen at once (plan Review Focus 2). */
-static void sleep_turn(void) {
+static int sleep_decide(void) {
   sg_sleep_facts facts = {0};
   facts.calm = app.fatal == SG_REASON_NONE && !app.setup_shown && app.view.screen == SG_SCREEN_STATUS &&
                app.view.status && app.view.status->level == SG_LEVEL_CALM;
@@ -687,7 +715,11 @@ static void sleep_turn(void) {
   facts.setup_or_menu = app.setup_shown || app.gate.wanted || app.setup.running;
   facts.confirm = app.view.screen == SG_SCREEN_CONFIRM || app.view.screen == SG_SCREEN_RESET_CONFIRM;
   sg_sleep_turn(&app.sleep, &facts, mono_ms(), SLEEP_AFTER_MS);
-  apply_backlight(sg_sleep_dark(&app.sleep) ? "dark: calm and untouched" : "lit: it has something to say");
+  return sg_sleep_dark(&app.sleep);
+}
+
+static void sleep_turn(void) {
+  apply_backlight(sleep_decide() ? "dark: calm and untouched" : "lit: it has something to say");
 }
 
 void app_main(void) {

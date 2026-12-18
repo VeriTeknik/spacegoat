@@ -56,7 +56,14 @@ void sg_sleep_init(sg_sleep *s, uint64_t now_ms);
  * goes on to the press reading (sg_finger_reading, below), 0 when it is the waking touch's: from the reading
  * that lights a dark screen until one that finds the finger lifted (or SG_SLEEP_UNKNOWN_LIFT_MS of failed readings),
  * so that the touch is no tap, no swipe, no long press and no part of a hold. A failed reading is never taken for the
- * lift: the finger may still be down. `woke` (may be NULL) is set to 1 on the reading that lit the screen, else 0. */
+ * lift: the finger may still be down. `woke` (may be NULL) is set to 1 on the reading that lit the screen, else 0.
+ * What the board cannot tell apart: the controller answers a bus fault and its own sleep (nothing on the glass) the
+ * same way, so after SG_SLEEP_UNKNOWN_LIFT_MS of failed readings a finger that stayed down through a bus fault looks
+ * like one that lifted. The board takes it as lifted: when the readings work again, that finger is a new touch on the
+ * lit screen, a tap when it lifts and the setup hold after five more seconds. The other choice, keeping it the waking
+ * touch, would throw away the person's next real touch after every wake the controller sleeps through, the common
+ * case. What it can reach is little: the screen is calm (no question), a question that comes up under it voids it
+ * (sg_question_is_new), and the setup network it can open is closed with "Cancel". */
 int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke);
 /* After every turn: dark when sg_sleep_due says so for the time the screen has been quiet, lit at once otherwise (a
  * level that leaves calm lights it without a touch). The limit counts only while the facts are all quiet. */
@@ -82,4 +89,9 @@ sg_raw_input sg_finger_reading(sg_press *finger, sg_touch_silence *s, int readin
 /* After it, every reading: the hold of a finger heard from at the last reading (sg_press_tick); none while the
  * controller is silent. */
 sg_raw_input sg_finger_tick(sg_press *finger, const sg_touch_silence *s, uint64_t now_ms);
+/* A reading sg_sleep_finger kept from the press reading (the waking touch): it is still a reading of the glass. One
+ * that worked ends a silence, as in sg_finger_reading; one that finds the glass free ends `await_up` too, so a press
+ * a silence ended on the lit screen before it went dark does not make the next real press unconfirmed. A failed one
+ * changes nothing. */
+void sg_finger_swallowed(sg_touch_silence *s, int reading);
 #endif
