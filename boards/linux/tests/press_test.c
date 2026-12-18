@@ -392,6 +392,25 @@ int main(void) {
     }
   }
 
+  /* Rereview 12 of 37: after a suspend the loop's clock runs 1000.4 ms ahead, and each clock is read in whole
+   * milliseconds. Enter goes down at 5000.1 on the presses' clock (5000); the moved focus is presented at 5000.2
+   * (6000.6 on the loop's: 6000); the next turn reads 5033.8 and 6034.2 (5033, 6034). Moved to the loop's clock the
+   * press must not land after the millisecond of the presentation. */
+  {
+    sg_press_clocks c;
+    uint64_t at;
+    memset(&c, 0, sizeof c);
+    CHECK(!sg_press_clocks_turn(&c, 6000, 5000));
+    CHECK(!sg_press_clocks_turn(&c, 6034, 5033));
+    CHECK(sg_press_clocks_down(&c, 6034, 5033, 5000, &at) == 0 && at <= 6000);
+    CHECK(sg_press_focus_refuses(SG_RAW_SELECT, 0, 6000, at, 6034));
+    /* On the presses' own clock, as the app compares it: the same millisecond, refused. */
+    CHECK(sg_press_focus_refuses(SG_RAW_SELECT, 0, 5000, 5000, 5033));
+    /* The guard of a committing button, counted from 6000 (the screen presented at 6000.6): a press at 5699.7 on the
+     * presses' clock (5699) is 699.5 ms after it, too soon. The turn reads 5733.8 and 6734.2. */
+    CHECK(!sg_press_clocks_turn(&c, 6734, 5733));
+    CHECK(sg_press_clocks_down(&c, 6734, 5733, 5699, &at) == 0 && sg_commit_too_soon(6000, at));
+  }
   /* A press timed on a clock that stands still while the machine sleeps, moved to the loop's clock, which does not. */
   {
     sg_press_clocks c;
@@ -400,8 +419,9 @@ int main(void) {
     /* The question is on the glass at 10000 on both clocks (the loop's runs 5000 ahead from boot). */
     CHECK(!sg_press_clocks_turn(&c, 15000, 10000));
     CHECK(!sg_press_clocks_turn(&c, 15033, 10033));
-    /* A finger on "erase" 200 ms after it appeared, lifted at 10250, and the turn comes at once: 200 ms after. */
-    CHECK(sg_press_clocks_down(&c, 15251, 10251, 10200, &at) == 0 && at == 15200);
+    /* A finger on "erase" 200 ms after it appeared, lifted at 10250, and the turn comes at once: 200 ms after, less the
+     * millisecond the two clocks' readings may differ by. */
+    CHECK(sg_press_clocks_down(&c, 15251, 10251, 10200, &at) == 0 && at == 15199);
     CHECK(sg_commit_too_soon(15000, at));
     /* The same finger, and the machine sleeps two seconds before the turn reads it: not taken at all. Moved by how
      * long ago it began, it would seem to have begun 2.2 s after the question, past the guard. */
@@ -410,8 +430,8 @@ int main(void) {
     /* Not the next turn either, nor its release a little later: it began before the sleep. */
     CHECK(!sg_press_clocks_turn(&c, 17284, 10284));
     CHECK(sg_press_clocks_down(&c, 17284, 10284, 10200, &at) == -1);
-    /* A press begun after the sleep is taken, at its moment on the loop's clock. */
-    CHECK(sg_press_clocks_down(&c, 17400, 10400, 10300, &at) == 0 && at == 17300);
+    /* A press begun after the sleep is taken, at its moment on the loop's clock (a millisecond early, as above). */
+    CHECK(sg_press_clocks_down(&c, 17400, 10400, 10300, &at) == 0 && at == 17299);
     /* Not known when it began: 0. A clock read a millisecond apart is no sleep. */
     CHECK(sg_press_clocks_down(&c, 17400, 10400, 0, &at) == 0 && at == 0);
     CHECK(!sg_press_clocks_turn(&c, 17434, 10433));

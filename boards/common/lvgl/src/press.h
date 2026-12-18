@@ -85,9 +85,10 @@ sg_input sg_press_view_input(sg_raw_kind kind);
  * is drawn, so it waits while a move of the focus is not on the glass yet. */
 int sg_press_selects_by_focus(sg_raw_kind kind);
 /* 1 when a selection by the focus (sg_press_selects_by_focus) is refused: the focus moved and its frame is not on the
- * glass yet (`focus_presenting`), or the press began (`down_ms`, the loop's clock; 0 not known: `now_ms`) before the
- * moment the last moved focus was presented (`focus_shown_ms`), or in that same millisecond: a key held, or queued,
- * from when the glass still showed the focus elsewhere. Any other input, a touch on a button included, is never refused here. */
+ * glass yet (`focus_presenting`), or the press began (`down_ms`; 0 not known: `now_ms`) before the moment the last
+ * moved focus was presented (`focus_shown_ms`), or in that same millisecond: a key held, or queued, from when the
+ * glass still showed the focus elsewhere. All three are on one clock, best the presses' own: a press moved to another
+ * clock may land a millisecond off. Any other input, a touch on a button included, is never refused here. */
 int sg_press_focus_refuses(sg_raw_kind kind, int focus_presenting, uint64_t focus_shown_ms, uint64_t down_ms, uint64_t now_ms);
 int sg_press_board_screen_had_it(int shown_before, int on_now);
 /* The device went away while it was held: nothing was pressed. */
@@ -107,7 +108,9 @@ typedef struct {
  * this moment is then not taken (sg_press_clocks_down), the one held through the sleep included. */
 int sg_press_clocks_turn(sg_press_clocks *c, uint64_t loop_ms, uint64_t press_now_ms);
 /* When a press that began at `down_ms` on the presses' clock began on the loop's: `*out`, 0 when it is not known
- * (`down_ms` 0). 0, or -1 when it began before a sleep a turn saw: it is not taken at all. */
+ * (`down_ms` 0). It is placed a millisecond early, never later than its own millisecond on the loop's clock: the two
+ * clocks are read in whole milliseconds apart. 0, or -1 when it began before a sleep a turn saw: it is not taken at
+ * all. */
 int sg_press_clocks_down(const sg_press_clocks *c, uint64_t loop_ms, uint64_t press_now_ms, uint64_t down_ms, uint64_t *out);
 /* Where on a screen `size` pixels across a touch is, when the panel reported `raw` in a range that runs from `from`
  * (the screen's first pixel) to `to` (its last). `from` may be the larger of the two: a panel mounted the other

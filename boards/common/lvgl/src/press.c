@@ -253,6 +253,11 @@ int sg_press_clocks_down(const sg_press_clocks *c, uint64_t loop_ms, uint64_t pr
   if (!down_ms) return 0;
   if (down_ms < c->floor_ms) return -1;
   back = press_now_ms > down_ms ? press_now_ms - down_ms : 0;
+  /* One millisecond earlier: the two clocks are read in whole milliseconds apart, so loop_ms - press_now_ms can be a
+   * millisecond more than the true distance between them, and the press would seem to begin up to a millisecond
+   * late. Moved back by one, it is never later than its own millisecond on the loop's clock: a guard counted from it
+   * (sg_commit_too_soon) is never shorter than on one clock. */
+  back += 1u;
   *out = loop_ms > back ? loop_ms - back : 1;
   return 0;
 }
