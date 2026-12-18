@@ -11,6 +11,9 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_st77916.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "panel_init_table.h"
 
 /* The board's wiring (DFRobot DFR1221, measured on a device: boards/dfrobot-dfr1221/README.md). */
@@ -35,6 +38,8 @@
 static esp_lcd_panel_handle_t panel;
 static uint8_t backlight_level;
 static bool lit; /* the first frame has been sent: the backlight follows sg_panel_backlight from then on */
+/* Buffers handed to the panel, and buffers it has taken: equal when nothing is on its way. */
+static volatile uint32_t queued_count, sent_count;
 
 static void backlight_set(uint8_t level) {
   ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, BACKLIGHT_CHANNEL, level));
@@ -50,6 +55,7 @@ void sg_panel_backlight(uint8_t level) {
 static bool sent(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *event, void *ctx) {
   (void)io;
   (void)event;
+  sent_count = sent_count + 1u;
   lv_display_flush_ready((lv_display_t *)ctx);
   return false;
 }
@@ -58,6 +64,7 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
   /* LVGL draws RGB565 low byte first; the panel takes the high byte first. */
   lv_draw_rgb565_swap(px, lv_area_get_size(area));
   /* Queued, not sent: sent() tells LVGL when the buffer is free again. */
+  queued_count = queued_count + 1u;
   ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(panel, area->x1, area->y1, area->x2 + 1, area->y2 + 1, px));
   if (!lit && lv_display_flush_is_last(disp)) {
     /* The whole first frame is queued: the light comes on with it, never on what the panel held before. */
@@ -125,4 +132,9 @@ lv_display_t *sg_panel_start(void) {
   lv_display_set_buffers(disp, buf1, buf2, BUF_BYTES, LV_DISPLAY_RENDER_MODE_PARTIAL);
   lv_display_set_flush_cb(disp, flush);
   return disp;
+}
+
+void sg_panel_wait_sent(void) {
+  const int64_t until_us = esp_timer_get_time() + 100000;
+  while (sent_count != queued_count && esp_timer_get_time() < until_us) vTaskDelay(1);
 }

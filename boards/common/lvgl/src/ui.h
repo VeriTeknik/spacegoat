@@ -139,4 +139,7 @@ void sg_backend_drm_blank(void);
 /* After a blank: the screen is drawn anew whole from the next frame, which may be shown again. Until this is called,
  * no frame finished after the blank is shown. */
 void sg_backend_drm_redrawn(void);
+/* Returns once the frame last finished is on the screen: the flip that was asked for has come (100 ms at most, as for
+ * any wait for a flip). Nothing to wait for when no flip is out. */
+void sg_backend_drm_shown(void);
 #endif

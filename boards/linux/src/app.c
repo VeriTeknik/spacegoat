@@ -57,6 +57,7 @@ static struct {
   int focus_secondary, finished, fatal_said;
   int covered; /* what the flow was last told: something of the board's own stands in front of the status screen */
   int menu_drawn;        /* the menu page drawn last (MENU_CLOSED: none) */
+  int menu_presenting;   /* that page is new and not on the glass yet (sg_app_presented): its committing items wait */
   uint64_t menu_shown_ms; /* when that page was new on the glass: its committing items wait (sg_commit_too_soon) */
   char focus_company[SG_COMPANY_NAME_POINTS * 4 + 1];
   sg_screen last_screen;
@@ -694,7 +695,7 @@ static void menu_input(const sg_raw_input *raw, uint64_t now_ms, uint64_t down_m
    * (spec/device.md 8.1): the network on or off, a new sender, removing one. Going between pages, the setup network,
    * the reset question, back and close are at once. */
   if ((app.menu_does[choose] == DO_NET || app.menu_does[choose] == DO_ADD || app.menu_does[choose] == DO_REMOVE) &&
-      sg_commit_too_soon(app.menu_shown_ms, down_ms ? down_ms : now_ms))
+      (app.menu_presenting || sg_commit_too_soon(app.menu_shown_ms, down_ms ? down_ms : now_ms)))
     return;
   switch (app.menu_does[choose]) {
     case DO_NET: cards_say(app.net_open ? "net off" : "net on"); break;
@@ -829,7 +830,19 @@ const char *sg_app_screen_key(void) {
 
 void sg_app_shown_anew(void) {
   sg_flow_shown_anew(&app.flow);
-  app.menu_shown_ms = monotonic_ms();
+  /* The menu page on the glass is new again: from the moment it is presented. */
+  app.menu_presenting = 1;
+}
+
+int sg_app_presenting(void) { return app.flow.presenting || app.menu_presenting; }
+
+void sg_app_presented(void) {
+  uint64_t now = monotonic_ms();
+  sg_flow_presented(&app.flow, now);
+  if (app.menu_presenting) {
+    app.menu_presenting = 0;
+    app.menu_shown_ms = now;
+  }
 }
 
 const char *sg_app_screen_name(void) {
@@ -1082,9 +1095,10 @@ void sg_app_turn(const sg_raw_input *input) {
   snprintf(app.focus_company, sizeof app.focus_company, "%s", app.view.company ? app.view.company : "");
   frame.menu = setup_on ? setup_build() : menu_build();
   {
-    /* A menu page that is new on the glass: its committing items wait from now. */
+    /* A menu page that is new: its committing items take nothing until it is on the glass (sg_app_presented), and
+     * wait from then. */
     int page = setup_on ? (int)MENU_CLOSED : (int)app.menu;
-    if (page != app.menu_drawn) app.menu_shown_ms = tick.mono_ms;
+    if (page != app.menu_drawn) app.menu_presenting = 1;
     app.menu_drawn = page;
   }
   if (draw_views(&tick, setup_on, frame.menu != NULL, view_turn)) return;

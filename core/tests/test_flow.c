@@ -131,9 +131,11 @@ static void sg_flow_view_peek(const sg_flow *f, const sg_flow_tick *t, sg_flow_v
   if (out->status) out->status = &f->status.body;
   if (out->code) out->code = f->enroll.code;
 }
+/* A board draws what the flow handed out and puts it on the glass at once. */
 static sg_flow_view view(rig *r) {
   sg_flow_view v;
   sg_flow_view_get(&r->f, &r->t, &v);
+  sg_flow_presented(&r->f, r->t.mono_ms);
   return v;
 }
 /* Steps until the flow asks for `want`, letting time pass; fails after `limit` seconds. */
@@ -1392,6 +1394,106 @@ static void test_buttons_per_screen(void) {
  * A long random walk: random inputs, answers, storage results and jumps in time. After every call the rules that
  * must hold for any board are checked on what a board would draw and do.
  */
+/* A rig on the reset question, the company question or "refused", standing for long; and the press that commits on it. */
+static sg_input rig_on_question(rig *r, int which) {
+  if (which == 0) {
+    rig_reading(r, CALM);
+    sg_flow_ask_reset(&r->f);
+  } else if (which == 1) {
+    rig_asking(r);
+  } else {
+    rig_reading(r, CALM);
+    pass(r, 15);
+    CHECK_INT(step(r), SG_JOB_STATUS);
+    status_answer(r, 401, NULL);
+    CHECK_INT(step(r), SG_JOB_CLOCK);
+    done_ok(r, SG_JOB_CLOCK, 1);
+    CHECK_INT(step(r), SG_JOB_STATUS);
+    status_answer(r, 401, NULL);
+  }
+  CHECK_INT(view(r).screen, which == 0 ? SG_SCREEN_RESET_CONFIRM : which == 1 ? SG_SCREEN_CONFIRM : SG_SCREEN_REFUSED);
+  pass(r, 10);
+  view(r);
+  return which == 2 ? SG_IN_PRIMARY : SG_IN_SECONDARY;
+}
+static sg_job job_of(int which) { return which == 0 ? SG_JOB_WIPE_ALL : which == 1 ? SG_JOB_STORE_CONFIRMED : SG_JOB_ERASE_PAIRING; }
+/* A committing press taken in a step, a well-looked one (begun long after everything): 1 when it asked for its job,
+ * now or for later (a request that is out keeps it waiting). */
+static int commits_now(rig *r, sg_input input, sg_job commit_job) {
+  sg_job job;
+  r->t.mono_ms += 5000u;
+  r->t.input_down_ms = r->t.mono_ms - 100u;
+  r->t.input = input;
+  job = sg_flow_step(&r->f, &r->t);
+  r->t.input = SG_IN_NONE;
+  r->t.input_down_ms = 0;
+  return job == commit_job || r->f.want_wipe || r->f.want_store_confirmed || r->f.want_erase_pairing;
+}
+
+/* spec/device.md 8.1: the guard runs from the moment the question is on the glass. A board steps the flow before it
+ * draws; the step right after the screen came back new (the glass lit again, the board's own screen gone) is before
+ * any drawing, and a frame takes its time to reach the glass. */
+static void test_guard_counts_from_the_glass(void) {
+  rig r;
+  int which, how;
+  for (which = 0; which < 3; which++) {
+    for (how = 0; how < 3; how++) {
+      sg_input commit = rig_on_question(&r, which);
+      if (how == 0) {
+        /* The glass was dark and is lit again: the next step comes before the next frame. */
+        sg_flow_shown_anew(&r.f);
+      } else if (how == 1) {
+        /* The board's own screen stood in front, and is gone this turn: uncovered, stepped, drawn after. Covering
+         * drops the reset question itself (8.2); it is asked again, behind the board's screen. */
+        sg_flow_cover(&r.f, 1);
+        view(&r);
+        pass(&r, 5);
+        if (which == 0) sg_flow_ask_reset(&r.f);
+        view(&r);
+        sg_flow_cover(&r.f, 0);
+      } else {
+        /* Drawn, but not on the glass yet. */
+        sg_flow_shown_anew(&r.f);
+        sg_flow_view drawn;
+        sg_flow_view_get(&r.f, &r.t, &drawn);
+      }
+      CHECK(!commits_now(&r, commit, job_of(which)));
+      /* Then drawn and presented: from that moment, the guard. */
+      {
+        sg_flow_view v;
+        uint64_t drawn_at = r.t.mono_ms, glass;
+        sg_flow_view_get(&r.f, &r.t, &v);
+        glass = drawn_at + 500u; /* a slow frame */
+        sg_flow_presented(&r.f, glass);
+        CHECK_INT(r.f.shown_at_ms, glass);
+        r.t.input_down_ms = glass + SG_FLOW_COMMIT_GUARD_MS - 1u;
+        r.t.mono_ms = r.t.input_down_ms + 80u;
+        r.t.input = commit;
+        CHECK_INT(sg_flow_step(&r.f, &r.t), SG_JOB_NONE);
+        r.t.input = SG_IN_NONE;
+        CHECK(!r.f.want_wipe && !r.f.want_store_confirmed && !r.f.want_erase_pairing);
+        r.t.input_down_ms = glass + SG_FLOW_COMMIT_GUARD_MS;
+        r.t.mono_ms = r.t.input_down_ms + 80u;
+        r.t.input = commit;
+        {
+          /* Asked for now, or kept for when the request that is out comes back. */
+          sg_job job = sg_flow_step(&r.f, &r.t);
+          CHECK(job == job_of(which) || r.f.want_wipe || r.f.want_store_confirmed || r.f.want_erase_pairing);
+        }
+        r.t.input = SG_IN_NONE;
+        r.t.input_down_ms = 0;
+      }
+    }
+  }
+  /* Presented again with nothing new: the guard does not move. */
+  (void)rig_on_question(&r, 0);
+  {
+    uint64_t at = r.f.shown_at_ms;
+    sg_flow_presented(&r.f, at + 9000u);
+    CHECK_INT(r.f.shown_at_ms, at);
+  }
+}
+
 static void test_random_campaign(void) {
   static const char *const bodies[] = {CALM, PENDING, STALE, CRIT, OTHER_CALM, V2, "{", ""};
   static const int codes[] = {200, 200, 200, 200, 401, 404, 429, 503, 500};
@@ -1440,7 +1542,7 @@ static void test_random_campaign(void) {
       had_want_wipe = r.f.want_wipe;
       /* Most presses come after a look; some come too soon for a committing button, and commit nothing. */
       if (input != SG_IN_NONE) r.t.mono_ms += rnd() % 8u ? SG_FLOW_COMMIT_GUARD_MS : rnd() % SG_FLOW_COMMIT_GUARD_MS;
-      soon = sg_commit_too_soon(r.f.shown_at_ms, r.t.mono_ms);
+      soon = r.f.anew || r.f.presenting || sg_commit_too_soon(r.f.shown_at_ms, r.t.mono_ms);
       r.t.input = input;
       job = sg_flow_step(&r.f, &r.t);
       r.t.input = SG_IN_NONE;
@@ -2522,6 +2624,7 @@ void test_flow(void) {
   test_a_board_with_its_own_menu_asks_for_the_reset_question();
   test_setup_drops_the_reset_question();
   test_committing_buttons_wait_for_a_look();
+  test_guard_counts_from_the_glass();
   test_status_keeps_being_read_behind_the_reset_question();
   test_cancel_after_refusal_shows_refused();
   test_refused_pairs_again_by_hand();

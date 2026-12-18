@@ -218,10 +218,14 @@ int main(int argc, char **argv) {
     lv_timer_handler();
     /* Painted before the next input is read: an input is an answer to what is on the glass. */
     lv_refr_now(disp);
+    /* A new screen on the screen, not only asked for: the guard of a committing button counts from here
+     * (spec/device.md 8.1), and the whole screen drawn again after a blank. Other frames are not waited for. */
+    if (unblanked || sg_app_presenting()) sg_backend_drm_shown();
     if (unblanked) {
       sg_input_blanked();
       sg_app_shown_anew();
     }
+    sg_app_presented();
     /* A different screen is on the glass now: what was pressed before it was an answer to the one that went. */
     if (strcmp(sg_app_screen_key(), drawn) != 0) {
       snprintf(drawn, sizeof drawn, "%s", sg_app_screen_key());

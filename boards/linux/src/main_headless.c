@@ -141,6 +141,7 @@ int main(int argc, char **argv) {
     sg_app_turn(&input);
     lv_timer_handler();
     lv_refr_now(disp);
+    sg_app_presented();
     if (strcmp(drawn, sg_app_drawn()) != 0) {
       snprintf(drawn, sizeof drawn, "%s", sg_app_drawn());
       printf("%s\n", drawn);

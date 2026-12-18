@@ -810,34 +810,60 @@ static int flow_to(sg_flow *f, sg_flow_tick *t, sg_screen want) {
   return 0;
 }
 
+/* Whether `in`, a press begun at `down_ms`, stepped on a copy of `f` at `tick`, commits anything (now, or for later). */
+static int leave_commits(const sg_flow *f, const sg_flow_tick *tick, sg_input in, uint64_t down_ms) {
+  static sg_flow copy;
+  sg_flow_tick tap = *tick;
+  sg_job job;
+  memcpy(&copy, f, sizeof copy);
+  tap.input = in;
+  tap.input_down_ms = down_ms;
+  tap.mono_ms = down_ms + 120u;
+  job = sg_flow_step(&copy, &tap);
+  return job == SG_JOB_WIPE_ALL || job == SG_JOB_STORE_CONFIRMED || job == SG_JOB_ERASE_PAIRING || copy.want_wipe ||
+         copy.want_store_confirmed || copy.want_erase_pairing;
+}
+
 /* A tap on `box` of the board's own screen (a setup screen's "Cancel", a menu's "Close") takes it away; the flow's
- * screen comes back, new to the person (the cover ends). A second tap at any point of that box, begun within the guard,
- * commits nothing on the company question, the refused screen or the reset question (asked again from the setup
- * screen's "Reset"). The same tap after the guard does commit somewhere: the check can fail. */
+ * screen comes back, new to the person (the cover ends). The boards step the flow before they draw, so the turn the
+ * board's screen goes (the tap, a note whose time is over, a session that closed by itself) hands an input to a flow
+ * whose screen is not on the glass yet; then the frame is drawn, and is on the glass a little later. A second press at
+ * any point of that box, or the Enter key on either button, commits nothing on the company question, the refused
+ * screen or the reset question (asked again from the setup screen's "Reset"): in that turn however late it began, while
+ * the frame is not presented, and within the guard after it is. The same tap after the guard does commit somewhere: the
+ * check can fail. */
 static int leave_checks(const lv_area_t *box, sg_lang lang, const char *what, int w, int h, int *drawn) {
   static const sg_screen screens[3] = {SG_SCREEN_CONFIRM, SG_SCREEN_REFUSED, SG_SCREEN_RESET_CONFIRM};
   static const char *const names[3] = {"the company question", "refused", "the reset question"};
-  static sg_flow flow, copy;
+  static const char *const stages[3] = {"in the turn it came back", "before it was on the glass", "within the guard"};
+  static sg_flow flow, look;
   int k, faults = 0;
   for (k = 0; k < 3; k++) {
     sg_flow_tick t;
     sg_flow_view v;
     sg_ui_frame frame;
-    int32_t x, y, soon = 0, late = 0, hx = -1, hy = -1;
+    sg_input ins[64];
+    int32_t x, y;
+    int n = 0, i, stage, focus;
+    long late = 0;
     if (!flow_to(&flow, &t, screens[k])) {
       printf("THE FLOW DID NOT COME TO %s %dx%d %s\n", names[k], w, h, what);
       faults++;
       continue;
     }
     sg_flow_view_get(&flow, &t, &v);
+    sg_flow_presented(&flow, t.mono_ms);
     /* The board's own screen in front, and taken away by the tap on `box`. */
     sg_flow_cover(&flow, 1);
     t.mono_ms += 3000;
     sg_flow_view_get(&flow, &t, &v);
+    sg_flow_presented(&flow, t.mono_ms);
     sg_flow_cover(&flow, 0);
     if (screens[k] == SG_SCREEN_RESET_CONFIRM) sg_flow_ask_reset(&flow);
     t.mono_ms += 40;
-    sg_flow_view_get(&flow, &t, &v);
+    /* What the screen coming back will be, and what a press on it means, from a copy: the flow itself is not drawn. */
+    memcpy(&look, &flow, sizeof look);
+    sg_flow_view_get(&look, &t, &v);
     if (v.screen != screens[k]) {
       printf("THE FLOW SHOWS ANOTHER SCREEN THAN %s %dx%d %s\n", names[k], w, h, what);
       faults++;
@@ -851,33 +877,40 @@ static int leave_checks(const lv_area_t *box, sg_lang lang, const char *what, in
     frame.wall_unix = t.wall_unix;
     sg_ui_draw(&frame);
     (*drawn)++;
+    /* The keys first (Enter on either button), then every point of the box. */
+    for (focus = 0; focus < 2; focus++) {
+      int f = focus;
+      sg_input in = sg_press_meaning(SG_RAW_SELECT, v.has_primary, v.has_secondary, 0, &f);
+      if (in != SG_IN_NONE) ins[n++] = in;
+    }
     for (y = box->y1; y <= box->y2; y++)
       for (x = box->x1; x <= box->x2; x++) {
-        int focus = 0, pass;
-        sg_input in = sg_press_meaning(SG_RAW_TOUCH, v.has_primary, v.has_secondary, sg_ui_button_at(x, y), &focus);
+        int f = 0;
+        sg_input in = sg_press_meaning(SG_RAW_TOUCH, v.has_primary, v.has_secondary, sg_ui_button_at(x, y), &f);
         if (in == SG_IN_NONE) continue;
-        for (pass = 0; pass < 2; pass++) {
-          sg_flow_tick tap = t;
-          sg_job job;
-          int commits;
-          memcpy(&copy, &flow, sizeof copy);
-          tap.input = in;
-          tap.input_down_ms = flow.shown_at_ms + (pass ? SG_FLOW_COMMIT_GUARD_MS : SG_FLOW_COMMIT_GUARD_MS - 1u);
-          tap.mono_ms = tap.input_down_ms + 120u;
-          job = sg_flow_step(&copy, &tap);
-          commits = job == SG_JOB_WIPE_ALL || job == SG_JOB_STORE_CONFIRMED || job == SG_JOB_ERASE_PAIRING || copy.want_wipe ||
-                    copy.want_store_confirmed || copy.want_erase_pairing;
-          if (commits && !pass && !soon++) {
-            hx = x;
-            hy = y;
-          }
-          if (commits && pass) late++;
+        for (i = 0; i < n && ins[i] != in; i++) {
         }
+        if (i == n && n < (int)(sizeof ins / sizeof ins[0])) ins[n++] = in;
       }
-    if (soon) {
-      printf("A SECOND TAP AFTER LEAVING COMMITS ON %s %dx%d %s: %d points, the first (%d, %d)\n", names[k], w, h, what, (int)soon,
-             (int)hx, (int)hy);
-      faults++;
+    for (stage = 0; stage < 3; stage++) {
+      sg_flow_tick at = t;
+      uint64_t down = t.mono_ms + 5000u;
+      if (stage == 1) {
+        /* Drawn: the board's step of this turn is over and the frame is on its way, slowly. */
+        sg_flow_view_get(&flow, &t, &v);
+        at.mono_ms = t.mono_ms + 5000u;
+      } else if (stage == 2) {
+        /* On the glass 300 ms after it was drawn: the guard counts from there. */
+        sg_flow_presented(&flow, t.mono_ms + 300u);
+        down = t.mono_ms + 300u + SG_FLOW_COMMIT_GUARD_MS - 1u;
+      }
+      for (i = 0; i < n; i++) {
+        if (leave_commits(&flow, &at, ins[i], down)) {
+          printf("A SECOND PRESS AFTER LEAVING COMMITS ON %s %s %dx%d %s: input %d\n", names[k], stages[stage], w, h, what, (int)ins[i]);
+          faults++;
+        }
+        if (stage == 2 && leave_commits(&flow, &at, ins[i], t.mono_ms + 300u + SG_FLOW_COMMIT_GUARD_MS)) late++;
+      }
     }
     leave_reach += late;
   }

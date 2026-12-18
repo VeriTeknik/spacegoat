@@ -38,6 +38,13 @@ void sg_app_turn(const sg_raw_input *input);
 /* What is on the glass was drawn again after it was black: the screen, and a menu page, are new to the person, and
  * their committing buttons wait as for any new screen (spec/device.md 8.1). */
 void sg_app_shown_anew(void);
+/* What the last turn drew is on the glass now: call it after every turn, once its frame has been presented (after the
+ * page flip on DRM). The guard of a committing button, the flow's and the menu's, counts from this moment; until it,
+ * a new screen's committing buttons take nothing (spec/device.md 8.1). */
+void sg_app_presented(void);
+/* 1 when what the last turn drew holds a screen or a menu page that is new, and sg_app_presented has not been called
+ * for it: a board that has to wait for its frame to reach the glass waits only then. */
+int sg_app_presenting(void);
 /* The name of the screen last drawn, for tests and logs. */
 const char *sg_app_screen_name(void);
 /* What the last turn drew, for tests: "view <id>" when it drew that view ("status" or a card's id), "screen <name>"

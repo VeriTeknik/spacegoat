@@ -337,6 +337,8 @@ void sg_backend_drm_redrawn(void) {
   pthread_mutex_unlock(&out_lock);
 }
 
+void sg_backend_drm_shown(void) { wait_for_flip(NULL); }
+
 void sg_backend_drm_close(void) {
   int i;
   /* A flip on its way is let finish first (100 ms at most), so the screen is not given back under it. */

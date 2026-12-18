@@ -539,6 +539,8 @@ void app_main(void) {
     fill_tick(&tick, SG_IN_NONE);
     sg_flow_view_get(&flow, &tick, &view);
     draw(&view, fingerprint, tick.wall_unix);
+    /* Drawn straight to the glass: the guard of a committing button counts from now (spec/device.md 8.1). */
+    sg_flow_presented(&flow, (uint64_t)(esp_timer_get_time() / 1000));
     play_tones(sg_flow_take_tones(&flow));
     /* What is on the screen ages even while the loop waits in a job. */
     until = sg_flow_shown_until(&flow);

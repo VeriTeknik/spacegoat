@@ -463,6 +463,7 @@ typedef struct {
   uint8_t views_held, views_paced, views_void, views_named;
   uint8_t covered; /* the board covers the status screen with something of its own (sg_flow_cover) */
   uint8_t anew;    /* the next screen handed out is new to the person, whatever was handed out before */
+  uint8_t presenting; /* the screen handed out last is new and not yet on the glass (sg_flow_presented) */
   uint64_t shown_at_ms; /* when the screen handed out last was new on the glass (mono_ms) */
 } sg_flow;
 
@@ -504,9 +505,17 @@ void sg_flow_ask_reset(sg_flow *f);
  * question; only the person asks it again (the setup screen's "Reset", or the board's own way). */
 void sg_flow_drop_reset(sg_flow *f);
 /* The board put the flow's screen back on the glass after something of its own stood in front of it, or after the
- * glass was dark: the next screen handed out is new to the person, and its committing buttons wait
- * SG_FLOW_COMMIT_GUARD_MS as for any new question. sg_flow_cover(f, 0) does this too. */
+ * glass was dark: the next screen handed out is new to the person. From this call on a committing button takes no
+ * press, in a step before the next sg_flow_view_get as well, until that screen is presented (sg_flow_presented) and
+ * SG_FLOW_COMMIT_GUARD_MS has passed, as for any new question. sg_flow_cover(f, 0) does this too. */
 void sg_flow_shown_anew(sg_flow *f);
+/* The frame of the screen sg_flow_view_get handed out last has reached the glass, at `now_ms` (the clock of mono_ms,
+ * read after the frame was sent to the display, not before it was drawn). A board calls it after every frame it
+ * presents. The guard of a committing button counts from the moment the new question is on the glass: from a screen
+ * being handed out new (a new screen, a new name on the company question, sg_flow_shown_anew, sg_flow_cover(f, 0))
+ * until this call, and SG_FLOW_COMMIT_GUARD_MS after it, a committing button takes no press at all. A board that
+ * never calls it gets no committing press: the guard fails closed. Nothing when no screen waits to be presented. */
+void sg_flow_presented(sg_flow *f, uint64_t now_ms);
 /* SG_FLOW_TONE_* bits to play; reading clears them. */
 unsigned sg_flow_take_tones(sg_flow *f);
 const char *sg_flow_code(const sg_flow *f);

@@ -751,6 +751,13 @@ void app_main(void) {
     turn(&input);
     sleep_turn();
     lv_timer_handler();
+    if (app.flow.presenting) {
+      /* A new question of the flow: on the glass now, whole, and its committing buttons wait from the moment it is
+       * there (spec/device.md 8.1), not from the start of the turn that drew it. */
+      lv_refr_now(NULL);
+      sg_panel_wait_sent();
+      sg_flow_presented(&app.flow, mono_ms());
+    }
     TRACE(trace_turn(mono_ms() - turn_start));
     /* A different screen is on the glass now: what was pressed before it was an answer to the one that went. */
     snprintf(key, sizeof key, "%s|%d|%d|%d|%d|%s", app.drawn, (int)app.setup_shown, (int)app.setup.phase, (int)app.gate.closing,
