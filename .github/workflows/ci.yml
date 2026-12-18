@@ -139,7 +139,7 @@ jobs:
           /tmp/storage_test
           cc -Wall -Wextra -Werror -DCONFIG_SG_DEV_KEEP_NVS=1 -I tests/stubs -I . tests/storage_keep_nvs_test.c storage.c -o /tmp/storage_keep_nvs_test
           /tmp/storage_keep_nvs_test
-      - name: The views request is signed as the status request, passes every status on and refuses a body past its bound
+      - name: The views request is signed as the status request, passes every status on, takes a 401 from its headers alone and refuses a body past its bound
         working-directory: boards/esp-common/sg_esp
         shell: bash
         run: |

@@ -238,7 +238,8 @@ int main(void) {
     http.retry_after = "120";
     views(SG_HUBVIEWS_PATH "tr", &r);
     CHECK(r.http_status == statuses[i]);
-    CHECK(r.body == buf && r.body_len == 2);
+    /* A 401 is decided by its status line: its body is not read (spec/device.md 7.7), so it comes with none. */
+    CHECK(r.body == buf && r.body_len == (statuses[i] == 401 ? 0u : 2u));
     CHECK(http.redirects_off && http.inits == 1); /* a redirect is passed on, never followed */
   }
 
@@ -259,6 +260,35 @@ int main(void) {
   CHECK(r.http_status == 0 && r.body == NULL && r.body_len == 0);
   for (i = 0; i < sizeof buf; i++) CHECK(buf[i] == 0); /* what was read of it is wiped */
   script(200, BODY_V1, sizeof BODY_V1 - 1);
+  http.cut_short = 1;
+  views(SG_HUBVIEWS_PATH "tr", &r);
+  CHECK(r.http_status == 0 && r.body == NULL && r.body_len == 0);
+
+  /* A 401 whose body is cut short, or cannot be read, is still a 401: the body of a 401 is never read (spec/device.md
+   * sections 3, 7.2 and 7.7), so the views, the status and the enrollment request all see the refusal. */
+  for (i = 0; i < 2; i++) {
+    static char status_buf[SG_HUB_STATUS_BUF], enroll_buf[SG_HUB_BODY_BUF];
+    sg_status_reply s;
+    sg_enroll_reply e;
+    script(401, "{\"error\":\"unauthorized\"}", 26);
+    if (i) http.fail_after = 0;
+    else http.cut_short = 1;
+    views(SG_HUBVIEWS_PATH "tr", &r);
+    CHECK(r.http_status == 401 && r.body == buf && r.body_len == 0);
+    CHECK(http.reads == 0 && http.inits == http.cleanups);
+    script(401, "{\"error\":\"unauthorized\"}", 26);
+    if (i) http.fail_after = 0;
+    else http.cut_short = 1;
+    sg_hub_status(&id, DEVICE_ID, &s, status_buf);
+    CHECK(s.transport == SG_TRANSPORT_OK && s.http_status == 401 && s.body_len == 0);
+    script(401, "{\"error\":\"unauthorized\"}", 26);
+    if (i) http.fail_after = 0;
+    else http.cut_short = 1;
+    sg_hub_enroll(&id, "ACDEFGHJ", &e, enroll_buf);
+    CHECK(e.transport == SG_TRANSPORT_OK && e.http_status == 401 && e.body_len == 0);
+  }
+  /* Any other status cut short is still no answer. */
+  script(403, "{\"error\":\"forbidden\"}", 23);
   http.cut_short = 1;
   views(SG_HUBVIEWS_PATH "tr", &r);
   CHECK(r.http_status == 0 && r.body == NULL && r.body_len == 0);

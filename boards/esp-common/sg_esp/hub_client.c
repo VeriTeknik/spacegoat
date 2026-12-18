@@ -146,6 +146,17 @@ static void exchange(const sg_identity *id, const char *label, esp_http_client_m
     esp_http_client_cleanup(client);
     return;
   }
+  /* A 401 is decided by its status line, whatever its body (spec/device.md sections 3, 7.2 and 7.7): the body is not
+   * read, so a connection that closes before the announced length arrived is still a 401, never "no answer". */
+  if (esp_http_client_get_status_code(client) == 401) {
+    result->transport = SG_TRANSPORT_OK;
+    result->http_status = 401;
+    result->received = 0;
+    ESP_LOGI(TAG, "%s: status 401", label);
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+    return;
+  }
   while (received < cap + 1) {
     int n;
     if (budget_ms && !with_budget(client, start_us, budget_ms)) {
