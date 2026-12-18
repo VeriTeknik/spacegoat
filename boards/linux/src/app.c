@@ -56,6 +56,7 @@ static struct {
   sg_text fatal_text;
   int focus_secondary, finished, fatal_said;
   int covered; /* what the flow was last told: something of the board's own stands in front of the status screen */
+  int setup_had_screen; /* the setup network had the screen the turn before */
   char focus_company[SG_COMPANY_NAME_POINTS * 4 + 1];
   sg_screen last_screen;
   sg_flow_view view;
@@ -967,6 +968,10 @@ void sg_app_turn(const sg_raw_input *input) {
     int did = input && input->kind != SG_RAW_NONE;
     setup_pump(tick.mono_ms);
     setup_on = setup_has_screen(tick.mono_ms);
+    /* The setup network took the screen: a reset question that stood before it is over. Leaving setup goes back to
+     * the device's own screen, never to "erase" (core.h, sg_flow_drop_reset; the round board's rule too). */
+    if (setup_on && !app.setup_had_screen) sg_flow_drop_reset(&app.flow);
+    app.setup_had_screen = setup_on;
     if (setup_on) {
       /* The setup network has the screen and the keys. Its one item closes it; nothing else is an answer to
        * anything, and a menu that was open is not open behind it. */
