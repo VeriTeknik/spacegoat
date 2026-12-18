@@ -265,6 +265,8 @@ void sg_flow_ask_reset(sg_flow *f) {
   views_hide(f);
 }
 
+void sg_flow_drop_reset(sg_flow *f) { f->asking_reset = f->want_wipe = 0; }
+
 unsigned sg_flow_take_tones(sg_flow *f) {
   unsigned tones = f->tones;
   f->tones = 0;

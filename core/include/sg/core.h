@@ -484,6 +484,10 @@ uint64_t sg_flow_shown_until(const sg_flow *f);
 /* Asks "reset this device?", as a hold does on a board that passes hold_resets: for a board that has a menu of its
  * own behind the hold. The answer is still the person's, on that screen. Nothing on a device that has stopped. */
 void sg_flow_ask_reset(sg_flow *f);
+/* The board's setup network took the screen: a reset question that stood before it is over, and an "erase" chosen on
+ * it that waits behind a request is not done. Leaving setup goes back to the device's own screen, never to the erase
+ * question; only the person asks it again (the setup screen's "Reset", or the board's own way). */
+void sg_flow_drop_reset(sg_flow *f);
 /* SG_FLOW_TONE_* bits to play; reading clears them. */
 unsigned sg_flow_take_tones(sg_flow *f);
 const char *sg_flow_code(const sg_flow *f);

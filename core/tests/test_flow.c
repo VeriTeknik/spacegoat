@@ -893,6 +893,40 @@ static void test_a_board_with_its_own_menu_asks_for_the_reset_question(void) {
   CHECK_INT(view(&r).screen, SG_SCREEN_HALT);
 }
 
+/* A board's setup network took the screen while the reset question stood: leaving setup goes back to the device's own
+ * screen, not to "erase", and an erase that was chosen and waits behind a request is not done. */
+static void test_setup_drops_the_reset_question(void) {
+  rig r;
+  rig_init(&r, NULL, ID, ID, 0);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CALM);
+  step(&r);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  sg_flow_drop_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  /* "Erase" pressed while a status read is out: it waits. The setup network comes, and it is not done after. */
+  rig_init(&r, NULL, ID, ID, 0);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CALM);
+  step(&r);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_NONE);
+  sg_flow_drop_reset(&r.f);
+  status_answer(&r, 200, CALM);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  /* Asked again by the person, it is the question again, with its answer. */
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_WIPE_ALL);
+}
+
 static void test_status_keeps_being_read_behind_the_reset_question(void) {
   rig r;
   rig_reading(&r, CALM);
@@ -2359,6 +2393,7 @@ void test_flow(void) {
   test_wipe_that_failed_halts();
   test_hold_opens_reset_only_when_the_board_says_so();
   test_a_board_with_its_own_menu_asks_for_the_reset_question();
+  test_setup_drops_the_reset_question();
   test_status_keeps_being_read_behind_the_reset_question();
   test_cancel_after_refusal_shows_refused();
   test_refused_pairs_again_by_hand();
