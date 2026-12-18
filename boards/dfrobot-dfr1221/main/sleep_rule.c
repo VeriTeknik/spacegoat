@@ -59,17 +59,29 @@ int sg_sleep_dark(const sg_sleep *s) { return s->dark; }
 sg_raw_input sg_finger_reading(sg_press *finger, sg_touch_silence *s, int reading, int32_t x, int32_t y, uint64_t now_ms) {
   sg_raw_input none = {SG_RAW_NONE, 0, 0, 0, 0};
   if (reading != SG_FINGER_UNKNOWN) {
+    sg_raw_input in;
+    /* A finger found lifted after a silence was last heard down when the silence began: it was held until then at
+     * most, so a hold is measured to that moment, not to this reading. */
+    const uint64_t at = s->unknown && reading == SG_FINGER_UP && finger->down ? s->unknown_since_ms : now_ms;
+    const int unconfirmed = s->await_up;
     s->unknown = 0;
-    return sg_press_touch(finger, reading == SG_FINGER_DOWN, x, y, now_ms);
+    in = sg_press_touch(finger, reading == SG_FINGER_DOWN, x, y, at);
+    /* After a press the silence ended, the finger may never have left the glass: whatever it does before a reading
+     * finds the glass free is that same finger's, and commits nothing; the reading that finds it free ends this. */
+    if (in.kind != SG_RAW_NONE && unconfirmed) in.unconfirmed = 1;
+    if (reading == SG_FINGER_UP) s->await_up = 0;
+    return in;
   }
   if (!s->unknown) {
     s->unknown = 1;
     s->unknown_since_ms = now_ms;
   }
   if (finger->down && now_ms >= s->unknown_since_ms && now_ms - s->unknown_since_ms >= SG_SLEEP_UNKNOWN_LIFT_MS) {
-    /* No lift was seen: the press may answer a button that commits nothing, never one that commits. */
+    /* No lift was seen: the press may answer a button that commits nothing, never one that commits; nor may the same
+     * finger, read again, until a reading finds the glass free (await_up). */
     sg_raw_input in = sg_press_touch(finger, 0, finger->x, finger->y, s->unknown_since_ms);
     if (in.kind != SG_RAW_NONE) in.unconfirmed = 1;
+    s->await_up = 1;
     return in;
   }
   return none;
@@ -77,6 +89,9 @@ sg_raw_input sg_finger_reading(sg_press *finger, sg_touch_silence *s, int readin
 
 sg_raw_input sg_finger_tick(sg_press *finger, const sg_touch_silence *s, uint64_t now_ms) {
   sg_raw_input none = {SG_RAW_NONE, 0, 0, 0, 0};
+  sg_raw_input in;
   if (s->unknown) return none;
-  return sg_press_tick(finger, now_ms);
+  in = sg_press_tick(finger, now_ms);
+  if (in.kind != SG_RAW_NONE && s->await_up) in.unconfirmed = 1;
+  return in;
 }

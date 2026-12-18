@@ -282,6 +282,29 @@ static void failed_reading_keeps_the_press(void) {
   (void)sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 100, 100, 54800);
   in = sg_finger_tick(&finger, &s, 55000);
   CHECK("heard again: the hold of the same press", in.kind == SG_RAW_HOLD && in.down_ms == 50000);
+  (void)sg_finger_reading(&finger, &s, SG_FINGER_UP, 0, 0, 55100);
+  /* The same finger after a silence ended its press: down on "erase" at 70200, silent from 70300 for a second, read
+   * down again at 71320 and lifted at 71450. That lift is the first anyone saw, but it ends the press the silence
+   * already ended: it commits nothing. The glass found free ends that; the next press is the person's. */
+  memset(&s, 0, sizeof s);
+  (void)sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 250, 200, 70200);
+  (void)sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 70300);
+  in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 71300);
+  CHECK("same finger: the silence ends the press, unconfirmed", in.kind == SG_RAW_TOUCH && in.unconfirmed);
+  in = sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 250, 200, 71320);
+  CHECK("same finger: read down again, nothing yet", in.kind == SG_RAW_NONE);
+  in = sg_finger_reading(&finger, &s, SG_FINGER_UP, 0, 0, 71450);
+  CHECK("same finger: its lift commits nothing", in.kind == SG_RAW_TOUCH && in.unconfirmed);
+  (void)sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 250, 200, 72000);
+  in = sg_finger_reading(&finger, &s, SG_FINGER_UP, 0, 0, 72100);
+  CHECK("same finger: the next press after the glass was free is the person's", in.kind == SG_RAW_TOUCH && !in.unconfirmed);
+  /* Silence from 4.5 s into a press, the finger found lifted at 5.1 s: lifted when the silence began, no hold. */
+  memset(&s, 0, sizeof s);
+  (void)sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 100, 100, 80000);
+  (void)sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 84500);
+  CHECK("short silence: no hold in it", sg_finger_tick(&finger, &s, 85000).kind == SG_RAW_NONE);
+  in = sg_finger_reading(&finger, &s, SG_FINGER_UP, 0, 0, 85100);
+  CHECK("short silence: the lift is a touch, not a hold", in.kind == SG_RAW_TOUCH && in.down_ms == 80000 && !in.unconfirmed);
 }
 
 int main(void) {
