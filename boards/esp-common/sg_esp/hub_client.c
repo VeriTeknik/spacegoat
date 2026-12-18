@@ -146,6 +146,14 @@ static void exchange(const sg_identity *id, const char *label, esp_http_client_m
     esp_http_client_cleanup(client);
     return;
   }
+  /* Headers that arrived past the budget are no answer, whatever their status: the budget is the call's whole time,
+   * a 401 included (hub_client.h). */
+  if (budget_ms && budget_left_ms(start_us, budget_ms) == 0) {
+    ESP_LOGW(TAG, "%s: out of time", label);
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+    return;
+  }
   /* A 401 is decided by its status line, whatever its body (spec/device.md sections 3, 7.2 and 7.7): the body is not
    * read, so a connection that closes before the announced length arrived is still a 401, never "no answer". */
   if (esp_http_client_get_status_code(client) == 401) {

@@ -349,6 +349,17 @@ int main(void) {
   http.headers_us = 6000000;
   views(SG_HUBVIEWS_PATH "tr", &r);
   CHECK(r.http_status == 0 && r.body == NULL && http.reads == 0);
+  /* A 401 is decided from its headers alone, but only within the budget: one whose headers arrive past it is no
+   * answer, like the 200 above. */
+  script(401, "", 0);
+  http.headers_us = 6000000;
+  views(SG_HUBVIEWS_PATH "tr", &r);
+  CHECK(r.http_status == 0 && r.body == NULL && r.body_len == 0 && http.reads == 0 && http.inits == http.cleanups);
+  /* The same 401 within it is a 401. */
+  script(401, "", 0);
+  http.headers_us = 1000000;
+  views(SG_HUBVIEWS_PATH "tr", &r);
+  CHECK(r.http_status == 401 && r.body_len == 0 && http.reads == 0);
   free(big);
 
   /* Nothing is sent for a path that is not a views path, one too long to send whole, or a device id that is not one. */
