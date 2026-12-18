@@ -23,8 +23,12 @@
  */
 void sg_view_draw(const sg_view *v, sg_level status_level, const char *company, float t, unsigned progress, unsigned index, unsigned count);
 /* Forgets where the particles stand and what was drawn: the next sg_view_draw builds everything and puts every
- * particle at its point at once. */
+ * particle at its point at once. Every copy this layer kept of a view's texts and numbers (the company's name, its
+ * services' names, figures) is wiped: a board calls it whenever another screen stands, so that a company whose data
+ * the core dropped (spec/device.md 7.5) leaves nothing behind here. */
 void sg_view_forget(void);
+/* For tests: 1 when `needle` (bytes) is in any of the copies sg_view_forget wipes. */
+int sg_view_cache_holds(const char *needle);
 /* Up to two lines of the board's own that stand on every view until they are set again, each whole on a line of its
  * own across the top, in the attention colour, as the board's other screens draw them: that storage is not
  * protected (a development build) and that cards from the network are on (spec/device.md, section 9.5, "every

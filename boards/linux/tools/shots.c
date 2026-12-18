@@ -2677,6 +2677,51 @@ int main(int argc, char **argv) {
       failures += round_checks(disp, shots[13].name, w, h);
       failures += trace_checks(disp, rgb, "a screen after a view", w, h);
     }
+    {
+      /* A company whose data the core dropped (a refusal, a newer version: spec/device.md 7.5) leaves nothing in the
+       * views' memory once another screen stands and the board has forgotten the views: not its name, not its
+       * services' names, not the line under a gauge's number (a dial keeps that apart). Asked first with the views
+       * still drawn, so that the check can fail. */
+      static const char *const needles[] = {"Qorvex Holding", "Qorvexsvc", "Qorvexline"};
+      sg_view named_views[2];
+      sg_ui_frame frame;
+      unsigned q, held = 0;
+      named_views[0] = hub_view("hub-disks", SG_TONE_CALM, SG_SHAPE_BODIES, SG_LANG_TR);
+      named_views[0].shape.count = 2;
+      for (q = 0; q < 2; q++) {
+        snprintf(named_views[0].shape.bodies[q].name, sizeof named_views[0].shape.bodies[q].name, "Qorvexsvc%u", q);
+        named_views[0].shape.bodies[q].fill = (uint8_t)(40 + 20 * q);
+        named_views[0].shape.bodies[q].size = 3;
+      }
+      named_views[1] = plain_view("quota", SG_VIEW_SERVICE, SG_SHAPE_RING, SG_LANG_TR);
+      named_views[1].shape.fill = 15;
+      set_line(&named_views[1], "*%15* Qorvexline dolu");
+      sg_view_set_lang(SG_LANG_TR);
+      for (q = 0; q < 2; q++) {
+        unsigned n;
+        sg_view_forget();
+        sg_view_draw(&named_views[q], SG_LEVEL_CALM, "Qorvex Holding", VIEW_T, 300, 0, 3);
+        lv_refr_now(disp);
+        drawn++;
+        for (n = 0; n < sizeof needles / sizeof needles[0]; n++) held += (unsigned)sg_view_cache_holds(needles[n]);
+        memset(&frame, 0, sizeof frame);
+        frame.view = &shots[13].view;
+        frame.fingerprint = FP;
+        sg_ui_draw(&frame);
+        sg_view_forget();
+        drawn++;
+        for (n = 0; n < sizeof needles / sizeof needles[0]; n++)
+          if (sg_view_cache_holds(needles[n])) {
+            printf("THE VIEWS KEEP \"%s\" AFTER THEY WERE FORGOTTEN %dx%d (view %u)\n", needles[n], w, h, q);
+            failures++;
+          }
+      }
+      if (held < 3) {
+        printf("THE VIEWS' MEMORY CHECK SEES NOTHING WHILE THE VIEWS STAND %dx%d: %u of the names\n", w, h, held);
+        failures++;
+      }
+      sg_view_set_lang(SG_LANG_EN);
+    }
     lv_display_delete(disp);
     lvgl_said(w, h, last, "no display");
     last = "nothing";

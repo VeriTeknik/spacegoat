@@ -161,12 +161,6 @@ void sg_view_set_notices(const char *first, const char *second) {
   keep_notice(vd.notices[1], first && first[0] ? second : NULL);
 }
 
-void sg_view_forget(void) {
-  vd.settled = 0;
-  vd.clear = 1;
-  vd.have_shown = 0;
-}
-
 static uint32_t level_color(sg_level level) {
   switch (level) {
     case SG_LEVEL_CALM: return SG_UI_COLOR_CALM;
@@ -1649,6 +1643,42 @@ static struct {
   text_model rest; /* the line without its emphasis, when that is the gauge's number */
 } dial_work;
 
+/* The model of the view being drawn, and on a round display the dial's model and the one last built: static, as the
+ * texts above (a text model is 2 KB). Each holds the company's name, its services' names and figures: sg_view_forget
+ * wipes them, with vd.shown, dial_work and the dial's number, so that a board that drops the company's data (a
+ * refusal, a newer version: spec/device.md 7.5) and draws another screen keeps nothing of it here either. */
+static text_model view_model;
+static dial_model dial_now, dial_shown;
+
+void sg_view_forget(void) {
+  vd.settled = 0;
+  vd.clear = 1;
+  vd.have_shown = 0;
+  sg_wipe(&vd.shown, sizeof vd.shown);
+  sg_wipe(&view_model, sizeof view_model);
+  sg_wipe(&dial_now, sizeof dial_now);
+  sg_wipe(&dial_shown, sizeof dial_shown);
+  sg_wipe(&dial_work, sizeof dial_work);
+  sg_wipe(dial.digits, sizeof dial.digits);
+}
+
+/* `needle` in `hay`, as bytes. */
+static int holds(const void *hay, size_t n, const char *needle) {
+  const unsigned char *h = hay;
+  const size_t k = strlen(needle);
+  size_t i;
+  if (!k || k > n) return 0;
+  for (i = 0; i + k <= n; i++)
+    if (h[i] == (unsigned char)needle[0] && memcmp(h + i, needle, k) == 0) return 1;
+  return 0;
+}
+
+int sg_view_cache_holds(const char *needle) {
+  return holds(&vd.shown, sizeof vd.shown, needle) || holds(&view_model, sizeof view_model, needle) ||
+         holds(&dial_now, sizeof dial_now, needle) || holds(&dial_shown, sizeof dial_shown, needle) ||
+         holds(&dial_work, sizeof dial_work, needle) || holds(dial.digits, sizeof dial.digits, needle);
+}
+
 /* The root the dial's paint hook is on was deleted (a display gone): a new root gets the hook again. */
 static void dial_root_gone(lv_event_t *e) {
   (void)e;
@@ -1962,59 +1992,59 @@ static void build_dial(const text_model *m, const sg_view *v, int density) {
 }
 
 void sg_view_draw(const sg_view *v, sg_level status_level, const char *company, float t, unsigned progress, unsigned index, unsigned count) {
-  /* Static: the model is 2 KB, and the main task's stack is shared with the font rasteriser. */
-  static text_model m;
+  /* Static (view_model): the model is 2 KB, and the main task's stack is shared with the font rasteriser. */
+  text_model *const mp = &view_model;
   int taken, density;
   char where[64];
   if (!v || !sg_ui_root()) return;
   if (!isfinite(t)) t = 0.0f;
   /* Taken first: on a round display the views' room is not the screens' (sg_ui_size). */
   taken = sg_ui_take(SG_UI_OWNER_VIEWS);
-  describe(v, status_level, company, count, &m);
+  describe(v, status_level, company, count, mp);
   if (sg_ui_is_round()) {
     /* A round display draws the dial: no cloud. What the gauge and the bars draw is part of what is compared. */
-    static dial_model shown_dial, dm;
+    dial_model *const dm = &dial_now;
     unsigned k;
-    memset(&dm, 0, sizeof dm);
-    dm.t = m;
-    dm.fill = v->shape.fill;
-    dm.peak = v->shape.peak;
-    dm.count = v->shape.count;
-    memcpy(dm.steps, v->shape.steps, sizeof dm.steps);
+    memset(dm, 0, sizeof *dm);
+    dm->t = *mp;
+    dm->fill = v->shape.fill;
+    dm->peak = v->shape.peak;
+    dm->count = v->shape.count;
+    memcpy(dm->steps, v->shape.steps, sizeof dm->steps);
     for (k = 0; k < SG_VIEW_NODES_MAX; k++) {
-      dm.counts[k] = v->shape.nodes[k].count;
-      dm.node_tones[k] = (uint8_t)v->shape.nodes[k].tone;
+      dm->counts[k] = v->shape.nodes[k].count;
+      dm->node_tones[k] = (uint8_t)v->shape.nodes[k].tone;
     }
     for (k = 0; k < SG_VIEW_BODIES_MAX; k++) {
-      dm.body_fills[k] = v->shape.bodies[k].fill;
-      dm.body_sizes[k] = v->shape.bodies[k].size;
+      dm->body_fills[k] = v->shape.bodies[k].fill;
+      dm->body_sizes[k] = v->shape.bodies[k].size;
     }
-    dm.dev_mark = dev_mark_on;
-    if (taken || !vd.have_shown || memcmp(&dm, &shown_dial, sizeof dm) != 0) {
+    dm->dev_mark = dev_mark_on;
+    if (taken || !vd.have_shown || memcmp(dm, &dial_shown, sizeof *dm) != 0) {
       for (density = 0; density < 3; density++) {
-        build_dial(&m, v, density);
-        show_progress(m.segments, progress, index);
+        build_dial(mp, v, density);
+        show_progress(mp->segments, progress, index);
         if (!sg_ui_overflowing(where, sizeof where) && !dial_crowded) break;
       }
-      shown_dial = dm;
+      dial_shown = *dm;
       vd.have_shown = 1;
     }
-    show_progress(m.segments, progress, index);
+    show_progress(mp->segments, progress, index);
     return;
   }
   /* The canvas was another screen's meanwhile: no trail of what was drawn before it. */
   if (taken) vd.clear = 1;
-  if (taken || !vd.have_shown || memcmp(&m, &vd.shown, sizeof m) != 0) {
+  if (taken || !vd.have_shown || memcmp(mp, &vd.shown, sizeof *mp) != 0) {
     for (density = 0; density < 3; density++) {
-      build(&m, density);
+      build(mp, density);
       place_marks(v, t);
-      show_progress(m.segments, progress, index);
+      show_progress(mp->segments, progress, index);
       if (!sg_ui_overflowing(where, sizeof where)) break;
     }
-    vd.shown = m;
+    vd.shown = *mp;
     vd.have_shown = 1;
   }
   place_marks(v, t);
-  show_progress(m.segments, progress, index);
+  show_progress(mp->segments, progress, index);
   draw_cloud(v, t);
 }
