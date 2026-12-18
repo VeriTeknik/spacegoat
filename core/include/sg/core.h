@@ -544,7 +544,9 @@ const char *sg_flow_views_path(const sg_flow *f);
  * (their hold time runs on and drops them by itself). No wait is shortened by it: uncovered, a request starts at once
  * only if no pace, back-off or newer-version wait is running, and otherwise when it ends.
  * The status is read and judged exactly as before, covered or not; whether the flow is stepped meanwhile is the
- * board's.
+ * board's. Covering ends a reset question that stood, and an erase chosen on it that waits (sg_flow_drop_reset):
+ * uncovered, the device's own screen comes back, never "erase" (spec/device.md 8.2). Uncovering makes the next
+ * screen handed out new to the person (sg_flow_shown_anew).
  */
 void sg_flow_cover(sg_flow *f, int covered);
 /* Until when, on the monotonic clock, a hub view of those the last sg_flow_view_get handed out may stand: the earlier

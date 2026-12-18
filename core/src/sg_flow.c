@@ -242,6 +242,8 @@ const char *sg_flow_views_path(const sg_flow *f) { return f->views ? f->views_pa
 
 void sg_flow_cover(sg_flow *f, int covered) {
   if (f->covered && !covered) f->anew = 1;
+  /* Something of the board's own came in front of the reset question: the question is over (sg_flow_drop_reset). */
+  if (!f->covered && covered) sg_flow_drop_reset(f);
   f->covered = covered ? 1 : 0;
   if (f->covered) views_hide(f);
 }

@@ -926,6 +926,22 @@ static void test_setup_drops_the_reset_question(void) {
   status_answer(&r, 200, CALM);
   CHECK_INT(step(&r), SG_JOB_NONE);
   CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  /* A board's own screen or menu in front of it (sg_flow_cover) ends it the same way, a waiting erase included. */
+  rig_init(&r, NULL, ID, ID, 0);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CALM);
+  step(&r);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_NONE);
+  sg_flow_cover(&r.f, 1);
+  status_answer(&r, 200, CALM);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  sg_flow_cover(&r.f, 0);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
   /* Asked again by the person, it is the question again, with its answer. */
   sg_flow_ask_reset(&r.f);
   CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
