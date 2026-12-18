@@ -15,6 +15,7 @@ void sg_sleep_init(sg_sleep *s, uint64_t now_ms) {
   s->dark = 0;
   s->waking = 0;
   s->lift_unheard = 0;
+  s->light_off = 0;
   s->quiet_since_ms = now_ms;
   s->unknown = 0;
   s->unknown_since_ms = now_ms;
@@ -41,7 +42,8 @@ int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke) {
     }
     return 0;
   }
-  if (down && sg_sleep_wake_eats_touch(s->dark)) {
+  /* Dark by the decision, or still dark on the glass: a wake whose frame the panel has not taken yet. */
+  if (down && sg_sleep_wake_eats_touch(s->dark || s->light_off)) {
     s->dark = 0;
     s->waking = 1;
     if (woke) *woke = 1;
@@ -58,6 +60,10 @@ void sg_sleep_turn(sg_sleep *s, const sg_sleep_facts *f, uint64_t now_ms, uint64
 }
 
 int sg_sleep_dark(const sg_sleep *s) { return s->dark; }
+
+void sg_sleep_backlight(sg_sleep *s, int off) { s->light_off = off ? 1 : 0; }
+
+int sg_sleep_may_present(const sg_sleep *s) { return !s->dark && !s->light_off; }
 
 sg_backlight_do sg_backlight_step(int light_off, int dark, int frame_sent) {
   if (dark) return light_off ? SG_BACKLIGHT_KEEP : SG_BACKLIGHT_OFF;

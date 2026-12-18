@@ -40,6 +40,8 @@ typedef struct {
   int unknown;               /* the readings since unknown_since_ms all failed */
   uint64_t unknown_since_ms;
   int lift_unheard;          /* the waking touch ended on silence, not on a reading that found the glass free */
+  int light_off;             /* the backlight is physically off (sg_sleep_backlight): lit by the decision, it may
+                              * still be off while the panel has not taken the wake frame */
 } sg_sleep;
 
 /* What one reading of the touch controller said: the finger is off the glass, on it, or nothing (the reading failed:
@@ -70,6 +72,14 @@ int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke);
  * level that leaves calm lights it without a touch). The limit counts only while the facts are all quiet. */
 void sg_sleep_turn(sg_sleep *s, const sg_sleep_facts *f, uint64_t now_ms, uint64_t limit_ms);
 int sg_sleep_dark(const sg_sleep *s);
+/* What the loop did to the backlight (`off`: it is off now). Until it is on, the screen is dark to the finger as well:
+ * a touch is the waking one (sg_sleep_finger) even when the turn has decided on light, so a finger that comes while a
+ * wake waits for the panel (an alert that lit the screen, its frame not taken in 100 ms) answers nothing. */
+void sg_sleep_backlight(sg_sleep *s, int off);
+/* Whether a new screen drawn now can count as on the glass (sg_flow_presented): only with the light on. The one
+ * successful wake (the frame taken, then the light on) presents it; a panel wait while the light is still off does
+ * not. */
+int sg_sleep_may_present(const sg_sleep *s);
 /* What the loop does with the backlight after the turn's one sleep decision (`dark`), with the light now off
  * (`light_off`): turned off at once when dark; turned on only once the panel has taken the frame drawn for the lit
  * screen (`frame_sent`, sg_panel_wait_sent), so the glass never lights on half of the frame that stood when it went

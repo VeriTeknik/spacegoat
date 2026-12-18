@@ -666,6 +666,11 @@ static void apply_backlight(bool dark, const char *why) {
   if (d == SG_BACKLIGHT_KEEP) return;
   app.backlight_off = d == SG_BACKLIGHT_OFF;
   sg_panel_backlight(app.backlight_off ? 0 : CONFIG_SG_BACKLIGHT_LEVEL);
+  /* Until the light is on, a touch is a waking one (sg_sleep_finger). */
+  sg_sleep_backlight(&app.sleep, app.backlight_off);
+  /* The wake frame is on the panel and the light on: one transition, so a new question drawn with it is presented
+   * now, not by a panel wait while the light was still off. */
+  if (!app.backlight_off && app.flow.presenting) sg_flow_presented(&app.flow, mono_ms());
   ESP_LOGI(TAG, "screen %s", why);
 }
 
@@ -799,7 +804,8 @@ void app_main(void) {
     turn(&input);
     /* Dark: nothing is sent to the panel; what is pending goes when the glass lights (apply_backlight). */
     if (!sleep_turn()) lv_timer_handler();
-    if (app.flow.presenting && !app.dark_now) {
+    /* Not while the light is off (a wake not taken by the panel yet): the frame is not before the person's eyes. */
+    if (app.flow.presenting && sg_sleep_may_present(&app.sleep)) {
       /* A new question of the flow: on the glass now, whole, and its committing buttons wait from the moment it is
        * there (spec/device.md 8.1), not from the start of the turn that drew it. */
       lv_refr_now(NULL);

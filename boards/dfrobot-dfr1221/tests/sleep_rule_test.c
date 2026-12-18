@@ -373,6 +373,36 @@ static void backlight_waits_for_the_frame(void) {
   CHECK("backlight: lit and on: nothing", sg_backlight_step(0, 0, 0) == SG_BACKLIGHT_KEEP);
 }
 
+/* Rereview 9 of 37 (Astra #6): an alert lights a dark screen by itself, but the panel does not take the wake frame in
+ * time and the light stays off. A finger that comes before the retry succeeds is on a dark glass: it is the waking
+ * touch and answers nothing; nothing counts as presented until the light is on. */
+static void touch_during_a_failed_wake_answers_nothing(void) {
+  rig r;
+  rig_init(&r);
+  go_dark(&r);
+  sg_sleep_backlight(&r.sleep, 1); /* the loop turned the light off */
+  CHECK("failed wake: dark", sg_sleep_dark(&r.sleep));
+  r.facts.calm = 0; /* an alert */
+  step(&r, SG_FINGER_UP, 0, 0);
+  CHECK("failed wake: lit by the decision", !sg_sleep_dark(&r.sleep));
+  /* The panel did not take the frame: the light stays off. */
+  CHECK("failed wake: the light stays off", sg_backlight_step(1, 0, 0) == SG_BACKLIGHT_KEEP);
+  CHECK("failed wake: nothing presented with the light off", !sg_sleep_may_present(&r.sleep));
+  /* A new touch before the retry: a tap, eaten whole. */
+  step(&r, SG_FINGER_DOWN, 100, 100);
+  step(&r, SG_FINGER_DOWN, 100, 100);
+  /* The retry succeeds: the light comes on, and with it the screen is presented. */
+  CHECK("failed wake: the retry lights it", sg_backlight_step(1, 0, 1) == SG_BACKLIGHT_ON);
+  sg_sleep_backlight(&r.sleep, 0);
+  CHECK("failed wake: presented once lit", sg_sleep_may_present(&r.sleep));
+  step(&r, SG_FINGER_UP, 0, 0);
+  CHECK("failed wake: the touch on the dark glass answered nothing", r.taken == 0);
+  /* The next touch, on the lit glass, is a tap. */
+  step(&r, SG_FINGER_DOWN, 100, 100);
+  step(&r, SG_FINGER_UP, 100, 100);
+  CHECK("failed wake: the next touch acts", r.taken == 1);
+}
+
 static void touch_keeps_it_lit(void) {
   rig r;
   rig_init(&r);
@@ -493,6 +523,7 @@ int main(void) {
   waking_lift_ends_an_old_silence();
   refused_during_the_outage_commits_nothing();
   backlight_waits_for_the_frame();
+  touch_during_a_failed_wake_answers_nothing();
   failed_reading_keeps_the_press();
   printf("sleep_rule_test: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
