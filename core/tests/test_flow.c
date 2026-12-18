@@ -23,6 +23,7 @@
 #define OTHER_CALM "{\"v\":1,\"company\":{\"name\":\"Other Ltd\"},\"headline\":{" "\"level\":\"calm\",\"label\":\"all_calm\",\"count\":7,\"revision\":\"0000000000000001\",\"items\":[]}" TAIL
 #define CRIT_NONE HEAD "\"level\":\"critical\",\"label\":\"unreachable\",\"count\":2,\"revision\":\"00000000000000c3\",\"items\":[]}" TAIL
 #define CRIT_TWO HEAD "\"level\":\"critical\",\"label\":\"unreachable\",\"count\":2,\"revision\":\"00000000000000c4\",\"items\":[" ITEM "," ITEM "]}" TAIL
+#define CRIT_THREE HEAD "\"level\":\"critical\",\"label\":\"unreachable\",\"count\":3,\"revision\":\"00000000000000c5\",\"items\":[" ITEM "]}" TAIL
 #define V2 "{\"v\":2,\"company\":{\"name\":\"Acme\"}}"
 
 static uint32_t rng_state = 1;
@@ -950,6 +951,55 @@ static void test_setup_drops_the_reset_question(void) {
   CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_WIPE_ALL);
 }
 
+/* A critical alert closes the reset question on a confirmed device (spec/device.md 8.2), when it is beyond what the
+ * status screen showed as the question opened; an "erase" waiting behind the read goes with it. */
+static void reset_open_with_erase_waiting(rig *r, const char *first) {
+  rig_reading(r, first);
+  pass(r, 15);
+  CHECK_INT(step(r), SG_JOB_STATUS);
+  sg_flow_ask_reset(&r->f);
+  CHECK_INT(view(r).screen, SG_SCREEN_RESET_CONFIRM);
+  CHECK_INT(press(r, SG_IN_SECONDARY), SG_JOB_NONE); /* "erase", waiting behind the read */
+}
+static void test_a_critical_alert_closes_the_reset_question(void) {
+  rig r;
+  /* Calm when it opened, critical now: closed, the waiting erase dropped, the alert on the screen. */
+  reset_open_with_erase_waiting(&r, CALM);
+  status_answer(&r, 200, CRIT);
+  CHECK_INT(sg_flow_take_tones(&r.f), SG_FLOW_TONE_CRITICAL);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  CHECK(view(&r).status && view(&r).status->level == SG_LEVEL_CRITICAL);
+  CHECK(!r.f.want_wipe);
+  /* An input that began on the question does nothing once it has closed. */
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  /* Critical when it opened, more of it now: closed too. */
+  reset_open_with_erase_waiting(&r, CRIT);
+  status_answer(&r, 200, CRIT_THREE);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  /* Critical when it opened, the same count now: the alert was already on the screen, the question stays and the
+   * erase still waits for its turn. */
+  reset_open_with_erase_waiting(&r, CRIT);
+  status_answer(&r, 200, CRIT_TWO);
+  CHECK_INT(step(&r), SG_JOB_WIPE_ALL);
+  /* Fewer is not more either. */
+  reset_open_with_erase_waiting(&r, CRIT_THREE);
+  status_answer(&r, 200, CRIT);
+  CHECK_INT(step(&r), SG_JOB_WIPE_ALL);
+  /* Before the company is confirmed no level is shown: nothing closes the question. */
+  rig_asking(&r); /* the name of a critical company is on the screen */
+  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_NONE); /* "not my company?" */
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_THREE);
+  step(&r);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_WIPE_ALL);
+}
+
 /* A press with its own beginning, on the screen drawn last: `down_after` ms after that screen was new, and the step a
  * little later (a tap is lifted after it came down). */
 static sg_job press_begun(rig *r, sg_input input, uint64_t down_after) {
@@ -1056,11 +1106,12 @@ static void test_status_keeps_being_read_behind_the_reset_question(void) {
   press(&r, SG_IN_HOLD);
   pass(&r, 15);
   CHECK_INT(step(&r), SG_JOB_STATUS);
-  status_answer(&r, 200, CRIT);
+  /* A read that is not a critical alert leaves the question standing (one that is closes it: the test after). */
+  status_answer(&r, 200, PENDING);
   CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
-  CHECK_INT(sg_flow_take_tones(&r.f), SG_FLOW_TONE_CRITICAL);
   press(&r, SG_IN_PRIMARY);
   CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  CHECK(view(&r).status && view(&r).status->level == SG_LEVEL_DECISION_PENDING);
 }
 
 static void test_cancel_after_refusal_shows_refused(void) {
@@ -2702,6 +2753,7 @@ void test_flow(void) {
   test_hold_opens_reset_only_when_the_board_says_so();
   test_a_board_with_its_own_menu_asks_for_the_reset_question();
   test_setup_drops_the_reset_question();
+  test_a_critical_alert_closes_the_reset_question();
   test_committing_buttons_wait_for_a_look();
   test_guard_counts_from_the_glass();
   test_status_keeps_being_read_behind_the_reset_question();

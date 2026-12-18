@@ -468,6 +468,10 @@ typedef struct {
   uint8_t anew;    /* the next screen handed out is new to the person, whatever was handed out before */
   uint8_t presenting; /* the screen handed out last is new and not yet on the glass (sg_flow_presented) */
   uint64_t shown_at_ms; /* when the screen handed out last was new on the glass (mono_ms) */
+  /* The status screen handed out last, while it was the status screen: whether its level was critical, and its count.
+   * And the same as it stood when the reset question was opened: a critical alert beyond it closes the question. */
+  uint8_t shown_critical, reset_from_critical;
+  uint32_t shown_count, reset_from_count;
 } sg_flow;
 
 /*

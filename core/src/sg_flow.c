@@ -268,9 +268,19 @@ void sg_flow_init(sg_flow *f, const char *code, const char *device_id, const cha
 const char *sg_flow_code(const sg_flow *f) { return f->fresh_code[0] ? f->fresh_code : f->enroll.code; }
 const char *sg_flow_device_id(const sg_flow *f) { return f->enroll.device_id; }
 
+/* The reset question opens over what the person was looking at: what the status screen showed then is kept, so that
+ * a critical alert beyond it can close the question (spec/device.md 8.2). Asked again while it stands, it keeps it. */
+static void open_reset(sg_flow *f) {
+  if (!f->asking_reset) {
+    f->reset_from_critical = f->shown_critical;
+    f->reset_from_count = f->shown_count;
+  }
+  f->asking_reset = 1;
+}
+
 void sg_flow_ask_reset(sg_flow *f) {
   if (f->halted || f->finished) return;
-  f->asking_reset = 1;
+  open_reset(f);
   views_hide(f);
 }
 
@@ -328,7 +338,7 @@ static void take_input(sg_flow *f, const sg_flow_tick *t) {
   sg_screen now_screen = screen_of(f, t->now_s, t->net_up, NULL);
   if (t->input == SG_IN_NONE || f->halted || f->finished) return;
   if (t->input == SG_IN_HOLD) {
-    if (f->hold_resets) f->asking_reset = 1;
+    if (f->hold_resets) open_reset(f);
     return;
   }
   if (f->shown != now_screen) return;
@@ -350,7 +360,7 @@ static void take_input(sg_flow *f, const sg_flow_tick *t) {
         memcpy(f->pressed_company, f->shown_company, sizeof f->pressed_company);
       }
       if (t->input == SG_IN_PRIMARY) {
-        f->asking_reset = 1;
+        open_reset(f);
         f->want_store_confirmed = 0;
       }
       break;
@@ -505,6 +515,13 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       }
       if (events & SG_EV_ALERT_RECOVERED) f->tones |= SG_FLOW_TONE_RECOVERED;
       if (!f->status.have || f->status.body.level != SG_LEVEL_CRITICAL) f->flash_until_s = 0;
+      /* A critical alert closes the reset question on a confirmed device, when it is beyond what the status screen
+       * showed as the question opened: critical where that was not, or more of it. An "erase" still waiting goes with
+       * it, before another job is handed out; the status screen comes back, as after "cancel" (spec/device.md 8.2). */
+      if (f->asking_reset && f->status.confirmed && f->status.have && f->status.view == SG_SVIEW_STATUS &&
+          f->status.body.level == SG_LEVEL_CRITICAL &&
+          (!f->reset_from_critical || f->status.body.count > f->reset_from_count))
+        sg_flow_drop_reset(f);
       break;
     }
     case SG_JOB_STORE_CONFIRMED:
@@ -622,6 +639,15 @@ void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
   }
   f->anew = 0;
   f->shown = out->screen;
+  /* What the status screen shows, kept while the reset question stands in front of it; any other screen of the
+   * device's own showed no level. */
+  if (out->screen == SG_SCREEN_STATUS) {
+    f->shown_critical = f->status.body.level == SG_LEVEL_CRITICAL;
+    f->shown_count = f->status.body.count;
+  } else if (out->screen != SG_SCREEN_RESET_CONFIRM) {
+    f->shown_critical = 0;
+    f->shown_count = 0;
+  }
   if (out->screen == SG_SCREEN_CONFIRM) memcpy(f->shown_company, f->status.body.company, sizeof f->shown_company);
   else sg_wipe(f->shown_company, sizeof f->shown_company);
   f->shown_until_s = (out->screen == SG_SCREEN_STATUS || out->screen == SG_SCREEN_CONFIRM) ? sg_status_shown_until(&f->status) : 0;
