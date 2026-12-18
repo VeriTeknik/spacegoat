@@ -90,6 +90,7 @@ static struct {
   sg_press finger;
   sg_press_queue queue;
   sg_touch_silence silence; /* failed readings of the touch controller under the finger */
+  sg_touch_keeper touch_keeper; /* the controller kept awake while the screen is lit (sleep_rule.h) */
   /* Sleep: whether the screen is dark and the finger that lit it is still down (sleep_rule.h), and whether the
    * backlight was last set off. */
   sg_sleep sleep;
@@ -674,8 +675,34 @@ static void apply_backlight(bool dark, const char *why) {
   ESP_LOGI(TAG, "screen %s", why);
 }
 
+/* The touch controller's auto-sleep as the screen has it: off while lit, on while dark (sg_touch_keeper). Written only
+ * on a turn whose reading it answered, and read back; a write or read-back that fails is a fault, logged at the first
+ * of a run and then once in a hundred, and tried again on the next reading that works. */
+static void keep_touch_awake(bool read_ok, int woke, uint64_t now) {
+  int want;
+  bool changed;
+  esp_err_t err;
+  if (woke) sg_touch_keeper_forget(&app.touch_keeper);
+  want = sg_touch_keeper_want(&app.touch_keeper, !sg_sleep_dark(&app.sleep), read_ok, now);
+  if (want < 0) return;
+  changed = !app.touch_keeper.known || app.touch_keeper.awake != want;
+  err = sg_touch_set_awake(want == 1);
+  if (err != ESP_OK) {
+    sg_touch_keeper_done(&app.touch_keeper, want, 0, now);
+    if (app.touch_keeper.failures == 1u || app.touch_keeper.failures % 100u == 0u)
+      ESP_LOGE(TAG, "touch controller: auto-sleep %s not confirmed (%s), %u in a row", want ? "off" : "on", esp_err_to_name(err),
+               app.touch_keeper.failures);
+    return;
+  }
+  if (app.touch_keeper.failures)
+    ESP_LOGW(TAG, "touch controller: auto-sleep %s confirmed after %u failures", want ? "off" : "on", app.touch_keeper.failures);
+  sg_touch_keeper_done(&app.touch_keeper, want, 1, now);
+  if (changed) ESP_LOGI(TAG, "touch controller: auto-sleep %s", want ? "off (lit)" : "on (dark)");
+}
+
 /* What the finger did since the last look. A reading that fails says nothing about a finger that is down, to the
- * press reading as to the sleep step: only a controller silent for a second has let it go (sg_finger_reading). */
+ * press reading as to the sleep step: only a controller silent for a second has let it go (sg_finger_reading). The
+ * controller is kept awake while the screen is lit, so there that silence is a fault. */
 static void read_finger(bool touch_ok) {
   bool down = false, read_ok;
   int32_t x = 0, y = 0;
@@ -692,7 +719,10 @@ static void read_finger(bool touch_ok) {
      * (plan Review Focus 1). Nothing of it reaches the press reading. */
     int woke = 0;
     const int reading = !read_ok ? SG_FINGER_UNKNOWN : down ? SG_FINGER_DOWN : SG_FINGER_UP;
-    if (!sg_sleep_finger(&app.sleep, reading, now, &woke)) {
+    const int pass = sg_sleep_finger(&app.sleep, reading, now, &woke);
+    /* A touch that lit the screen keeps the controller awake from this reading on: its lift is seen. */
+    keep_touch_awake(read_ok, woke, now);
+    if (!pass) {
       sg_press_drop(&app.finger);
       /* Still a reading of the glass: its lift ends a press a silence left "not found free" before the screen went
        * dark. */
@@ -782,6 +812,12 @@ void app_main(void) {
 
   esp_err_t touch_err = sg_touch_start();
   if (touch_err != ESP_OK) ESP_LOGE(TAG, "touch controller cannot be reached: %s", esp_err_to_name(touch_err));
+  if (touch_err == ESP_OK) {
+    /* Lit from the start: the controller, just reset, stays awake (sg_touch_keeper). */
+    const esp_err_t awake_err = sg_touch_set_awake(true);
+    sg_touch_keeper_done(&app.touch_keeper, 1, awake_err == ESP_OK, mono_ms());
+    if (awake_err != ESP_OK) ESP_LOGE(TAG, "touch controller: auto-sleep off not confirmed (%s)", esp_err_to_name(awake_err));
+  }
   start();
   ESP_LOGI(TAG, "loop: free internal %u (largest block %u), PSRAM %u bytes; main stack left %u bytes",
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),

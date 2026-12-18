@@ -28,7 +28,10 @@ Touch is read from register 0x02, five bytes: the number of fingers, then X and 
 
 `main/app_main.c` is the Linux board's turn (`boards/linux/src/app.c`, `sg_app_turn` and `draw_views`) without cards and without a menu of its own.
 Touch is read every 20 ms and given its meaning by the shared press reading (`boards/common/lvgl/src/press.c`): a tap, a swipe that turns the views, and a 5-second hold that opens the setup network, as on the CoreS3.
-A reading the touch controller does not answer counts as no finger on the glass for the press reading; under the finger that lit a dark screen it counts as neither up nor down (see "Ground, boot screen, sleep and tones").
+A reading the touch controller does not answer says nothing about a finger that is down; under the finger that lit a dark screen it counts as neither up nor down (see "Ground, boot screen, sleep and tones").
+The controller sleeps by itself when nothing touches it and then answers no reading, so while the screen is lit its auto-sleep is off (register 0xFE, DisAutoSleep, written non-zero and read back): a lift is then a reading that finds no finger, and a silence is a fault on the bus.
+While the screen is dark the register is 0 again and the controller sleeps; a touch wakes it, its reading lights the screen, and that reading turns auto-sleep off again.
+The setting is written at start, again on every wake and checked again every 10 seconds while lit (the controller may reset and lose it), only on a turn whose reading the controller answered; a write or read-back that fails is logged (`touch controller: auto-sleep ... not confirmed`, at the first of a run and then once in a hundred) and tried again (`sg_touch_keeper`, `main/sleep_rule.h`).
 A finger already on the glass when a question appears (the company, the reset) answers nothing on it: it came down on another screen (`sg_question_is_new` and `sg_turn_spend_finger` in `main/turn_rule.c`).
 
 The loop never waits on the network.
@@ -83,7 +86,8 @@ It is the first frame sent: the backlight comes on with it.
 The screen goes dark (backlight 0, 155 when lit; `CONFIG_SG_BACKLIGHT_LEVEL`) after ten minutes in which it had nothing to say and nobody touched it: only while the status is calm, and not while the frame of a fresh alert, the pairing code, the setup network or a question (the company, the reset) is up (design 6a).
 The rule and the loop's whole part of it (whether the screen is dark, and which readings of the finger reach the press reading) are one pure step, `main/sleep_rule.c`; the loop only gives it the facts, the readings and the time, and sets the backlight as it says.
 `tests/sleep_rule_test.c` runs that step on the host as the loop does, through the shared press reading: a waking tap, swipe or six-second hold gives no input, the next touch acts, and a level that leaves calm lights the screen the same turn, without a touch.
-A reading the touch controller does not answer is neither a lift nor a touch: the waking touch ends at a reading that finds the finger lifted, or after a second (`SG_SLEEP_UNKNOWN_LIFT_MS`) of nothing but unanswered readings.
+It also runs a model of the controller that sleeps by itself unless kept awake: taps whose lifts it would never report, then a five-second hold that opens the setup network; a dark screen woken by a touch; and a finger held through a bus fault while an alert comes in, which answers nothing.
+A reading the touch controller does not answer is neither a lift nor a touch: the waking touch ends at a reading that finds the finger lifted, or after a second (`SG_SLEEP_UNKNOWN_LIFT_MS`) of nothing but unanswered readings, a fault, since the controller is kept awake while lit; until a reading then finds the glass free, the finger read again only ends itself.
 The touch that lights a dark screen does nothing else, from the moment it comes down until it lifts: not a tap, not a swipe, not a part of the five-second hold.
 The flow and the screen go on while it is dark.
 

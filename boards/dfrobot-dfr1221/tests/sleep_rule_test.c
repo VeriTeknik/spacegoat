@@ -285,7 +285,7 @@ static void waking_lift_ends_an_old_silence(void) {
   rig_init(&r);
   run(&r, 100, SG_FINGER_DOWN);
   run(&r, 2u * SG_SLEEP_UNKNOWN_LIFT_MS, SG_FINGER_UNKNOWN);
-  CHECK("old silence: the press it ended is unconfirmed", r.taken == 1 && r.unconfirmed == 1);
+  CHECK("old silence: the press it ended answers nothing (rereview 13: the silence is a fault)", r.taken == 0);
   CHECK("old silence: no reading found the glass free", r.silence.await_up);
   run(&r, LIMIT_MS + 1000u, SG_FINGER_UNKNOWN);
   CHECK("old silence: dark", sg_sleep_dark(&r.sleep));
@@ -298,7 +298,7 @@ static void waking_lift_ends_an_old_silence(void) {
   CHECK("old silence: the waking lift found the glass free", !r.silence.await_up);
   run(&r, 100, SG_FINGER_DOWN);
   run(&r, 100, SG_FINGER_UP);
-  CHECK("old silence: the next tap is the person's, confirmed", r.taken == 2 && r.unconfirmed == 1);
+  CHECK("old silence: the next tap is the person's, confirmed", r.taken == 1 && r.unconfirmed == 0);
 }
 
 /* Rereview 8 of 37 (Astra #13): the finger that lit the screen stays down over where "Pair again" will be; the
@@ -523,27 +523,28 @@ static void failed_reading_keeps_the_press(void) {
   CHECK("failed reading: the tap began when the finger came down", in.kind == SG_RAW_TOUCH && in.down_ms == 10200);
   CHECK("failed reading: a lift that was seen is confirmed", !in.unconfirmed);
   CHECK("failed reading: its beginning is within the guard of a question shown at 10000", in.down_ms < 10000u + SG_FLOW_COMMIT_GUARD_MS);
-  /* A controller silent for a second has let the finger go: a lift, where it was, from when it came down. */
+  /* A controller silent for a second has let the finger go: the press ends, and (the controller kept awake, the
+   * silence a fault, rereview 13 of 37) it answers nothing; the glass is not found free until a reading says so. */
   in = sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 100, 100, 20000);
   in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 20100);
   CHECK("silence: not yet a lift", in.kind == SG_RAW_NONE && finger.down);
   in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 21099);
   CHECK("silence: not yet a lift at 999 ms", in.kind == SG_RAW_NONE && finger.down);
   in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 21100);
-  CHECK("silence: a lift after a second", in.kind == SG_RAW_TOUCH && in.down_ms == 20000 && in.x == 100 && !finger.down);
-  CHECK("silence: a lift nobody saw is unconfirmed (it commits nothing)", in.unconfirmed);
+  CHECK("silence: the press ends after a second, answering nothing", in.kind == SG_RAW_NONE && !finger.down);
+  CHECK("silence: the glass not found free", s.await_up);
   /* Failed readings with nothing on the glass are nothing. */
   in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 30000);
   CHECK("silence: nothing without a finger", in.kind == SG_RAW_NONE);
   /* The time a finger is not heard from is no hold: down at 40000, silent from 44200; at 45000 it would be five
-   * seconds down, but it was last heard at 4.2 s. The lift a second into the silence is a touch, where it was. */
+   * seconds down, but it was last heard at 4.2 s. A second into the silence the press ends, answering nothing. */
   memset(&s, 0, sizeof s);
   (void)sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 100, 100, 40000);
   CHECK("silence: no hold before it", sg_finger_tick(&finger, &s, 44000).kind == SG_RAW_NONE);
   (void)sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 44200);
   CHECK("silence: no hold while silent", sg_finger_tick(&finger, &s, 45000).kind == SG_RAW_NONE);
   in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 45200);
-  CHECK("silence: the lift is a touch, not a hold", in.kind == SG_RAW_TOUCH && in.down_ms == 40000 && in.unconfirmed);
+  CHECK("silence: no hold, no touch", in.kind == SG_RAW_NONE && !finger.down);
   CHECK("silence: and nothing after it", sg_finger_tick(&finger, &s, 45300).kind == SG_RAW_NONE);
   /* Heard from again, still down: the same press, and its hold at five seconds. */
   memset(&s, 0, sizeof s);
@@ -555,12 +556,12 @@ static void failed_reading_keeps_the_press(void) {
   (void)sg_finger_reading(&finger, &s, SG_FINGER_UP, 0, 0, 55100);
   /* The same finger after a silence ended its press: down on "erase" at 70200, silent from 70300 for a second, read
    * down again at 71320 and lifted at 71450. That lift is the first anyone saw, but it ends the press the silence
-   * already ended: it commits nothing. The glass found free ends that; the next press is the person's. */
+   * already ended: it answers nothing. The glass found free ends that; the next press is the person's. */
   memset(&s, 0, sizeof s);
   (void)sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 250, 200, 70200);
   (void)sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 70300);
   in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 71300);
-  CHECK("same finger: the silence ends the press, unconfirmed", in.kind == SG_RAW_TOUCH && in.unconfirmed);
+  CHECK("same finger: the silence ends the press, answering nothing", in.kind == SG_RAW_NONE);
   in = sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 250, 200, 71320);
   CHECK("same finger: read down again, nothing yet", in.kind == SG_RAW_NONE);
   in = sg_finger_reading(&finger, &s, SG_FINGER_UP, 0, 0, 71450);
@@ -583,6 +584,178 @@ static void failed_reading_keeps_the_press(void) {
   in = sg_finger_reading(&finger, &s, SG_FINGER_UP, 0, 0, 92400);
   CHECK("silence short of the hold: a touch to its start, confirmed", in.kind == SG_RAW_TOUCH && in.down_ms == 90000 && !in.unconfirmed);
 }
+
+
+/* Rereview 13 of 37: the controller itself, as the board drives it. A CST816 sleeps by itself once nothing touches it
+ * (CHIP_SLEEP_MS here) unless its auto-sleep is off, and then answers no reading until a finger wakes it. The worst
+ * case for a lift: the chip sleeps at once, before any reading finds the glass free (chip_lift). The loop keeps it
+ * awake while the screen is lit (sg_touch_keeper); built with SG_TEST_NO_KEEPER the rig is the firmware before that,
+ * which never wrote the register. A bus fault fails every reading whatever the chip does. */
+#define CHIP_SLEEP_MS 2000u
+typedef struct {
+  rig r;
+  sg_touch_keeper keeper;
+  int finger;   /* on the glass */
+  int no_sleep; /* register 0xFE as the chip holds it */
+  int asleep;
+  uint64_t idle_since;
+  int fault; /* the bus fails every reading */
+} chip_rig;
+
+static void chip_init(chip_rig *c) {
+  memset(c, 0, sizeof *c);
+  rig_init(&c->r);
+  c->idle_since = c->r.now;
+}
+
+static int chip_reading(chip_rig *c) {
+  if (c->finger) {
+    c->asleep = 0;
+    c->idle_since = c->r.now;
+  } else if (!c->no_sleep && !c->asleep && c->r.now - c->idle_since >= CHIP_SLEEP_MS) {
+    c->asleep = 1;
+  }
+  if (c->fault || c->asleep) return SG_FINGER_UNKNOWN;
+  return c->finger ? SG_FINGER_DOWN : SG_FINGER_UP;
+}
+
+static void chip_lift(chip_rig *c) {
+  c->finger = 0;
+  if (!c->no_sleep) c->asleep = 1;
+}
+
+static void chip_step(chip_rig *c) {
+  rig *r = &c->r;
+  int woke = 0, reading, pass;
+  sg_raw_input in;
+  r->now += TURN_MS;
+  reading = chip_reading(c);
+  pass = sg_sleep_finger(&r->sleep, reading, r->now, &woke);
+#ifndef SG_TEST_NO_KEEPER
+  {
+    int w;
+    if (woke) sg_touch_keeper_forget(&c->keeper);
+    w = sg_touch_keeper_want(&c->keeper, !sg_sleep_dark(&r->sleep), reading != SG_FINGER_UNKNOWN, r->now);
+    if (w >= 0) {
+      const int ok = !c->fault && !c->asleep;
+      if (ok) c->no_sleep = w;
+      sg_touch_keeper_done(&c->keeper, w, ok, r->now);
+    }
+  }
+#endif
+  if (pass) {
+    in = sg_finger_reading(&r->finger, &r->silence, reading, 100, 100, r->now);
+    if (in.kind != SG_RAW_NONE) sg_press_queue_push(&r->queue, in, r->now);
+    in = sg_finger_tick(&r->finger, &r->silence, r->now);
+    if (in.kind != SG_RAW_NONE) sg_press_queue_push(&r->queue, in, r->now);
+  } else {
+    sg_press_drop(&r->finger);
+    sg_finger_swallowed(&r->silence, &r->sleep, reading);
+    if (woke) sg_press_queue_blanked(&r->queue, r->now);
+  }
+  in = sg_press_queue_pop(&r->queue);
+  if (in.kind != SG_RAW_NONE) {
+    r->taken++;
+    if (in.unconfirmed) r->unconfirmed++;
+    if ((unsigned)in.kind < 16u) r->inputs[in.kind]++;
+  }
+  sg_sleep_turn(&r->sleep, &r->facts, r->now, LIMIT_MS);
+}
+
+static void chip_run(chip_rig *c, uint64_t ms) {
+  const uint64_t until = c->r.now + ms;
+  while (c->r.now < until) chip_step(c);
+}
+
+/* Astra's sequence: taps whose lifts no reading sees (the chip asleep at once), then a five-second hold. Kept awake,
+ * the chip reports each lift: every tap acts, and the hold opens the setup network. */
+static void missed_lifts_then_the_hold_opens_setup(void) {
+  static chip_rig c;
+  int k;
+  chip_init(&c);
+  chip_run(&c, 200);
+  for (k = 0; k < 3; k++) {
+    c.finger = 1;
+    chip_run(&c, 100);
+    chip_lift(&c);
+    chip_run(&c, 1500);
+  }
+  CHECK("missed lifts: each tap a tap", c.r.inputs[SG_RAW_TOUCH] == 3);
+  c.finger = 1;
+  chip_run(&c, 5200);
+  CHECK("missed lifts: the hold opens the setup network", c.r.inputs[SG_RAW_HOLD] == 1);
+}
+
+/* Dark, the chip may sleep; a touch wakes it and lights the screen, it is kept awake from that reading on, its lift is
+ * seen, and the next touch acts. */
+static void dark_chip_sleeps_and_a_touch_wakes_it(void) {
+  static chip_rig c;
+  chip_init(&c);
+  chip_run(&c, LIMIT_MS + 1000u);
+  sg_sleep_backlight(&c.r.sleep, 1);
+  chip_run(&c, CHIP_SLEEP_MS + 100u);
+  CHECK("dark chip: dark", sg_sleep_dark(&c.r.sleep));
+  CHECK("dark chip: allowed to sleep, and asleep", !c.no_sleep && c.asleep);
+  c.finger = 1;
+  chip_step(&c);
+  CHECK("dark chip: the touch lights it", !sg_sleep_dark(&c.r.sleep));
+  CHECK("dark chip: kept awake from the waking reading", c.no_sleep);
+  sg_sleep_backlight(&c.r.sleep, 0);
+  chip_run(&c, 300);
+  chip_lift(&c);
+  chip_run(&c, 300);
+  CHECK("dark chip: the waking touch answered nothing", c.r.taken == 0);
+  c.finger = 1;
+  chip_run(&c, 100);
+  chip_lift(&c);
+  chip_run(&c, 100);
+  CHECK("dark chip: the next touch acts", c.r.taken == 1 && c.r.inputs[SG_RAW_TOUCH] == 1);
+}
+
+/* With the chip awake a silence is a fault. A finger that stays down through it, while an alert comes in, is read
+ * again and lifts: it never mutes and never commits; the next touch acts. */
+static void finger_held_through_a_fault_answers_nothing(void) {
+  static chip_rig c;
+  chip_init(&c);
+  chip_run(&c, 200);
+  c.finger = 1;
+  chip_run(&c, 200);
+  c.fault = 1;
+  c.r.facts.calm = 0; /* the alert, during the fault */
+  chip_run(&c, 1500);
+  c.fault = 0;
+  chip_run(&c, 200);
+  chip_lift(&c);
+  chip_run(&c, 200);
+  CHECK("fault under the finger: nothing taken, nothing muted", c.r.taken == 0);
+  c.finger = 1;
+  chip_run(&c, 100);
+  chip_lift(&c);
+  chip_run(&c, 100);
+  CHECK("fault under the finger: the next touch acts", c.r.taken == 1 && c.r.inputs[SG_RAW_TOUCH] == 1);
+}
+
+#ifndef SG_TEST_NO_KEEPER
+/* The keeper alone: what it writes, when, and what a failure leaves. */
+static void keeper_writes_and_checks(void) {
+  sg_touch_keeper k;
+  memset(&k, 0, sizeof k);
+  CHECK("keeper: nothing to a controller that does not answer", sg_touch_keeper_want(&k, 1, 0, 1000) == -1);
+  CHECK("keeper: lit, auto-sleep off", sg_touch_keeper_want(&k, 1, 1, 1000) == 1);
+  sg_touch_keeper_done(&k, 1, 0, 1000);
+  CHECK("keeper: a failed write is counted", k.failures == 1 && !k.known);
+  CHECK("keeper: and tried again", sg_touch_keeper_want(&k, 1, 1, 1020) == 1);
+  sg_touch_keeper_done(&k, 1, 1, 1020);
+  CHECK("keeper: read back, nothing more", k.failures == 0 && sg_touch_keeper_want(&k, 1, 1, 1040) == -1);
+  CHECK("keeper: checked again while lit", sg_touch_keeper_want(&k, 1, 1, 1020 + SG_TOUCH_AWAKE_RECHECK_MS) == 1);
+  CHECK("keeper: dark, auto-sleep on", sg_touch_keeper_want(&k, 0, 1, 1060) == 0);
+  sg_touch_keeper_done(&k, 0, 1, 1060);
+  CHECK("keeper: dark and set, nothing more", sg_touch_keeper_want(&k, 0, 1, 1060 + 3u * SG_TOUCH_AWAKE_RECHECK_MS) == -1);
+  sg_touch_keeper_done(&k, 1, 1, 2000);
+  sg_touch_keeper_forget(&k);
+  CHECK("keeper: written again on a wake", sg_touch_keeper_want(&k, 1, 1, 2020) == 1);
+}
+#endif
 
 int main(void) {
   sg_sleep_facts calm = {1, 0, 0, 0, 0};
@@ -618,6 +791,12 @@ int main(void) {
   touch_during_the_successful_wake_wait_answers_nothing();
   waking_finger_read_again_after_a_fault_answers_nothing();
   failed_reading_keeps_the_press();
+  missed_lifts_then_the_hold_opens_setup();
+  dark_chip_sleeps_and_a_touch_wakes_it();
+  finger_held_through_a_fault_answers_nothing();
+#ifndef SG_TEST_NO_KEEPER
+  keeper_writes_and_checks();
+#endif
   printf("sleep_rule_test: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

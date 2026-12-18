@@ -18,6 +18,9 @@
 
 /* The first of the registers read together: the number of fingers, then X and Y, 12 bits each. */
 #define REG_FINGERS 0x02
+/* DisAutoSleep: 0 (after a reset) lets the controller sleep by itself when nothing touches it; non-zero keeps it
+ * answering (spec/device.md 8.5, sg_touch_keeper in sleep_rule.h). */
+#define REG_DIS_AUTO_SLEEP 0xFE
 
 static i2c_master_dev_handle_t dev;
 
@@ -65,8 +68,8 @@ esp_err_t sg_touch_start(void) {
   };
   err = i2c_master_bus_add_device(bus, &dev_config, &dev);
   if (err != ESP_OK) return err;
-  /* The controller sleeps when nothing touches it and does not answer then; the driver would log every such poll as
-   * an error. The caller sees each failed reading in the return value. */
+  /* While the screen is dark the controller sleeps when nothing touches it and does not answer then; the driver would
+   * log every such poll as an error. The caller sees each failed reading in the return value. */
   esp_log_level_set("i2c.master", ESP_LOG_NONE);
   return ESP_OK;
 }
@@ -94,4 +97,17 @@ bool sg_touch_read(bool *down, int32_t *x, int32_t *y) {
   *x = px;
   *y = py;
   return true;
+}
+
+esp_err_t sg_touch_set_awake(bool awake) {
+  const uint8_t write[2] = {REG_DIS_AUTO_SLEEP, awake ? 0x01 : 0x00};
+  const uint8_t reg = REG_DIS_AUTO_SLEEP;
+  uint8_t back = 0;
+  esp_err_t err;
+  if (!dev) return ESP_ERR_INVALID_STATE;
+  err = i2c_master_transmit(dev, write, sizeof write, TIMEOUT_MS);
+  if (err != ESP_OK) return err;
+  err = i2c_master_transmit_receive(dev, &reg, 1, &back, 1, TIMEOUT_MS);
+  if (err != ESP_OK) return err;
+  return (back != 0) == awake ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
 }

@@ -62,14 +62,12 @@ void sg_sleep_init(sg_sleep *s, uint64_t now_ms);
  * that lights a dark screen until one that finds the finger lifted (or SG_SLEEP_UNKNOWN_LIFT_MS of failed readings),
  * so that the touch is no tap, no swipe, no long press and no part of a hold. A failed reading is never taken for the
  * lift: the finger may still be down. `woke` (may be NULL) is set to 1 on the reading that lit the screen, else 0.
- * What the board cannot tell apart: the controller answers a bus fault and its own sleep (nothing on the glass) the
- * same way, so after SG_SLEEP_UNKNOWN_LIFT_MS of failed readings a finger that stayed down through a bus fault looks
- * like one that lifted. The board takes it as lifted, but not as seen to lift: until a reading finds the glass free,
- * a finger read is taken as that same finger (sg_finger_swallowed sets the press reading's `await_up`), and it only
- * ends itself: no tap (which would silence the reminders of an alert that came up during the silence), no swipe, no
- * hold, nothing that commits. The cost: after a wake the controller sleeps through, the person's next touch ends only
- * itself, and the touch after it acts (rereview 12 of 37: neither history can be told from the other, and the finger
- * that stayed down must not answer a screen that changed under it). */
+ * The controller is kept awake from the reading that lit the screen (sg_touch_keeper, below), so a lift is a reading
+ * that finds no finger, and SG_SLEEP_UNKNOWN_LIFT_MS of failed readings is a fault (or a controller that reset and
+ * lost the setting). The waking touch ends there, but not as seen to lift: until a reading finds the glass free, a
+ * finger read is taken as that same finger (sg_finger_swallowed sets the press reading's `await_up`), and it only ends
+ * itself: no tap (which would silence the reminders of an alert that came up during the fault), no swipe, no hold,
+ * nothing that commits. The awake controller reports no finger at the next reading that works, which ends that. */
 int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke);
 /* After every turn: dark when sg_sleep_due says so for the time the screen has been quiet, lit at once otherwise (a
  * level that leaves calm lights it without a touch). The limit counts only while the facts are all quiet. */
@@ -99,11 +97,13 @@ sg_backlight_do sg_backlight_step(int light_off, int dark, int frame_sent);
  * that failed says nothing about a finger that is down: it neither lifts it nor, when the next reading finds it down,
  * starts a new press of it with a later beginning, which would let one finger put down on a new question answer it
  * after the guard (spec/device.md 8.1); and the time it is not heard from does not make it a hold. Only a controller
- * silent for SG_SLEEP_UNKNOWN_LIFT_MS has let it go, as for the touch that lit the screen: the press ends then as if
- * lifted where it was, when the silence began, marked `unconfirmed`: it never answers a committing button. Until a
- * reading then finds the glass free, the finger read again is taken as that same finger, and it only ends itself: no
- * input at all, its hold included (await_up). A finger found lifted after a shorter silence is taken as lifted when
- * the silence began (no hold grows in it). */
+ * silent for SG_SLEEP_UNKNOWN_LIFT_MS has let it go, as for the touch that lit the screen: the controller is kept
+ * awake while the screen is lit, so that silence is a fault and the finger may still be down. The press ends then and
+ * answers nothing, not even a tap that commits nothing. Until a reading finds the glass free (the awake controller
+ * reports no finger at the next reading that works), the finger read again is taken as that same finger, and it only
+ * ends itself: no input at all, its hold included (await_up). A finger found lifted after a shorter silence is taken
+ * as lifted when the silence began (no hold grows in it); if the press reached a hold's length by then it is a touch,
+ * marked `unconfirmed`: it never answers a committing button. */
 typedef struct {
   int unknown;               /* the readings since unknown_since_ms all failed */
   uint64_t unknown_since_ms;
@@ -120,4 +120,32 @@ sg_raw_input sg_finger_tick(sg_press *finger, const sg_touch_silence *s, uint64_
  * a silence ended on the lit screen before it went dark does not make the next real press unconfirmed. The waking
  * touch ended on silence (`lift_unheard`): the glass was not found free, and `await_up` is set until it is. */
 void sg_finger_swallowed(sg_touch_silence *s, sg_sleep *sl, int reading);
+
+/*
+ * Keeping the touch controller awake while the screen is lit (spec/device.md 8.5). The CST816 goes to sleep by itself
+ * when nothing touches it for a moment and then answers no reading: a finger lifted just before that is never seen to
+ * lift, and that silence cannot be told from a fault on the bus. So while the screen is lit its auto-sleep is off
+ * (register 0xFE, DisAutoSleep, non-zero): it answers every reading, a lift is a reading that finds no finger, and a
+ * silence is a fault. While the screen is dark its auto-sleep is on again: a touch still wakes it and its reading
+ * lights the screen (the driver polls, as before). A write is verified by reading the register back; a write or a
+ * read-back that fails is a fault the loop logs, and the next reading that works tries again. The controller may
+ * have reset and lost the setting, so it is written again on every wake and checked again every
+ * SG_TOUCH_AWAKE_RECHECK_MS while lit. Writes go only on a turn whose reading worked: a controller that does not answer
+ * takes no write.
+ */
+#define SG_TOUCH_AWAKE_RECHECK_MS 10000u
+typedef struct {
+  int known;           /* the setting was read back after the last write */
+  int awake;           /* what was read back: auto-sleep off */
+  uint64_t checked_ms; /* when it was last read back */
+  unsigned failures;   /* writes or read-backs that failed since the last that worked */
+} sg_touch_keeper;
+/* What to write this turn: 1 auto-sleep off (lit), 0 on (dark), -1 nothing. `lit`: the screen is lit by the decision
+ * (sg_sleep_dark false); `reading_worked`: this turn's reading of the controller was answered. */
+int sg_touch_keeper_want(const sg_touch_keeper *k, int lit, int reading_worked, uint64_t now_ms);
+/* The write of `wrote` (sg_touch_keeper_want's answer) and its read-back: `ok` when both worked and the register
+ * reads back as written. */
+void sg_touch_keeper_done(sg_touch_keeper *k, int wrote, int ok, uint64_t now_ms);
+/* The screen woke (or the controller was reset): the setting is written again whatever was read before. */
+void sg_touch_keeper_forget(sg_touch_keeper *k);
 #endif

@@ -116,11 +116,12 @@ sg_raw_input sg_finger_reading(sg_press *finger, sg_touch_silence *s, int readin
   if (finger->down && now_ms >= s->unknown_since_ms && now_ms - s->unknown_since_ms >= SG_SLEEP_UNKNOWN_LIFT_MS) {
     /* No lift was seen: the press may answer a button that commits nothing, never one that commits; nor may the same
      * finger, read again, until a reading finds the glass free (await_up). */
-    const int same_finger = s->await_up;
-    sg_raw_input in = sg_press_touch(finger, 0, finger->x, finger->y, s->unknown_since_ms);
-    if (in.kind != SG_RAW_NONE) in.unconfirmed = 1;
+    /* The controller is kept awake while the screen is lit (sg_touch_keeper), so this silence is a fault: the finger
+     * may still be down. The press ends, and it answers nothing, not even a tap that commits nothing (it would
+     * silence an alert's reminders); until a reading finds the glass free, the finger read again is that same one. */
+    (void)sg_press_touch(finger, 0, finger->x, finger->y, s->unknown_since_ms);
     s->await_up = 1;
-    return same_finger ? none : in;
+    return none;
   }
   return none;
 }
@@ -146,3 +147,25 @@ void sg_finger_swallowed(sg_touch_silence *s, sg_sleep *sl, int reading) {
   s->unknown = 0;
   if (reading == SG_FINGER_UP) s->await_up = 0;
 }
+
+int sg_touch_keeper_want(const sg_touch_keeper *k, int lit, int reading_worked, uint64_t now_ms) {
+  const int target = lit ? 1 : 0;
+  if (!reading_worked) return -1;
+  if (!k->known || k->awake != target) return target;
+  if (lit && now_ms >= k->checked_ms && now_ms - k->checked_ms >= SG_TOUCH_AWAKE_RECHECK_MS) return 1;
+  return -1;
+}
+
+void sg_touch_keeper_done(sg_touch_keeper *k, int wrote, int ok, uint64_t now_ms) {
+  if (!ok) {
+    k->known = 0;
+    k->failures++;
+    return;
+  }
+  k->known = 1;
+  k->awake = wrote ? 1 : 0;
+  k->checked_ms = now_ms;
+  k->failures = 0;
+}
+
+void sg_touch_keeper_forget(sg_touch_keeper *k) { k->known = 0; }
