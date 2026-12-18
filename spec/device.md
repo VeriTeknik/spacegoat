@@ -346,11 +346,16 @@ A button that commits something takes no press that began within 700 ms (`SG_FLO
 A screen is new when another screen was up before, when the name on the company question changed, when the items of a menu page changed (what an item does, or what it does it to: the network's state, a sender), and when it comes back after something of the board's own stood in front of it (a setup screen, a menu) or after the glass was dark, the machine's suspend included.
 On the glass means presented: the 700 ms count from the moment the new frame reached the display, not from the turn that drew it, and from the moment a screen is new until then a committing button takes no press at all, the step the board makes before it draws included (`sg_flow_presented`).
 Each board says when that moment is: Linux after the page flip it asked for has come (`sg_backend_drm_shown`; SDL and the headless runner after `lv_refr_now`), the DFR1221 after the panel has taken every buffer of the frame (`sg_panel_wait_sent`), the CoreS3 after its drawing calls return, which write to the panel directly.
+A frame not known to have reached the display (the flip did not come in 100 ms, the display's events could not be read, the panel did not take every buffer in 100 ms) is not presented: its committing buttons stay refused, and the board draws or waits again on a later turn and counts from the moment that succeeds.
+On Linux the frame after a missing flip ends flipping and is copied, so the screen is presented then at the latest.
 What counts is when the press began (a key went down, a finger came down), not when it was lifted.
 A board that cannot tell takes the moment the input reached it, which is never earlier: the SDL window and the headless runner always, the CoreS3 for a press whose beginning it missed while a request held its loop.
 A press whose beginning cannot be placed on the board's clock is not taken: on Linux a press begun before a suspend (the input's clock stands still while the machine sleeps, the loop's does not).
+Linux sees a suspend only when it is longer than 20 ms (`SG_PRESS_SLEEP_SLACK_MS`): a shorter one is not seen, and may move the beginning of a press by up to that much.
 A reading of the touch controller that failed neither lifts a finger that is down nor starts it again with a later beginning; only a controller silent for a second has let it go (the DFR1221).
 A press whose end was not seen, like that one, is unconfirmed: it may answer a button that commits nothing, never one that commits, however late it began (`input_unconfirmed`, one rule in the flow).
+The finger may still be on the glass then: until a reading finds the glass free, what a finger read again does is taken as that same finger's, and is unconfirmed too.
+A finger found lifted after a shorter silence is taken as lifted when the silence began: the silence does not make it a hold.
 A second tap meant for the screen that went, at the same spot, so commits nothing; a press after a look works as always.
 A button that commits nothing is not held back, except on the CoreS3, whose reset question, company question and refused screen take no tap at all within 700 ms of being drawn.
 
