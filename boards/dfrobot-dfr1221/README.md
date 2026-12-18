@@ -107,11 +107,12 @@ From this directory:
 
 ```sh
 cc -Wall -Wextra -Werror -I main tests/worker_lane_test.c main/worker_lane.c -o /tmp/worker_lane_test && /tmp/worker_lane_test
-cc -std=c11 -Wall -Wextra -Werror -I main -I ../common/lvgl/src -I ../../core/include tests/sleep_rule_test.c main/sleep_rule.c ../common/lvgl/src/press.c -o /tmp/sleep_rule_test && /tmp/sleep_rule_test
-cc -std=c11 -Wall -Wextra -Werror -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs -I ../common/lvgl/src -I ../../core/include tests/turn_rule_test.c main/turn_rule.c ../common/lvgl/src/press.c -o /tmp/turn_rule_test && /tmp/turn_rule_test
+cc -std=c11 -Wall -Wextra -Werror -I main -I ../common/lvgl/src -I ../../core/include -I ../../core/third_party/monocypher tests/sleep_rule_test.c main/sleep_rule.c ../common/lvgl/src/press.c ../../core/src/*.c ../../core/third_party/monocypher/*.c -lm -o /tmp/sleep_rule_test && /tmp/sleep_rule_test
+cc -std=c11 -Wall -Wextra -Werror -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs -I ../common/lvgl/src -I ../../core/include -I ../../core/third_party/monocypher tests/turn_rule_test.c main/turn_rule.c ../common/lvgl/src/press.c ../../core/src/*.c ../../core/third_party/monocypher/*.c -lm -o /tmp/turn_rule_test && /tmp/turn_rule_test
+cc -std=c11 -Wall -Wextra -Werror -I tests/stubs -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs -I ../../core/include -I ../../core/third_party/monocypher tests/setup_net_test.c main/setup_net.c ../esp-common/sg_esp/wifi_pair.c ../../core/src/*.c ../../core/third_party/monocypher/*.c -lm -o /tmp/setup_net_test && /tmp/setup_net_test
 ```
 
-CI runs all three in the job "Board firmware (DFRobot DFR1221)" (`.github/workflows/ci.yml`).
+CI runs all four, with these same commands, in the job "Board firmware (DFRobot DFR1221)" (`.github/workflows/ci.yml`).
 The same job builds the product image and the development image, with the placeholder hub origin `https://hub.example.invalid` (`sdkconfig.ci`, written by the job), and checks that the development image fits `app0` (3584K).
 Neither image is one to put on a device.
 That every line of a round screen stays inside the circle is checked by `round_fit_test`, in the Linux board's job.
