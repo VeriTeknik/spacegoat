@@ -24,6 +24,9 @@ typedef struct {
   const char *items[SG_UI_MENU_ITEMS];
   int count, focus;
   const char *qr; /* not NULL: this text as a QR code beside the lines (the setup network, for a phone to read) */
+  /* On a round display, a menu of two items: the two on one line, the first on the left half of the circle and the
+   * second on the right, in the small letters. Elsewhere nothing. */
+  int side_by_side;
 } sg_ui_menu;
 
 typedef struct {

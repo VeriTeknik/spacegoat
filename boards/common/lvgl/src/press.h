@@ -65,6 +65,9 @@ void sg_press_queue_shown(sg_press_queue *q, uint64_t now_ms);
 void sg_press_queue_blanked(sg_press_queue *q, uint64_t now_ms);
 /* Something that came down before `floor_ms` and is still held is spent: its release and its hold are nothing. */
 void sg_press_void_before(sg_press *press, uint64_t floor_ms);
+/* Whatever is held now is spent, whenever it came down: for a caller that knows the finger came down before the screen
+ * it is about to draw, where comparing times can tie (a reading and a turn in the same millisecond). */
+void sg_press_spend(sg_press *press);
 /* What an input means on the screen that is up (spec/device.md, section 8.1). `hit`: for a touch, 1 on the primary
  * button, 2 on the secondary, 0 elsewhere. `focus_secondary` is the caller's: moved here, reset by the caller when
  * the screen changes. */

@@ -15,6 +15,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "press.h"
 #include "setup_net.h"
 #include "sg/core.h"
 
@@ -30,9 +31,16 @@
 /* What the setup screen offers to touch. */
 typedef enum {
   SG_SETUP_OFFER_NONE,
-  SG_SETUP_OFFER_CANCEL_RESET, /* asked for, opening or open: item 0 closes it, item 1 asks the reset question */
+  SG_SETUP_OFFER_CANCEL_RESET, /* asked for, opening or open: SG_SETUP_ITEM_RESET asks the reset question,
+                                * SG_SETUP_ITEM_CANCEL closes it */
   SG_SETUP_OFFER_DISMISS       /* the session could not be opened: item 0 takes the note away */
 } sg_setup_offer;
+
+/* The two items of SG_SETUP_OFFER_CANCEL_RESET. They stand side by side, "Reset" on the left: where the reset
+ * question it leads to has its "cancel", never where it has "erase", so that a second tap on "Reset" erases nothing
+ * (spec/device.md section 8, "Every way into the reset question"). */
+#define SG_SETUP_ITEM_RESET 0
+#define SG_SETUP_ITEM_CANCEL 1
 
 /* What choosing an item asks of the loop. */
 typedef enum {
@@ -91,4 +99,8 @@ int sg_setup_gate_take_reset(sg_setup_gate *g, const sg_setup_net_state *st);
  * or the company's name changed. A finger already on the glass then answers nothing on it (sg_press_void_before):
  * it came down on another screen. */
 int sg_question_is_new(sg_screen before, const char *before_company, sg_screen now, const char *now_company);
+/* The flow's screen changes under a finger the loop has already read this turn: a new question, or the flow uncovered
+ * after the setup network. The finger came down before that screen whatever its time says (a reading and the turn's
+ * tick can fall in the same millisecond), so it is spent: its release and its hold answer nothing. */
+void sg_turn_spend_finger(sg_press *finger);
 #endif

@@ -767,7 +767,7 @@ static int round_device_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, c
       /* 5: open again after a network that could not be joined, its longest first line. */
       static const char *const kinds[6] = {"no-network", "setup", "setup-opening", "setup-closing", "setup-unavailable", "setup-failed"};
       const int open = k == 1 || k == 5;
-      int32_t reset_x = -1, reset_y = -1;
+      lv_area_t reset_box = {0, 0, -1, -1};
       unsigned choices;
       memset(&view, 0, sizeof view);
       view.screen = k ? SG_SCREEN_PAIRING : SG_SCREEN_NO_NETWORK;
@@ -824,17 +824,14 @@ static int round_device_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, c
         unsigned i;
         (void)labels_named("choice", item, 2);
         for (i = 0; i < 2; i++) snprintf(said[i], sizeof said[i], "%s", lv_label_get_text(item[i]));
-        {
-          lv_area_t at;
-          lv_obj_get_coords(item[1], &at);
-          reset_x = (at.x1 + at.x2) / 2;
-          reset_y = (at.y1 + at.y2) / 2;
-        }
+        /* The whole of what a touch takes for "Reset": its button, not only its label. */
+        lv_obj_get_coords(lv_obj_get_parent(item[strcmp(said[1], sg_text_of((sg_lang)lang, SG_T_SETUP_RESET)) == 0 ? 1 : 0]), &reset_box);
         lv_obj_get_coords(item[0], &first);
         lv_obj_get_coords(item[1], &second);
-        if (strcmp(said[0], sg_text_of((sg_lang)lang, SG_T_RESET_NO)) != 0 || strcmp(said[1], sg_text_of((sg_lang)lang, SG_T_SETUP_RESET)) != 0 ||
-            !(first.y2 <= second.y1 || first.x2 <= second.x1)) {
-          printf("THE ROUND SETUP SCREEN'S WAY OUT IS NOT FIRST %dx%d %s: \"%s\", \"%s\"\n", w, h, what, said[0], said[1]);
+        /* Side by side, "Reset" on the left, where the reset question has its "cancel" (checked below). */
+        if (strcmp(said[0], sg_text_of((sg_lang)lang, SG_T_SETUP_RESET)) != 0 || strcmp(said[1], sg_text_of((sg_lang)lang, SG_T_RESET_NO)) != 0 ||
+            !(first.x2 <= second.x1 && first.y1 < second.y2 && second.y1 < first.y2)) {
+          printf("THE ROUND SETUP SCREEN'S ITEMS ARE NOT SIDE BY SIDE, RESET ON THE LEFT %dx%d %s: \"%s\", \"%s\"\n", w, h, what, said[0], said[1]);
           faults++;
         }
       }
@@ -865,10 +862,10 @@ static int round_device_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, c
         }
       }
       if (write_frame(disp, rgb, dir, name, w, h)) faults++;
-      if (reset_x >= 0) {
+      if (reset_box.x2 >= reset_box.x1) {
         /* "Reset" asks the reset question, whose "erase" must not stand where "Reset" stood: a second tap there erases
          * nothing (spec/device.md section 8, "Every way into the reset question"). */
-        int on;
+        int32_t x, y, hits = 0, hx = -1, hy = -1;
         memset(&view, 0, sizeof view);
         view.screen = SG_SCREEN_RESET_CONFIRM;
         view.remaining_s = -1;
@@ -879,9 +876,18 @@ static int round_device_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, c
         frame.dev_mode = 1;
         sg_ui_draw(&frame);
         (*drawn)++;
-        on = sg_ui_button_at(reset_x, reset_y);
-        if (on == 2) {
-          printf("A SECOND TAP ON THE SETUP SCREEN'S RESET ERASES %dx%d %s: (%d, %d)\n", w, h, what, (int)reset_x, (int)reset_y);
+        /* Every point of the Reset button against the erase button: their whole intersection, none. */
+        for (y = reset_box.y1; y <= reset_box.y2; y++)
+          for (x = reset_box.x1; x <= reset_box.x2; x++)
+            if (sg_ui_button_at(x, y) == 2) {
+              if (!hits++) {
+                hx = x;
+                hy = y;
+              }
+            }
+        if (hits) {
+          printf("A SECOND TAP ON THE SETUP SCREEN'S RESET ERASES %dx%d %s: %d points, the first (%d, %d)\n", w, h, what, (int)hits, (int)hx,
+                 (int)hy);
           faults++;
         }
       }

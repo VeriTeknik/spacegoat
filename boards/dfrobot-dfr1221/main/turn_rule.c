@@ -97,8 +97,8 @@ sg_setup_offer sg_setup_gate_offer(const sg_setup_gate *g, const sg_setup_net_st
 sg_setup_do sg_setup_gate_choose(sg_setup_gate *g, const sg_setup_net_state *st, int item) {
   switch (sg_setup_gate_offer(g, st)) {
     case SG_SETUP_OFFER_CANCEL_RESET:
-      if (item != 0 && item != 1) return SG_SETUP_DO_NOTHING;
-      g->reset_after = item == 1;
+      if (item != SG_SETUP_ITEM_RESET && item != SG_SETUP_ITEM_CANCEL) return SG_SETUP_DO_NOTHING;
+      g->reset_after = item == SG_SETUP_ITEM_RESET;
       if (g->wanted) {
         /* Not started yet: nothing to close. */
         g->wanted = false;
@@ -128,3 +128,5 @@ int sg_question_is_new(sg_screen before, const char *before_company, sg_screen n
   if (now != SG_SCREEN_CONFIRM && now != SG_SCREEN_RESET_CONFIRM) return 0;
   return before != now || strcmp(before_company ? before_company : "", now_company ? now_company : "") != 0;
 }
+
+void sg_turn_spend_finger(sg_press *finger) { sg_press_spend(finger); }

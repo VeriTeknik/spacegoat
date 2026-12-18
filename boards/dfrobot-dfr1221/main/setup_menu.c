@@ -7,12 +7,15 @@
 static sg_ui_menu menu;
 static char text[2][160], qr[96], password[SG_SETUP_PASS_LEN + 1];
 
-/* What a person can touch: close it (the safe choice, first), and ask the reset question (spec/device.md section 6),
- * which the flow asks once the setup network is off the screen. */
+/* What a person can touch: ask the reset question (spec/device.md section 6), which the flow asks once the setup
+ * network is off the screen, and close it. Side by side, "Reset" on the left, where the question has its "cancel"
+ * (turn_rule.h); the focus on "Cancel", the safe choice. */
 static void cancel_or_reset(sg_ui_menu *m, sg_lang lang) {
-  m->items[0] = sg_text_of(lang, SG_T_RESET_NO);
-  m->items[1] = sg_text_of(lang, SG_T_SETUP_RESET);
+  m->items[SG_SETUP_ITEM_RESET] = sg_text_of(lang, SG_T_SETUP_RESET);
+  m->items[SG_SETUP_ITEM_CANCEL] = sg_text_of(lang, SG_T_RESET_NO);
   m->count = 2;
+  m->focus = SG_SETUP_ITEM_CANCEL;
+  m->side_by_side = 1;
 }
 
 const sg_ui_menu *sg_setup_menu(sg_lang lang, const sg_setup_net_state *state, const sg_setup_screen *screen) {

@@ -219,3 +219,7 @@ void sg_press_queue_blanked(sg_press_queue *q, uint64_t now_ms) {
 void sg_press_void_before(sg_press *p, uint64_t floor_ms) {
   if (p->down && p->since_ms < floor_ms) p->spent = 1;
 }
+
+void sg_press_spend(sg_press *p) {
+  if (p->down) p->spent = 1;
+}

@@ -574,7 +574,7 @@ static void turn(const sg_raw_input *input) {
    * keeps NVS refuses. */
   if (!setup_on && sg_setup_gate_take_reset(&app.gate, &app.setup)) sg_flow_ask_reset(&app.flow);
   /* A finger still on the glass from the setup screens answers nothing on the flow's screen. */
-  if (app.setup_shown && !setup_on) sg_press_void_before(&app.finger, tick.mono_ms);
+  if (app.setup_shown && !setup_on) sg_turn_spend_finger(&app.finger);
   if (!setup_on) sg_setup_menu_forget();
   app.setup_shown = setup_on;
   {
@@ -596,7 +596,7 @@ static void turn(const sg_raw_input *input) {
    * did not see (spec/device.md 8.1). Behind the setup network nothing is on the glass; leaving it voids the finger
    * already (above). */
   if (!setup_on && sg_question_is_new(app.last_screen, app.focus_company, app.view.screen, app.view.company))
-    sg_press_void_before(&app.finger, tick.mono_ms);
+    sg_turn_spend_finger(&app.finger);
   if (app.view.screen != app.last_screen || strcmp(app.focus_company, app.view.company ? app.view.company : "") != 0) app.focus_secondary = 0;
   app.last_screen = app.view.screen;
   snprintf(app.focus_company, sizeof app.focus_company, "%s", app.view.company ? app.view.company : "");

@@ -169,7 +169,7 @@ static void close_waits_for_the_task(void) {
   open_session(&r);
   CHECK("open: cancel and reset offered", sg_setup_gate_offer(&r.gate, &r.st) == SG_SETUP_OFFER_CANCEL_RESET);
   steps = r.flow_steps;
-  turn(&r, 0);
+  turn(&r, SG_SETUP_ITEM_CANCEL);
   CHECK("cancel: the session is told", r.closes == 1);
   CHECK("cancel: still covered while the task closes its network", r.on);
   CHECK("cancel: the screen says it is closing", sg_setup_gate_closing(&r.gate, &r.st));
@@ -187,7 +187,7 @@ static void close_waits_for_the_task(void) {
   /* The setup network could not be opened after all (the scan was under way): the person closed it, nothing to say. */
   open_session(&r);
   r.st.phase = SG_SETUP_NET_OPENING;
-  turn(&r, 0);
+  turn(&r, SG_SETUP_ITEM_CANCEL);
   task_ends(&r, SG_SETUP_NET_UNAVAILABLE);
   turn(&r, -1);
   CHECK("cancel while opening, then it could not open: nothing said", !r.on && r.gate.note_until_ms == 0);
@@ -198,12 +198,12 @@ static void close_refused_shows_trying(void) {
   open_session(&r);
   r.close_refused = true;
   r.st.phase = SG_SETUP_NET_TRYING; /* the task said TRYING first, under its lock */
-  turn(&r, 0);
+  turn(&r, SG_SETUP_ITEM_CANCEL);
   CHECK("refused close: nothing offered while trying, so nothing asked", r.closes == 0);
   /* The touch landed on the OPEN screen in the same turn the task said TRYING: as the loop sees it, OPEN. */
   open_session(&r);
   r.close_refused = true;
-  turn(&r, 0);
+  turn(&r, SG_SETUP_ITEM_CANCEL);
   CHECK("refused close: the session was asked", r.closes == 1);
   r.st.phase = SG_SETUP_NET_TRYING;
   turn(&r, -1);
@@ -217,7 +217,7 @@ static void reset_after_the_task(void) {
   rig r;
   unsigned i;
   open_session(&r);
-  turn(&r, 1);
+  turn(&r, SG_SETUP_ITEM_RESET);
   CHECK("reset: the session is closed first", r.closes == 1);
   turns(&r, 50);
   CHECK("reset: not asked while the task runs", r.resets == 0 && r.on);
@@ -238,14 +238,14 @@ static void reset_after_the_task(void) {
     /* The turn as the loop has it, with the start held back by a request to the hub. */
     r.now += TURN_MS;
     (void)sg_setup_gate_read(&r.gate, &r.st, true, r.now);
-    CHECK("reset before start: nothing to close", sg_setup_gate_choose(&r.gate, &r.st, 1) == SG_SETUP_DO_NOTHING);
+    CHECK("reset before start: nothing to close", sg_setup_gate_choose(&r.gate, &r.st, SG_SETUP_ITEM_RESET) == SG_SETUP_DO_NOTHING);
     CHECK("reset before start: off the screen", !sg_setup_gate_on(&r.gate, &r.st));
     CHECK("reset before start: asked", sg_setup_gate_take_reset(&r.gate, &r.st) == 1);
     CHECK("reset before start: once", sg_setup_gate_take_reset(&r.gate, &r.st) == 0);
   }
   /* Cancel is not reset. */
   open_session(&r);
-  turn(&r, 0);
+  turn(&r, SG_SETUP_ITEM_CANCEL);
   task_ends(&r, SG_SETUP_NET_CLOSED);
   turns(&r, 5);
   CHECK("cancel asks no reset", r.resets == 0);
@@ -288,19 +288,37 @@ static void question_takes_no_earlier_finger(void) {
   CHECK("question: the reset question is new", sg_question_is_new(SG_SCREEN_STATUS, "", SG_SCREEN_RESET_CONFIRM, NULL));
   CHECK("question: the same question is not new", !sg_question_is_new(SG_SCREEN_CONFIRM, "Acme", SG_SCREEN_CONFIRM, "Acme"));
   CHECK("question: the status is no question", !sg_question_is_new(SG_SCREEN_CONFIRM, "Acme", SG_SCREEN_STATUS, "Acme"));
-  /* The finger comes down at 1000 ms on "connecting"; the question stands from 1300; it lifts over "correct" at 1400. */
-  for (voided = 0; voided < 2; voided++) {
-    memset(&finger, 0, sizeof finger);
-    (void)sg_press_touch(&finger, 1, 120, 300, 1000);
-    (void)sg_press_touch(&finger, 1, 120, 300, 1280);
-    if (voided && sg_question_is_new(SG_SCREEN_CONNECTING, "", SG_SCREEN_CONFIRM, "Acme")) sg_press_void_before(&finger, 1300);
-    in = sg_press_touch(&finger, 0, 120, 300, 1400);
-    if (voided) CHECK("question: the finger from before answers nothing", in.kind == SG_RAW_NONE);
-    else CHECK("question: without the rule the same finger would answer (the check can fail)", in.kind == SG_RAW_TOUCH);
+  /* The finger comes down on "connecting"; the turn that puts up the question runs at 1300 (it has read the finger
+   * already); the finger lifts over "correct" at 1400. Down at 1000, and down in the same millisecond as that turn (a
+   * reading and the turn's tick can share one): a comparison of times lets the second through. */
+  {
+    static const uint64_t down_at[2] = {1000, 1300};
+    unsigned k;
+    for (k = 0; k < 2; k++) {
+      for (voided = 0; voided < 2; voided++) {
+        memset(&finger, 0, sizeof finger);
+        (void)sg_press_touch(&finger, 1, 120, 300, down_at[k]);
+        if (voided && sg_question_is_new(SG_SCREEN_CONNECTING, "", SG_SCREEN_CONFIRM, "Acme")) sg_turn_spend_finger(&finger);
+        in = sg_press_touch(&finger, 0, 120, 300, 1400);
+        if (voided) CHECK(k ? "question: a finger down in the turn's own millisecond answers nothing" : "question: the finger from before answers nothing",
+                          in.kind == SG_RAW_NONE);
+        else CHECK("question: without the rule the same finger would answer (the check can fail)", in.kind == SG_RAW_TOUCH);
+      }
+    }
   }
-  /* A finger that comes down on the question does answer. */
+  /* Leaving the setup screens (after "Reset", the reset question comes up the same turn): the same. */
   memset(&finger, 0, sizeof finger);
-  sg_press_void_before(&finger, 1300);
+  (void)sg_press_touch(&finger, 1, 200, 300, 2000);
+  sg_turn_spend_finger(&finger); /* the uncovering turn at 2000 */
+  in = sg_press_touch(&finger, 0, 200, 300, 2100);
+  CHECK("uncover: a finger down in the turn's own millisecond answers nothing", in.kind == SG_RAW_NONE);
+  (void)sg_press_touch(&finger, 1, 200, 300, 2000);
+  sg_turn_spend_finger(&finger);
+  in = sg_press_tick(&finger, 2000 + SG_PRESS_HOLD_MS + 10);
+  CHECK("uncover: nor its hold", in.kind == SG_RAW_NONE);
+  /* A finger that comes down on the question, in a later turn, does answer. */
+  memset(&finger, 0, sizeof finger);
+  sg_turn_spend_finger(&finger);
   (void)sg_press_touch(&finger, 1, 120, 300, 1350);
   in = sg_press_touch(&finger, 0, 120, 300, 1450);
   CHECK("question: a finger that came down on it answers", in.kind == SG_RAW_TOUCH);

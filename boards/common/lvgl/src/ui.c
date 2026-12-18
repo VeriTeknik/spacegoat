@@ -46,7 +46,7 @@ typedef struct {
   /* A card: its own frame and label, no face, no status colour. */
   int is_card, bar;
   /* The menu. */
-  int is_menu, menu_count, menu_focus, menu_big;
+  int is_menu, menu_count, menu_focus, menu_big, menu_pair;
   unsigned menu_whole; /* the lines never broken across lines */
   char menu_items[SG_UI_MENU_ITEMS][TEXT_MAX];
   char menu_qr[TEXT_MAX];
@@ -267,6 +267,7 @@ static void describe(const sg_ui_frame *fr, model *m) {
     m->menu_count = fr->menu->count > SG_UI_MENU_ITEMS ? SG_UI_MENU_ITEMS : fr->menu->count;
     for (i = 0; i < m->menu_count; i++) put(m->menu_items[i], fr->menu->items[i]);
     m->menu_focus = fr->menu->focus;
+    m->menu_pair = fr->menu->side_by_side;
     if (fr->menu->qr) put(m->menu_qr, fr->menu->qr);
     return;
   }
@@ -784,9 +785,10 @@ static void build(const model *m, int density) {
     }
     round_warnings(m, density);
     add_gap(root);
-    if (round_display && m->menu_qr[0] && m->menu_count == 2) {
-      /* Under a code the circle has no room for two lines of choices without making the code smaller than a phone
-       * reads from further away: the two stand side by side, on one line of the column, the first on the left. */
+    if (round_display && m->menu_pair && m->menu_count == 2) {
+      /* Two choices the menu asks to stand side by side: on one line of the column, the first on the left half of
+       * the circle. Under a code the circle has no room for two lines of choices without making the code smaller than
+       * a phone reads from further away. */
       list = lv_obj_create(root);
       plain(list);
       lv_obj_set_user_data(list, (void *)(uintptr_t) "choices");

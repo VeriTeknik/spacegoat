@@ -29,7 +29,7 @@ Touch is read from register 0x02, five bytes: the number of fingers, then X and 
 `main/app_main.c` is the Linux board's turn (`boards/linux/src/app.c`, `sg_app_turn` and `draw_views`) without cards and without a menu of its own.
 Touch is read every 20 ms and given its meaning by the shared press reading (`boards/common/lvgl/src/press.c`): a tap, a swipe that turns the views, and a 5-second hold that opens the setup network, as on the CoreS3.
 A reading the touch controller does not answer counts as no finger on the glass for the press reading; under the finger that lit a dark screen it counts as neither up nor down (see "Ground, boot screen, sleep and tones").
-A finger already on the glass when a question appears (the company, the reset) answers nothing on it: it came down on another screen (`sg_question_is_new` in `main/turn_rule.c`, `sg_press_void_before`).
+A finger already on the glass when a question appears (the company, the reset) answers nothing on it: it came down on another screen (`sg_question_is_new` and `sg_turn_spend_finger` in `main/turn_rule.c`).
 
 The loop never waits on the network.
 The worker (`main/worker.c`) sends the hub requests and sets the clock on two FreeRTOS tasks of its own, on the second core:
@@ -47,7 +47,9 @@ The views request does the same from 60 seconds up to 10 minutes, and starts aga
 Each wait has up to a quarter of itself added at random.
 A views request the worker refuses, because the late one has not returned, counts as one that did not get through: its wait doubles like any other.
 
-The setup network (`main/setup_net.c`) runs on a task of its own, the CoreS3 board's session with the screen taken out, and the loop draws how it stands as a menu (`main/setup_menu.c`): while it opens or is open, "Cancel" closes it and "Reset" asks the core's reset question (spec/device.md section 6), as the CoreS3's setup screen has its reset button; under the code the two stand side by side, so that the code keeps its 4 px squares.
+The setup network (`main/setup_net.c`) runs on a task of its own, the CoreS3 board's session with the screen taken out, and the loop draws how it stands as a menu (`main/setup_menu.c`): while it opens or is open, "Cancel" closes it and "Reset" asks the core's reset question (spec/device.md section 6), as the CoreS3's setup screen has its reset button.
+The two stand side by side, so that the code keeps its 4 px squares, and "Reset" is on the left: where the reset question has its "cancel", so that a second tap on it erases nothing (spec/device.md section 8; shots checks every point of the button).
+A finger already on the glass when the flow's screen comes back, or when a question appears, is spent whatever the time of its first reading: the loop has read it before it draws that screen.
 What the loop does about it is one pure step, `main/turn_rule.c`, checked on the host by `tests/turn_rule_test.c`:
 
 - The setup network has the screen, and the flow stands still, while it is asked for, while its task runs and while its outcome is said: after "Cancel" the screen says it is closing, without the password or the code, until the task has closed the network, so that no step of the flow (an erase among them) meets the task's own use of storage.
