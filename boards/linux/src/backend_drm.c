@@ -352,11 +352,26 @@ uint64_t sg_backend_drm_next_frame(void) {
   return n;
 }
 
+/* A flip out, whether or not drawing still flips. */
+static int flip_out(void) {
+  int o;
+  pthread_mutex_lock(&out_lock);
+  o = out.fd >= 0 && out.flip.pending >= 0;
+  pthread_mutex_unlock(&out_lock);
+  return o;
+}
+
 int sg_backend_drm_presented(uint64_t want) {
   int p;
-  /* A flip out is waited for (100 ms at most): it may be the one that shows `want`. Its event is taken here or in
-   * any later wait; the glass is known by serial, so whichever sees it counts. */
-  (void)wait_for_flip();
+  uint64_t until = now_ms() + FLIP_WAIT_MS;
+  /* A flip out is waited for (100 ms at most), and its event read, even once drawing copies and no longer waits for
+   * it (wait_for_flip would not): it may be the one that shows `want`, and on a screen that stands still nothing
+   * else would ever read it. Called on every turn until presented, so a flip later than this wait is read on a later
+   * turn: 0 is never answered for good while the kernel still owes the flip's event. */
+  while (flip_out()) {
+    uint64_t now = now_ms();
+    if (now >= until || take_events((int)(until - now)) < 0) break;
+  }
   pthread_mutex_lock(&out_lock);
   /* No screen: nothing to wait for. */
   p = out.fd < 0 ? 1 : sg_flip_presented(&out.flip, want);

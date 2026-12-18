@@ -10,14 +10,17 @@ static int failed, checked;
 /* The display loop of main_drm.c, turn by turn, against a screen whose flips take `latency(n)` ms (n: the flip's
  * number): the wait before a buffer is touched again and the wait after a frame are 100 ms at most, a turn sleeps
  * 33 ms, LVGL draws into its two buffers in turn. A new screen is drawn on turn 0. `old_rule`: presented when the wait
- * after the frame ended with no flip out (the rule before frame serials). Returns the turn the screen is presented
- * on, or -1 when it is not in `turns` turns. */
+ * after the frame ended with no flip out (the rule before frame serials). `redraw_turn`: the same screen is drawn
+ * again on that turn (a focus moved, a badge changed), or -1. `drain_any`: the presentation check waits for (and so
+ * reads) a flip out whether or not drawing still flips (sg_backend_drm_presented); 0 is the check before that, which
+ * waited only as long as drawing had to (sg_flip_must_wait). Returns the turn the screen is presented on, or -1 when
+ * it is not in `turns` turns. */
 typedef unsigned (*latency_fn)(int n);
 static unsigned steady110(int n) { (void)n; return 110; }
 static unsigned one_slow(int n) { return n == 0 ? 150 : 16; }
 static unsigned steady16(int n) { (void)n; return 16; }
 
-static int loop_presents(latency_fn latency, int old_rule, int turns, int *copying_at_end) {
+static int loop_presents_x(latency_fn latency, int old_rule, int redraw_turn, int drain_any, int turns, int *copying_at_end) {
   sg_flip f;
   uint64_t t = 0, arrives = 0, want;
   int flips = 0, next_buf = 0, redraw = 1, turn;
@@ -25,6 +28,7 @@ static int loop_presents(latency_fn latency, int old_rule, int turns, int *copyi
   want = f.serial + 1;
   for (turn = 0; turn < turns; turn++) {
     int confirmed;
+    if (turn == redraw_turn) redraw = 1;
     if (redraw) {
       /* flush_wait: the buffer is touched again only after the flip out came, 100 ms at most */
       if (sg_flip_must_wait(&f)) {
@@ -49,8 +53,8 @@ static int loop_presents(latency_fn latency, int old_rule, int turns, int *copyi
       }
       redraw = 0;
     }
-    /* the wait after the frame (sg_backend_drm_present) */
-    if (sg_flip_must_wait(&f)) {
+    /* the wait after the frame (sg_backend_drm_presented) */
+    if (old_rule || !drain_any ? sg_flip_must_wait(&f) : f.pending >= 0) {
       if (arrives <= t + 100) {
         if (arrives > t) t = arrives;
         sg_flip_arrived(&f, f.pending);
@@ -75,6 +79,11 @@ static int loop_presents(latency_fn latency, int old_rule, int turns, int *copyi
   if (copying_at_end) *copying_at_end = f.copying;
   return -1;
 }
+
+static int loop_presents(latency_fn latency, int old_rule, int turns, int *copying_at_end) {
+  return loop_presents_x(latency, old_rule, -1, 1, turns, copying_at_end);
+}
+static unsigned steady300(int n) { (void)n; return 300; }
 
 int main(void) {
   sg_flip f;
@@ -209,6 +218,14 @@ int main(void) {
     CHECK(at >= 0 && at <= 3);
     /* A screen that answers in time: presented on the turn it is drawn. */
     CHECK(loop_presents(steady16, 0, 50, NULL) == 0);
+    /* The same screen drawn again (turn 1) while the flip of its first frame is still out: drawing stops flipping and
+     * waits for nothing; then the screen stands still. The flip that shows it comes late and must still be read:
+     * presented. Before, the check waited only as drawing had to, nothing read that flip, and the screen was never
+     * presented. */
+    at = loop_presents_x(steady300, 0, 1, 1, 50, &copying);
+    CHECK(at >= 0 && at <= 2);
+    CHECK(copying == 1);
+    CHECK(loop_presents_x(steady300, 0, 1, 0, 50, NULL) == -1);
   }
 
   printf("%d checks, %d failed\n", checked, failed);
