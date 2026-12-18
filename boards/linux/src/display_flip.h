@@ -44,6 +44,12 @@ sg_show sg_flip_frame(sg_flip *f, int done);
 sg_show sg_flip_asked(sg_flip *f, int done, int ok);
 /* The kernel says buffer `buffer` is on the glass now. */
 void sg_flip_arrived(sg_flip *f, int buffer);
+/* The flip out has not been seen for so long (backend_drm.c, FLIP_LOST_MS) that the kernel is taken never to send its
+ * event: flipping ends, as when a flip is refused, and the next frame is copied onto the buffer on the glass, whole.
+ * Until then nothing could present a new screen, and the questions waiting on it could not be answered. Should the
+ * flip come after all (sg_flip_arrived), the glass holds a buffer whose content is not known: no frame counts as on
+ * it until the next copy. Nothing when no flip is out. */
+void sg_flip_lost(sg_flip *f);
 /* Whether drawing must wait for a flip before it touches a buffer. */
 int sg_flip_must_wait(const sg_flip *f);
 /* The whole frame, or only what was drawn, was copied onto the buffer on the glass. */

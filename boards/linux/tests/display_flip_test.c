@@ -228,6 +228,45 @@ int main(void) {
     CHECK(loop_presents_x(steady300, 0, 1, 0, 50, NULL) == -1);
   }
 
+  /* CodeRabbit on 37 (the copy fallback): a flip whose event never comes. Without giving it up, no frame drawn after it
+   * counts as on the glass, and the questions that wait for their screen to be presented can never be answered. Given
+   * up on (sg_flip_lost, after FLIP_LOST_MS in backend_drm.c): the frame it was to show is not on the glass (it must be
+   * drawn again), the next one is copied whole and is presented. Should the flip come after all, the glass holds a
+   * buffer whose content is not known: nothing counts as presented until the next copy. */
+  {
+    uint64_t want;
+    sg_flip_init(&f, 1);
+    CHECK(sg_flip_frame(&f, 0) == SG_SHOW_FLIP);
+    CHECK(sg_flip_asked(&f, 0, 1) == SG_SHOW_FLIPPED);
+    sg_flip_arrived(&f, 0);
+    /* A new screen, flipped to; its event never comes. */
+    CHECK(sg_flip_frame(&f, 1) == SG_SHOW_FLIP);
+    want = f.serial;
+    CHECK(sg_flip_asked(&f, 1, 1) == SG_SHOW_FLIPPED);
+    CHECK(sg_flip_presented(&f, want) == 0);
+    sg_flip_lost(&f);
+    CHECK(f.pending == -1 && f.copying && f.copy_all);
+    CHECK(!sg_flip_must_wait(&f));
+    CHECK(sg_flip_presented(&f, want) == -1);
+    /* Drawn again, into the buffer not on the glass: copied whole onto it, and presented. */
+    CHECK(sg_flip_frame(&f, 1) == SG_SHOW_COPY);
+    CHECK(f.copy_all);
+    sg_flip_copied(&f);
+    CHECK(sg_flip_presented(&f, want) == 1);
+    /* The lost flip comes after all: buffer 1 is on the glass, holding whatever LVGL drew there since. */
+    sg_flip_arrived(&f, 1);
+    CHECK(f.shown == 1);
+    CHECK(sg_flip_presented(&f, want) == -1);
+    /* The next frame is copied whole onto it, and presents the screen again. */
+    CHECK(sg_flip_frame(&f, 0) == SG_SHOW_COPY);
+    CHECK(f.copy_all);
+    sg_flip_copied(&f);
+    CHECK(sg_flip_presented(&f, want) == 1);
+    /* Nothing out: giving up changes nothing. */
+    sg_flip_lost(&f);
+    CHECK(sg_flip_presented(&f, want) == 1 && f.pending == -1);
+  }
+
   printf("%d checks, %d failed\n", checked, failed);
   return failed ? 1 : 0;
 }

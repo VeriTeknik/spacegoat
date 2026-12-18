@@ -47,7 +47,18 @@ void sg_flip_arrived(sg_flip *f, int buffer) {
   /* The frame that flip was asked for is on the glass now: older than a frame copied since, perhaps, and then it is
    * what the person sees. Not after a blank: the buffer is black. */
   if (f->pending >= 0 && buffer == f->pending && !f->blanked) f->glass = f->pending_serial;
+  /* A flip that was given up on (sg_flip_lost) came after all: the other buffer is on the glass, and what it holds
+   * now is not known. No frame is known to be there until one is copied onto it. */
+  else if (f->pending < 0 && buffer != f->shown) f->glass = 0;
   f->shown = buffer;
+  f->pending = -1;
+}
+
+void sg_flip_lost(sg_flip *f) {
+  if (f->pending < 0) return;
+  /* Not waited for any more: frames are copied onto the buffer on the glass, the first one whole, and each copy is
+   * what is on the glass. The frame that flip was to show is not: it was never seen there. */
+  stop_flipping(f);
   f->pending = -1;
 }
 

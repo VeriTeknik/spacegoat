@@ -27,6 +27,9 @@
 #include "ui.h"
 
 #define FLIP_WAIT_MS 100
+/* A flip out this long, with its event never read, is taken as one the kernel will not send (sg_flip_lost): about
+ * sixty refreshes of an ordinary screen. Until then the presentation check waits for it on every turn. */
+#define FLIP_LOST_MS 1000
 #define MAX_CLIPS 16
 
 typedef struct {
@@ -53,6 +56,8 @@ static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
 /* The two buffers as LVGL knows them: a mapping starts on a page, so each picture starts where its buffer does. */
 static lv_draw_buf_t draw_buf[2];
 static int said_flipping, said_slow;
+/* When the flip out was asked for (under the lock), on now_ms's clock. */
+static uint64_t flip_asked_ms;
 
 static void black_both(void);
 
@@ -188,6 +193,7 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
     int ok = drmModePageFlip(out.fd, out.crtc, out.buf[done].fb, DRM_MODE_PAGE_FLIP_EVENT, (void *)(uintptr_t)(done + 1)) == 0;
     if (!ok) fprintf(stderr, "sg: the screen refused a page flip (%s); finished frames are copied onto it from now on\n", strerror(errno));
     show = sg_flip_asked(&out.flip, done, ok);
+    if (ok) flip_asked_ms = now_ms();
   }
   all = out.flip.copy_all;
   if (show == SG_SHOW_DROP) {
@@ -373,6 +379,12 @@ int sg_backend_drm_presented(uint64_t want) {
     if (now >= until || take_events((int)(until - now)) < 0) break;
   }
   pthread_mutex_lock(&out_lock);
+  /* A flip whose event never came: given up on, so a frame drawn again is copied and presents the screen. Its
+   * answer is -1 below: that frame must be drawn. */
+  if (out.fd >= 0 && out.flip.pending >= 0 && now_ms() - flip_asked_ms >= FLIP_LOST_MS) {
+    sg_flip_lost(&out.flip);
+    fprintf(stderr, "sg: a page flip was not seen in %d ms; finished frames are copied onto the screen from now on\n", FLIP_LOST_MS);
+  }
   /* No screen: nothing to wait for. */
   p = out.fd < 0 ? 1 : sg_flip_presented(&out.flip, want);
   pthread_mutex_unlock(&out_lock);
