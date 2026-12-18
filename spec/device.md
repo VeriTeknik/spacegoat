@@ -399,7 +399,7 @@ The finger may still be on the glass then: until a reading finds the glass free,
 A finger found lifted after a shorter silence is taken as lifted when the silence began: the silence does not make it a hold.
 If that silence reaches five seconds from when the finger came down, the press may have been a hold as well as a touch: it is a touch, and unconfirmed.
 A second tap meant for the screen that went, at the same spot, so commits nothing; a press after a look works as always.
-A button that commits nothing is not held back, except on the CoreS3, whose reset question, company question and refused screen take no tap at all within 700 ms of being drawn.
+A button that commits nothing is not held back, on every board: the CoreS3 matches the press to its button first and holds back only a button that commits (`boards/m5stack-cores3/main/touch_pick.h`).
 
 | Button | Commits | Held back |
 |---|---|---|
