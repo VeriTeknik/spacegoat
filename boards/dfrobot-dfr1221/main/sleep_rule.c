@@ -48,6 +48,8 @@ int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke) {
     else if (reading == SG_FINGER_UNKNOWN && now_ms >= s->unknown_since_ms && now_ms - s->unknown_since_ms >= SG_SLEEP_UNKNOWN_LIFT_MS) {
       s->waking = 0;
       s->lift_unheard = 1;
+      /* The silence was its lift: no reading since the light came on found a new finger, so none is left to take. */
+      s->just_lit = 0;
     }
     return 0;
   }

@@ -226,6 +226,21 @@ static void silent_controller_ends_the_waking_touch(void) {
   run(&r, 100, SG_FINGER_DOWN);
   run(&r, 100, SG_FINGER_UP);
   CHECK("silent controller: the next touch is one tap", r.taken == 1 && r.inputs[SG_RAW_TOUCH] == 1);
+  /* Rereview 11 of 37: the same with the light as the board has it, off on the dark glass and on after the waking
+   * touch. The silence ends the waking touch before any reading worked with the light on; a touch minutes later is
+   * a touch, not a second waking one. */
+  rig_init(&r);
+  sg_sleep_backlight(&r.sleep, 0);
+  go_dark(&r);
+  sg_sleep_backlight(&r.sleep, 1);
+  run(&r, 100, SG_FINGER_DOWN);
+  sg_sleep_backlight(&r.sleep, 0);
+  run(&r, 2u * SG_SLEEP_UNKNOWN_LIFT_MS, SG_FINGER_UNKNOWN);
+  CHECK("silent controller, light on: nothing taken while the waking touch lasted", r.taken == 0);
+  r.now += 3u * 60u * 1000u;
+  run(&r, 100, SG_FINGER_DOWN);
+  run(&r, 100, SG_FINGER_UP);
+  CHECK("silent controller, light on: a touch minutes later is one tap", r.taken == 1 && r.inputs[SG_RAW_TOUCH] == 1);
 }
 
 /* The other history the controller's readings cannot tell from the one above (CodeRabbit on 37, sleep_rule.c:38 and
