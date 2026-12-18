@@ -663,19 +663,42 @@ static bool held_over = false;
 
 extern "C" void sg_ui_drop_held_touch(void) { held_over = true; }
 
+/* When the press that ends in the next click began (spec/device.md 8.1: what counts is when a press began, not when
+ * it was lifted), and when the one last returned began, in milliseconds since start. */
+static int64_t began_us = 0;
+static bool began_seen = false;
+static uint64_t last_down_ms = 0;
+
+extern "C" uint64_t sg_ui_last_down_ms(void) { return last_down_ms; }
+
 extern "C" sg_touch sg_ui_poll(void) {
   M5.update();
   auto t = M5.Touch.getDetail();
+  if (t.wasPressed()) {
+    began_us = esp_timer_get_time();
+    began_seen = true;
+  }
   if (held_over) {
     /* Its release (a click) or its five seconds (a hold) answer a screen that is not there any more. */
     if (!t.isPressed()) held_over = false;
+    began_seen = false;
     return SG_TOUCH_NONE;
   }
-  if (t.wasHold()) return SG_TOUCH_HOLD;
-  if (t.wasClicked() && esp_timer_get_time() >= taps_from_us) {
-    if (inside(primary, t.x, t.y)) return SG_TOUCH_PRIMARY;
-    if (inside(secondary, t.x, t.y)) return SG_TOUCH_SECONDARY;
-    return SG_TOUCH_TAP;
+  if (t.wasHold()) {
+    began_seen = false;
+    return SG_TOUCH_HOLD;
+  }
+  if (t.wasClicked()) {
+    /* A beginning this loop did not see (it waited in a job meanwhile) is taken as now: never earlier. */
+    int64_t from = began_seen ? began_us : esp_timer_get_time();
+    began_seen = false;
+    /* A press that began before the buttons' moment is not taken, however late it was lifted. */
+    if (from >= taps_from_us) {
+      last_down_ms = (uint64_t)(from / 1000);
+      if (inside(primary, t.x, t.y)) return SG_TOUCH_PRIMARY;
+      if (inside(secondary, t.x, t.y)) return SG_TOUCH_SECONDARY;
+      return SG_TOUCH_TAP;
+    }
   }
   return SG_TOUCH_NONE;
 }

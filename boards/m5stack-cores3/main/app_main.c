@@ -298,6 +298,7 @@ static void fill_tick(sg_flow_tick *tick, sg_input input) {
   tick->net_up = sg_net_connected();
   tick->input = input;
   tick->jitter = esp_random();
+  tick->input_down_ms = input != SG_IN_NONE ? sg_ui_last_down_ms() : 0;
 }
 
 static void play_tones(unsigned tones) {
@@ -505,6 +506,7 @@ void app_main(void) {
       screen_blanked = false;
       forget_drawn();
       sg_ui_drop_held_touch();
+      sg_flow_shown_anew(&flow);
       touch = SG_TOUCH_NONE;
     } else {
       touch = sg_ui_poll();
@@ -513,7 +515,11 @@ void app_main(void) {
       /* A person at the device asked for the setup screen (5 seconds on the glass). Nothing ages behind it: the
        * setup screens are on the glass, not a status. */
       screen_until_us = 0;
+      /* The setup screen stands in front of the flow's: a reset question that stood is over, and the flow's screen is
+       * new to the person when it comes back (sg_flow_cover; spec/device.md 8.2). */
+      sg_flow_cover(&flow, 1);
       if (!run_setup(fingerprint, &lang)) join_saved_network();
+      sg_flow_cover(&flow, 0);
       forget_drawn();
       /* The flow still holds the screen it showed before the hold, and the glass holds a setup screen. This turn
        * takes no input and draws; a finger that was still down on a setup button is not an answer to anything,
@@ -528,6 +534,7 @@ void app_main(void) {
       screen_blanked = false;
       forget_drawn();
       sg_ui_drop_held_touch(); /* a finger put down on the offline screen answers nothing behind it */
+      sg_flow_shown_anew(&flow);
     }
     fill_tick(&tick, SG_IN_NONE);
     sg_flow_view_get(&flow, &tick, &view);

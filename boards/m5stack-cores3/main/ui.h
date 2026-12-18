@@ -45,6 +45,9 @@ void sg_ui_refused(void);
 /* Reads the touch panel; call often. SG_TOUCH_HOLD: the screen was held for 5 seconds. PRIMARY and SECONDARY are
  * taps on the buttons of the screen last drawn, if it has any. */
 sg_touch sg_ui_poll(void);
+/* When the press behind the tap sg_ui_poll returned last began, in milliseconds on esp_timer's clock (the flow's
+ * mono_ms): the flow's committing buttons take no press that began within their guard (spec/device.md 8.1). */
+uint64_t sg_ui_last_down_ms(void);
 /* What is on the glass was replaced under a finger that may still be on it: whatever that finger does (its release,
  * its hold) is not taken; sg_ui_poll returns nothing until the panel reports no finger at all. */
 void sg_ui_drop_held_touch(void);
