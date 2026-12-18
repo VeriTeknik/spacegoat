@@ -343,10 +343,15 @@ An input belongs to the screen the board last drew.
 If the state changed before the input arrived (the name on the screen changed, a refusal came in), the input does nothing.
 
 A button that commits something takes no press that began within 700 ms (`SG_FLOW_COMMIT_GUARD_MS`) of its screen being new on the glass.
-A screen is new when another screen was up before, when the name on the company question changed, and when it comes back after something of the board's own stood in front of it (a setup screen, a menu) or after the glass was dark.
-What counts is when the press began (a key went down, a finger came down), not when it was lifted; a board that cannot tell takes the moment the input reached it, which is never earlier.
+A screen is new when another screen was up before, when the name on the company question changed, when the items of a menu page changed (what an item does, or what it does it to: the network's state, a sender), and when it comes back after something of the board's own stood in front of it (a setup screen, a menu) or after the glass was dark, the machine's suspend included.
+On the glass means presented: the 700 ms count from the moment the new frame reached the display, not from the turn that drew it, and from the moment a screen is new until then a committing button takes no press at all, the step the board makes before it draws included (`sg_flow_presented`).
+Each board says when that moment is: Linux after the page flip it asked for has come (`sg_backend_drm_shown`; SDL and the headless runner after `lv_refr_now`), the DFR1221 after the panel has taken every buffer of the frame (`sg_panel_wait_sent`), the CoreS3 after its drawing calls return, which write to the panel directly.
+What counts is when the press began (a key went down, a finger came down), not when it was lifted.
+A board that cannot tell takes the moment the input reached it, which is never earlier: the SDL window and the headless runner always, the CoreS3 for a press whose beginning it missed while a request held its loop.
+A press whose beginning cannot be placed on the board's clock is not taken: on Linux a press begun before a suspend (the input's clock stands still while the machine sleeps, the loop's does not).
+A reading of the touch controller that failed neither lifts a finger that is down nor starts it again with a later beginning; only a controller silent for a second has let it go (the DFR1221).
 A second tap meant for the screen that went, at the same spot, so commits nothing; a press after a look works as always.
-A button that commits nothing is not held back.
+A button that commits nothing is not held back, except on the CoreS3, whose reset question, company question and refused screen take no tap at all within 700 ms of being drawn.
 
 | Button | Commits | Held back |
 |---|---|---|
