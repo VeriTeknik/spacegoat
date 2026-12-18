@@ -224,3 +224,22 @@ void sg_press_void_before(sg_press *p, uint64_t floor_ms) {
 void sg_press_spend(sg_press *p) {
   if (p->down) p->spent = 1;
 }
+
+int sg_press_clocks_turn(sg_press_clocks *c, uint64_t loop_ms, uint64_t press_now_ms) {
+  const uint64_t gap = loop_ms > press_now_ms ? loop_ms - press_now_ms : 0;
+  int slept = c->known && gap > c->gap_ms + SG_PRESS_SLEEP_SLACK_MS;
+  if (slept && press_now_ms > c->floor_ms) c->floor_ms = press_now_ms;
+  c->gap_ms = gap;
+  c->known = 1;
+  return slept;
+}
+
+int sg_press_clocks_down(const sg_press_clocks *c, uint64_t loop_ms, uint64_t press_now_ms, uint64_t down_ms, uint64_t *out) {
+  uint64_t back;
+  *out = 0;
+  if (!down_ms) return 0;
+  if (down_ms < c->floor_ms) return -1;
+  back = press_now_ms > down_ms ? press_now_ms - down_ms : 0;
+  *out = loop_ms > back ? loop_ms - back : 1;
+  return 0;
+}

@@ -58,6 +58,7 @@ static struct {
   int covered; /* what the flow was last told: something of the board's own stands in front of the status screen */
   int menu_drawn;        /* the menu page drawn last (MENU_CLOSED: none) */
   int menu_presenting;   /* that page is new and not on the glass yet (sg_app_presented): its committing items wait */
+  sg_press_clocks clocks; /* the input's clock and this one, and the last suspend between them */
   uint64_t menu_shown_ms; /* when that page was new on the glass: its committing items wait (sg_commit_too_soon) */
   char focus_company[SG_COMPANY_NAME_POINTS * 4 + 1];
   sg_screen last_screen;
@@ -939,6 +940,8 @@ static int draw_views(const sg_flow_tick *tick, int setup_on, int menu_on, int t
 }
 
 void sg_app_turn(const sg_raw_input *input) {
+  sg_raw_input dropped;
+  uint64_t press_now;
   sg_ui_frame frame;
   sg_flow_tick tick;
   sg_job job;
@@ -968,16 +971,22 @@ void sg_app_turn(const sg_raw_input *input) {
 
   memset(&tick, 0, sizeof tick);
   tick.mono_ms = monotonic_ms();
+  press_now = press_clock_ms(); /* read with it, nothing in between: a gap between the two is a suspend */
   tick.now_s = tick.mono_ms / 1000u;
   tick.wall_unix = (uint64_t)time(NULL);
   tick.clock_known = clock_known();
   tick.net_up = net_up();
   (void)entropy(&jitter, sizeof jitter);
   tick.jitter = jitter;
-  /* When the press began: the input's clock is CLOCK_MONOTONIC, this one counts a suspend as well. */
-  if (input && input->kind != SG_RAW_NONE && input->down_ms) {
-    uint64_t press_now = press_clock_ms(), back = press_now > input->down_ms ? press_now - input->down_ms : 0;
-    tick.input_down_ms = tick.mono_ms > back ? tick.mono_ms - back : 1;
+  {
+    /* When the press began: the input's clock is CLOCK_MONOTONIC, this one counts a suspend as well. A press begun
+     * before a suspend cannot be placed on this clock and is not taken; the glass, which may have been dark, is new
+     * to the person after one. */
+    if (sg_press_clocks_turn(&app.clocks, tick.mono_ms, press_now)) sg_app_shown_anew();
+    if (input && input->kind != SG_RAW_NONE && sg_press_clocks_down(&app.clocks, tick.mono_ms, press_now, input->down_ms, &tick.input_down_ms) < 0) {
+      memset(&dropped, 0, sizeof dropped);
+      input = &dropped;
+    }
   }
 
   /* A request that came back. The reply and its body stay where they are until the flow has read them. */

@@ -392,6 +392,32 @@ int main(void) {
     }
   }
 
+  /* A press timed on a clock that stands still while the machine sleeps, moved to the loop's clock, which does not. */
+  {
+    sg_press_clocks c;
+    uint64_t at;
+    memset(&c, 0, sizeof c);
+    /* The question is on the glass at 10000 on both clocks (the loop's runs 5000 ahead from boot). */
+    CHECK(!sg_press_clocks_turn(&c, 15000, 10000));
+    CHECK(!sg_press_clocks_turn(&c, 15033, 10033));
+    /* A finger on "erase" 200 ms after it appeared, lifted at 10250, and the turn comes at once: 200 ms after. */
+    CHECK(sg_press_clocks_down(&c, 15251, 10251, 10200, &at) == 0 && at == 15200);
+    CHECK(sg_commit_too_soon(15000, at));
+    /* The same finger, and the machine sleeps two seconds before the turn reads it: not taken at all. Moved by how
+     * long ago it began, it would seem to have begun 2.2 s after the question, past the guard. */
+    CHECK(sg_press_clocks_turn(&c, 17251, 10251));
+    CHECK(sg_press_clocks_down(&c, 17251, 10251, 10200, &at) == -1);
+    /* Not the next turn either, nor its release a little later: it began before the sleep. */
+    CHECK(!sg_press_clocks_turn(&c, 17284, 10284));
+    CHECK(sg_press_clocks_down(&c, 17284, 10284, 10200, &at) == -1);
+    /* A press begun after the sleep is taken, at its moment on the loop's clock. */
+    CHECK(sg_press_clocks_down(&c, 17400, 10400, 10300, &at) == 0 && at == 17300);
+    /* Not known when it began: 0. A clock read a millisecond apart is no sleep. */
+    CHECK(sg_press_clocks_down(&c, 17400, 10400, 0, &at) == 0 && at == 0);
+    CHECK(!sg_press_clocks_turn(&c, 17434, 10433));
+    CHECK(!sg_press_clocks_turn(&c, 17466, 10466));
+  }
+
   printf("%d checks, %d failed\n", checked, failed);
   return failed ? 1 : 0;
 }

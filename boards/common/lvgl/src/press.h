@@ -79,6 +79,23 @@ sg_input sg_press_meaning(sg_raw_kind kind, int has_primary, int has_secondary, 
 sg_input sg_press_view_input(sg_raw_kind kind);
 /* The device went away while it was held: nothing was pressed. */
 void sg_press_drop(sg_press *press);
+/* Two clocks a loop may have: the one the presses are timed on (on Linux CLOCK_MONOTONIC, which stands still while the
+ * machine sleeps) and its own (CLOCK_BOOTTIME, which counts the sleep). A press's beginning is moved to the loop's
+ * clock by how long ago it began, which is right unless the machine slept in between: then the press would seem to
+ * have begun after the sleep, and the guard of a committing button (spec/device.md 8.1) would count from the wrong
+ * moment. A sleep is seen as the loop's clock running ahead of the presses' by more than SG_PRESS_SLEEP_SLACK_MS. */
+#define SG_PRESS_SLEEP_SLACK_MS 20u
+typedef struct {
+  uint64_t gap_ms;   /* the loop's clock less the presses', at the last turn */
+  uint64_t floor_ms; /* on the presses' clock: a press begun before it began before a sleep, and is not taken */
+  int known;
+} sg_press_clocks;
+/* Once a turn, both clocks read together: 1 when the machine slept since the last turn. Every press begun before
+ * this moment is then not taken (sg_press_clocks_down), the one held through the sleep included. */
+int sg_press_clocks_turn(sg_press_clocks *c, uint64_t loop_ms, uint64_t press_now_ms);
+/* When a press that began at `down_ms` on the presses' clock began on the loop's: `*out`, 0 when it is not known
+ * (`down_ms` 0). 0, or -1 when it began before a sleep a turn saw: it is not taken at all. */
+int sg_press_clocks_down(const sg_press_clocks *c, uint64_t loop_ms, uint64_t press_now_ms, uint64_t down_ms, uint64_t *out);
 /* Where on a screen `size` pixels across a touch is, when the panel reported `raw` in a range that runs from `from`
  * (the screen's first pixel) to `to` (its last). `from` may be the larger of the two: a panel mounted the other
  * way round. What is outside the range is at the edge. */
