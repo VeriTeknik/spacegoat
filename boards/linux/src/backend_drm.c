@@ -106,11 +106,10 @@ static int must_wait(void) {
   return w;
 }
 
-/* Until the flip that was asked for is on the screen, for 100 ms at most. LVGL calls it before it touches a buffer
- * again (the flush-wait callback); a flip still missing when the next frame is finished ends flipping. */
-static void wait_for_flip(lv_display_t *disp) {
+/* Until the flip that was asked for is on the screen, for 100 ms at most: 1 when it is (or none was out), 0 when the
+ * wait ran out or the events could not be read. A flip still missing when the next frame is finished ends flipping. */
+static int wait_for_flip(void) {
   uint64_t until = now_ms() + FLIP_WAIT_MS;
-  (void)disp;
   while (must_wait()) {
     uint64_t now = now_ms();
     if (now >= until) {
@@ -118,10 +117,17 @@ static void wait_for_flip(lv_display_t *disp) {
         said_slow = 1;
         fprintf(stderr, "sg: a page flip took longer than %d ms\n", FLIP_WAIT_MS);
       }
-      return;
+      return 0;
     }
-    if (take_events((int)(until - now)) < 0) return;
+    if (take_events((int)(until - now)) < 0) return 0;
   }
+  return 1;
+}
+
+/* LVGL calls it before it touches a buffer again (the flush-wait callback). */
+static void flush_wait(lv_display_t *disp) {
+  (void)disp;
+  (void)wait_for_flip();
 }
 
 /* Tells a driver that copies a buffer to its panel which part changed; one that scans it out directly answers "not
@@ -302,7 +308,7 @@ lv_display_t *sg_backend_drm(void) {
   lv_display_set_draw_buffers(disp, &draw_buf[0], &draw_buf[1]);
   lv_display_set_render_mode(disp, LV_DISPLAY_RENDER_MODE_DIRECT);
   lv_display_set_flush_cb(disp, flush);
-  lv_display_set_flush_wait_cb(disp, wait_for_flip);
+  lv_display_set_flush_wait_cb(disp, flush_wait);
   fprintf(stderr, "sg: display %ux%u, two buffers\n", (unsigned)mode.hdisplay, (unsigned)mode.vdisplay);
   return disp;
 
@@ -337,12 +343,12 @@ void sg_backend_drm_redrawn(void) {
   pthread_mutex_unlock(&out_lock);
 }
 
-void sg_backend_drm_shown(void) { wait_for_flip(NULL); }
+int sg_backend_drm_shown(void) { return wait_for_flip(); }
 
 void sg_backend_drm_close(void) {
   int i;
   /* A flip on its way is let finish first (100 ms at most), so the screen is not given back under it. */
-  wait_for_flip(NULL);
+  (void)wait_for_flip();
   pthread_mutex_lock(&out_lock);
   if (out.fd < 0) {
     pthread_mutex_unlock(&out_lock);

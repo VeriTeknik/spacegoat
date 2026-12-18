@@ -757,8 +757,9 @@ void app_main(void) {
       /* A new question of the flow: on the glass now, whole, and its committing buttons wait from the moment it is
        * there (spec/device.md 8.1), not from the start of the turn that drew it. */
       lv_refr_now(NULL);
-      sg_panel_wait_sent();
-      sg_flow_presented(&app.flow, mono_ms());
+      /* Not all sent in 100 ms: not known to be on the glass. Still presenting (committing buttons refused); the
+       * next turn waits again, and the stamp is the moment the last band is known sent. */
+      if (sg_panel_wait_sent()) sg_flow_presented(&app.flow, mono_ms());
     }
     TRACE(trace_turn(mono_ms() - turn_start));
     /* A different screen is on the glass now: what was pressed before it was an answer to the one that went. */

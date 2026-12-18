@@ -134,7 +134,8 @@ lv_display_t *sg_panel_start(void) {
   return disp;
 }
 
-void sg_panel_wait_sent(void) {
+bool sg_panel_wait_sent(void) {
   const int64_t until_us = esp_timer_get_time() + 100000;
   while (sent_count != queued_count && esp_timer_get_time() < until_us) vTaskDelay(1);
+  return sent_count == queued_count;
 }

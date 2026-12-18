@@ -2,6 +2,7 @@
 /* The 360x360 round panel (ST77916 on QSPI) as an LVGL display, and its backlight. */
 #ifndef SG_PANEL_H
 #define SG_PANEL_H
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "lvgl.h"
@@ -16,6 +17,6 @@ lv_display_t *sg_panel_start(void);
 /* 0 (off) to 255. Before the first frame only remembered, and set when the frame is on the panel. */
 void sg_panel_backlight(uint8_t level);
 /* Returns once every buffer LVGL has handed to the panel has been sent to it, 100 ms at most: after lv_refr_now, the
- * frame is on the glass then. */
-void sg_panel_wait_sent(void);
+ * frame is on the glass then. True when all was sent; false when the 100 ms ran out first (not known to be there). */
+bool sg_panel_wait_sent(void);
 #endif

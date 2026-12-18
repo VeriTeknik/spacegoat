@@ -220,12 +220,17 @@ int main(int argc, char **argv) {
     lv_refr_now(disp);
     /* A new screen on the screen, not only asked for: the guard of a committing button counts from here
      * (spec/device.md 8.1), and the whole screen drawn again after a blank. Other frames are not waited for. */
-    if (unblanked || sg_app_presenting()) sg_backend_drm_shown();
-    if (unblanked) {
-      sg_input_blanked();
-      sg_app_shown_anew();
+    {
+      const int shown = !(unblanked || sg_app_presenting()) || sg_backend_drm_shown();
+      if (unblanked) {
+        sg_input_blanked();
+        sg_app_shown_anew();
+      }
+      /* Not known to be on the glass: still presenting, so its committing buttons stay refused. The screen is drawn
+       * again next turn; a flip still missing then ends flipping, and that frame is on the glass when it is copied. */
+      if (shown) sg_app_presented();
+      else lv_obj_invalidate(lv_screen_active());
     }
-    sg_app_presented();
     /* A different screen is on the glass now: what was pressed before it was an answer to the one that went. */
     if (strcmp(sg_app_screen_key(), drawn) != 0) {
       snprintf(drawn, sizeof drawn, "%s", sg_app_screen_key());
