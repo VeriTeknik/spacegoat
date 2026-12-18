@@ -1672,7 +1672,13 @@ void sg_view_forget(void) {
   sg_wipe(&dial_now, sizeof dial_now);
   sg_wipe(&dial_shown, sizeof dial_shown);
   sg_wipe(&dial_work, sizeof dial_work);
-  sg_wipe(dial.digits, sizeof dial.digits);
+  {
+    /* What the draw hook paints, the figures of the last view among it (its fill, its peak, the share and the state of
+     * each of its steps or nodes, its tones, its number): all of it, but whether the hook is on the root. */
+    const int hooked = dial.hooked;
+    sg_wipe(&dial, sizeof dial);
+    dial.hooked = hooked;
+  }
 }
 
 /* `needle` in `hay`, as bytes. */
@@ -1689,7 +1695,26 @@ static int holds(const void *hay, size_t n, const char *needle) {
 int sg_view_cache_holds(const char *needle) {
   return holds(&vd.shown, sizeof vd.shown, needle) || holds(&view_model, sizeof view_model, needle) ||
          holds(&dial_now, sizeof dial_now, needle) || holds(&dial_shown, sizeof dial_shown, needle) ||
-         holds(&dial_work, sizeof dial_work, needle) || holds(dial.digits, sizeof dial.digits, needle);
+         holds(&dial_work, sizeof dial_work, needle) || holds(&dial, sizeof dial, needle);
+}
+
+/* Whether `n` bytes at `p` are all zero. */
+static int zero(const void *p, size_t n) {
+  const unsigned char *b = p;
+  size_t i;
+  for (i = 0; i < n; i++)
+    if (b[i]) return 0;
+  return 1;
+}
+
+int sg_view_cache_empty(void) {
+  int empty;
+  const int hooked = dial.hooked;
+  dial.hooked = 0;
+  empty = zero(&vd.shown, sizeof vd.shown) && zero(&view_model, sizeof view_model) && zero(&dial_now, sizeof dial_now) &&
+          zero(&dial_shown, sizeof dial_shown) && zero(&dial_work, sizeof dial_work) && zero(&dial, sizeof dial);
+  dial.hooked = hooked;
+  return empty;
 }
 
 /* The root the dial's paint hook is on was deleted (a display gone): a new root gets the hook again. */

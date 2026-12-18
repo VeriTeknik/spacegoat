@@ -2888,6 +2888,10 @@ int main(int argc, char **argv) {
         lv_refr_now(disp);
         drawn++;
         for (n = 0; n < sizeof needles / sizeof needles[0]; n++) held += (unsigned)sg_view_cache_holds(needles[n]);
+        if (sg_view_cache_empty()) {
+          printf("THE VIEWS' MEMORY CHECK SEES NO FIGURE WHILE THE VIEW STANDS %dx%d (view %u)\n", w, h, q);
+          failures++;
+        }
         memset(&frame, 0, sizeof frame);
         frame.view = &shots[13].view;
         frame.fingerprint = FP;
@@ -2899,6 +2903,11 @@ int main(int argc, char **argv) {
             printf("THE VIEWS KEEP \"%s\" AFTER THEY WERE FORGOTTEN %dx%d (view %u)\n", needles[n], w, h, q);
             failures++;
           }
+        /* Nor its figures: the gauge's fill, a stream's peak, the steps' states and shares, the tones. */
+        if (!sg_view_cache_empty()) {
+          printf("THE VIEWS KEEP FIGURES AFTER THEY WERE FORGOTTEN %dx%d (view %u)\n", w, h, q);
+          failures++;
+        }
       }
       if (held < 3) {
         printf("THE VIEWS' MEMORY CHECK SEES NOTHING WHILE THE VIEWS STAND %dx%d: %u of the names\n", w, h, held);

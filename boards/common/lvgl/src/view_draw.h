@@ -29,6 +29,8 @@ void sg_view_draw(const sg_view *v, sg_level status_level, const char *company, 
 void sg_view_forget(void);
 /* For tests: 1 when `needle` (bytes) is in any of the copies sg_view_forget wipes. */
 int sg_view_cache_holds(const char *needle);
+/* For tests: 1 when every copy sg_view_forget wipes is all zero bytes (the figures too, which no needle finds). */
+int sg_view_cache_empty(void);
 /* Up to two lines of the board's own that stand on every view until they are set again, each whole on a line of its
  * own across the top, in the attention colour, as the board's other screens draw them: that storage is not
  * protected (a development build) and that cards from the network are on (spec/device.md, section 9.5, "every
