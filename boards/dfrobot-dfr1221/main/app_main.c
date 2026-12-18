@@ -94,6 +94,8 @@ static struct {
    * backlight was last set off. */
   sg_sleep sleep;
   bool backlight_off;
+  /* The turn's one sleep decision (sleep_decide): taken once per turn, by the turn or after it, never twice. */
+  bool sleep_decided, dark_now;
   char screen_key[SG_VIEW_ID_MAX + 16 + SG_COMPANY_NAME_POINTS * 4 + 32];
 } app;
 
@@ -503,6 +505,8 @@ static int sleep_decide(void);
 
 static void turn(const sg_raw_input *input) {
   sg_ui_frame frame;
+  /* A new turn: its sleep decision is still to be taken (sleep_decide). */
+  app.sleep_decided = false;
   sg_flow_tick tick;
   sg_job job;
   bool setup_on, setup_seen, did = input->kind != SG_RAW_NONE;
@@ -648,18 +652,20 @@ static void turn(const sg_raw_input *input) {
   snprintf(app.drawn, sizeof app.drawn, "screen %s %d", frame.menu ? "setup" : "flow", (int)app.view.screen);
 }
 
-/* The backlight as the sleep step has it: 0 dark, CONFIG_SG_BACKLIGHT_LEVEL lit; set and logged only when it changes. */
-static void apply_backlight(const char *why) {
-  bool off = sg_sleep_dark(&app.sleep) != 0;
-  if (off == app.backlight_off) return;
-  app.backlight_off = off;
-  /* What this turn drew is sent to the panel before the light comes on: the glass lights on it, not on the frame
-   * that stood when it went dark. */
-  if (!off) {
+/* The backlight as the turn's sleep decision has it: 0 dark, CONFIG_SG_BACKLIGHT_LEVEL lit; set and logged only when
+ * it changes. Lit only once the panel has taken what this turn drew (sg_backlight_step): not taken in 100 ms, the light
+ * stays off and the next turn asks again. */
+static void apply_backlight(bool dark, const char *why) {
+  int sent = 0;
+  sg_backlight_do d;
+  if (!dark && app.backlight_off) {
     lv_refr_now(NULL);
-    (void)sg_panel_wait_sent();
+    sent = sg_panel_wait_sent();
   }
-  sg_panel_backlight(off ? 0 : CONFIG_SG_BACKLIGHT_LEVEL);
+  d = sg_backlight_step(app.backlight_off, dark, sent);
+  if (d == SG_BACKLIGHT_KEEP) return;
+  app.backlight_off = d == SG_BACKLIGHT_OFF;
+  sg_panel_backlight(app.backlight_off ? 0 : CONFIG_SG_BACKLIGHT_LEVEL);
   ESP_LOGI(TAG, "screen %s", why);
 }
 
@@ -685,7 +691,7 @@ static void read_finger(bool touch_ok) {
       sg_press_drop(&app.finger);
       /* Still a reading of the glass: its lift ends a press a silence left "not found free" before the screen went
        * dark. */
-      sg_finger_swallowed(&app.silence, reading);
+      sg_finger_swallowed(&app.silence, &app.sleep, reading);
       if (woke) {
         sg_press_queue_blanked(&app.queue, now);
         sg_flow_shown_anew(&app.flow); /* the screen is new to the person again */
@@ -708,6 +714,7 @@ static void read_finger(bool touch_ok) {
  * turn returns early on a few), so a level that leaves calm lights the screen at once (plan Review Focus 2). */
 static int sleep_decide(void) {
   sg_sleep_facts facts = {0};
+  if (app.sleep_decided) return app.dark_now;
   facts.calm = app.fatal == SG_REASON_NONE && !app.setup_shown && app.view.screen == SG_SCREEN_STATUS &&
                app.view.status && app.view.status->level == SG_LEVEL_CALM;
   facts.alert_frame = app.view.flash_on;
@@ -715,11 +722,16 @@ static int sleep_decide(void) {
   facts.setup_or_menu = app.setup_shown || app.gate.wanted || app.setup.running;
   facts.confirm = app.view.screen == SG_SCREEN_CONFIRM || app.view.screen == SG_SCREEN_RESET_CONFIRM;
   sg_sleep_turn(&app.sleep, &facts, mono_ms(), SLEEP_AFTER_MS);
-  return sg_sleep_dark(&app.sleep);
+  app.sleep_decided = true;
+  app.dark_now = sg_sleep_dark(&app.sleep) != 0;
+  return app.dark_now;
 }
 
-static void sleep_turn(void) {
-  apply_backlight(sleep_decide() ? "dark: calm and untouched" : "lit: it has something to say");
+/* After the turn: the turn's decision (taken by the turn, or here when the turn returned before it), applied. */
+static bool sleep_turn(void) {
+  const bool dark = sleep_decide() != 0;
+  apply_backlight(dark, dark ? "dark: calm and untouched" : "lit: it has something to say");
+  return dark;
 }
 
 void app_main(void) {
@@ -785,9 +797,9 @@ void app_main(void) {
     input = sg_press_queue_pop(&app.queue);
     TRACE(trace_popped(queued, &input));
     turn(&input);
-    sleep_turn();
-    lv_timer_handler();
-    if (app.flow.presenting) {
+    /* Dark: nothing is sent to the panel; what is pending goes when the glass lights (apply_backlight). */
+    if (!sleep_turn()) lv_timer_handler();
+    if (app.flow.presenting && !app.dark_now) {
       /* A new question of the flow: on the glass now, whole, and its committing buttons wait from the moment it is
        * there (spec/device.md 8.1), not from the start of the turn that drew it. */
       lv_refr_now(NULL);

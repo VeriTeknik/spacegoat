@@ -8,8 +8,9 @@
  * The loop's step (sg_sleep_*) is run here as app_main.c runs it, a reading every 20 ms through the shared press
  * reading (../../common/lvgl/src/press.c), so what the person did is seen as the inputs the loop would take.
  * Build: from boards/dfrobot-dfr1221,
- *   cc -std=c11 -Wall -Wextra -Werror -I main -I ../common/lvgl/src -I ../../core/include tests/sleep_rule_test.c \
- *     main/sleep_rule.c ../common/lvgl/src/press.c -o /tmp/sleep_rule_test && /tmp/sleep_rule_test
+ *   cc -std=c11 -Wall -Wextra -Werror -I main -I ../common/lvgl/src -I ../../core/include \
+ *     -I ../../core/third_party/monocypher tests/sleep_rule_test.c main/sleep_rule.c ../common/lvgl/src/press.c, every
+ *     ../../core/src .c and ../../core/third_party/monocypher .c, -lm -o /tmp/sleep_rule_test && /tmp/sleep_rule_test
  */
 #include <stdio.h>
 #include <string.h>
@@ -71,7 +72,7 @@ static void step(rig *r, int reading, int32_t x, int32_t y) {
     if (in.kind != SG_RAW_NONE) sg_press_queue_push(&r->queue, in, r->now);
   } else {
     sg_press_drop(&r->finger);
-    sg_finger_swallowed(&r->silence, reading);
+    sg_finger_swallowed(&r->silence, &r->sleep, reading);
     if (woke) sg_press_queue_blanked(&r->queue, r->now);
   }
   in = sg_press_queue_pop(&r->queue);
@@ -272,6 +273,106 @@ static void waking_lift_ends_an_old_silence(void) {
   CHECK("old silence: the next tap is the person's, confirmed", r.taken == 2 && r.unconfirmed == 1);
 }
 
+/* Rereview 8 of 37 (Astra #13): the finger that lit the screen stays down over where "Pair again" will be; the
+ * controller goes silent for longer than a second while a status request returns the second 401, and Refused is on
+ * the glass. The same finger is read again and lifted, long after the question's guard. Its wake suppression ended
+ * on silence, so the glass was never found free: the press is unconfirmed and the real flow erases nothing. A tap
+ * after the glass was found free does. */
+static uint8_t random_byte(void *ctx) {
+  (void)ctx;
+  return 7;
+}
+static void status_401(sg_flow *f, sg_flow_tick *t) {
+  sg_flow_result res;
+  sg_status_reply reply;
+  memset(&res, 0, sizeof res);
+  memset(&reply, 0, sizeof reply);
+  reply.transport = SG_TRANSPORT_OK;
+  reply.http_status = 401;
+  res.ok = 1;
+  res.status = &reply;
+  sg_flow_done(f, SG_JOB_STATUS, &res, t);
+}
+static sg_job flow_takes(sg_flow *f, sg_flow_tick *t, const sg_raw_input *in, uint64_t now) {
+  t->mono_ms = now;
+  t->input = SG_IN_PRIMARY;
+  t->input_down_ms = in->down_ms;
+  t->input_unconfirmed = in->unconfirmed;
+  return sg_flow_step(f, t);
+}
+static void refused_during_the_outage_commits_nothing(void) {
+  static sg_flow flow;
+  sg_flow_tick t;
+  sg_flow_view v;
+  sg_flow_result clock;
+  sg_raw_input in;
+  rig r;
+  int k;
+  memset(&t, 0, sizeof t);
+  t.now_s = 1000;
+  t.wall_unix = 1796120100u;
+  t.clock_known = 1;
+  t.net_up = 1;
+  sg_flow_init(&flow, NULL, "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9", "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9", random_byte, NULL, 0);
+  rig_init(&r);
+  go_dark(&r);
+  t.mono_ms = r.now;
+  CHECK("refused in the outage: a status request out", sg_flow_step(&flow, &t) == SG_JOB_STATUS);
+  /* The finger lights the screen and stays; the controller goes silent. */
+  run(&r, 100, SG_FINGER_DOWN);
+  run(&r, 2u * SG_SLEEP_UNKNOWN_LIFT_MS, SG_FINGER_UNKNOWN);
+  /* Meanwhile the hub refuses the device twice: Refused is drawn and on the glass. */
+  t.mono_ms = r.now;
+  status_401(&flow, &t);
+  for (k = 0; k < 4 && sg_flow_step(&flow, &t) != SG_JOB_CLOCK; k++) {
+  }
+  memset(&clock, 0, sizeof clock);
+  clock.ok = 1;
+  sg_flow_done(&flow, SG_JOB_CLOCK, &clock, &t);
+  CHECK("refused in the outage: asked again", sg_flow_step(&flow, &t) == SG_JOB_STATUS);
+  status_401(&flow, &t);
+  (void)sg_flow_step(&flow, &t);
+  sg_flow_view_get(&flow, &t, &v);
+  CHECK("refused in the outage: refused on the glass", v.screen == SG_SCREEN_REFUSED);
+  sg_flow_presented(&flow, t.mono_ms);
+  /* Still silent past the guard, then the same finger is read down again and lifted. */
+  run(&r, 2u * SG_FLOW_COMMIT_GUARD_MS, SG_FINGER_UNKNOWN);
+  memset(&r.finger, 0, sizeof r.finger);
+  r.taken = r.unconfirmed = 0;
+  {
+    uint64_t now;
+    int woke = 0;
+    r.now += TURN_MS;
+    (void)sg_sleep_finger(&r.sleep, SG_FINGER_DOWN, r.now, &woke);
+    (void)sg_finger_reading(&r.finger, &r.silence, SG_FINGER_DOWN, 40, 300, r.now);
+    r.now += 100;
+    (void)sg_sleep_finger(&r.sleep, SG_FINGER_UP, r.now, &woke);
+    in = sg_finger_reading(&r.finger, &r.silence, SG_FINGER_UP, 40, 300, r.now);
+    now = r.now;
+    CHECK("refused in the outage: the same finger's lift is a touch", in.kind == SG_RAW_TOUCH);
+    CHECK("refused in the outage: and unconfirmed", in.unconfirmed);
+    CHECK("refused in the outage: it does not erase the pairing", flow_takes(&flow, &t, &in, now) == SG_JOB_NONE &&
+                                                                       !flow.want_erase_pairing);
+    /* The glass was found free by that lift: the next tap is the person's. */
+    r.now += 300;
+    (void)sg_finger_reading(&r.finger, &r.silence, SG_FINGER_DOWN, 40, 300, r.now);
+    r.now += 100;
+    in = sg_finger_reading(&r.finger, &r.silence, SG_FINGER_UP, 40, 300, r.now);
+    CHECK("refused in the outage: a later tap is confirmed", in.kind == SG_RAW_TOUCH && !in.unconfirmed);
+    CHECK("refused in the outage: and pairs again", flow_takes(&flow, &t, &in, r.now) == SG_JOB_ERASE_PAIRING);
+  }
+}
+
+/* Rereview 8 of 37 (Astra #9): the light comes on only once the panel has taken the wake frame; a frame not taken in
+ * time keeps it off and the next turn asks again; dark turns it off at once. */
+static void backlight_waits_for_the_frame(void) {
+  CHECK("backlight: dark turns it off", sg_backlight_step(0, 1, 0) == SG_BACKLIGHT_OFF);
+  CHECK("backlight: dark and off: nothing", sg_backlight_step(1, 1, 1) == SG_BACKLIGHT_KEEP);
+  CHECK("backlight: lit, but the frame not taken: stays off", sg_backlight_step(1, 0, 0) == SG_BACKLIGHT_KEEP);
+  CHECK("backlight: the next turn, taken: on", sg_backlight_step(1, 0, 1) == SG_BACKLIGHT_ON);
+  CHECK("backlight: lit and on: nothing", sg_backlight_step(0, 0, 0) == SG_BACKLIGHT_KEEP);
+}
+
 static void touch_keeps_it_lit(void) {
   rig r;
   rig_init(&r);
@@ -390,6 +491,8 @@ int main(void) {
   silent_controller_ends_the_waking_touch();
   stayed_down_through_a_fault_is_a_new_touch();
   waking_lift_ends_an_old_silence();
+  refused_during_the_outage_commits_nothing();
+  backlight_waits_for_the_frame();
   failed_reading_keeps_the_press();
   printf("sleep_rule_test: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;

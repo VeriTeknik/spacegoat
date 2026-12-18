@@ -14,6 +14,7 @@ int sg_sleep_wake_eats_touch(int was_dark) { return was_dark != 0; }
 void sg_sleep_init(sg_sleep *s, uint64_t now_ms) {
   s->dark = 0;
   s->waking = 0;
+  s->lift_unheard = 0;
   s->quiet_since_ms = now_ms;
   s->unknown = 0;
   s->unknown_since_ms = now_ms;
@@ -34,8 +35,10 @@ int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke) {
    * it. Only a controller silent for SG_SLEEP_UNKNOWN_LIFT_MS has let it go. */
   if (s->waking) {
     if (reading == SG_FINGER_UP) s->waking = 0;
-    else if (reading == SG_FINGER_UNKNOWN && now_ms >= s->unknown_since_ms && now_ms - s->unknown_since_ms >= SG_SLEEP_UNKNOWN_LIFT_MS)
+    else if (reading == SG_FINGER_UNKNOWN && now_ms >= s->unknown_since_ms && now_ms - s->unknown_since_ms >= SG_SLEEP_UNKNOWN_LIFT_MS) {
       s->waking = 0;
+      s->lift_unheard = 1;
+    }
     return 0;
   }
   if (down && sg_sleep_wake_eats_touch(s->dark)) {
@@ -55,6 +58,12 @@ void sg_sleep_turn(sg_sleep *s, const sg_sleep_facts *f, uint64_t now_ms, uint64
 }
 
 int sg_sleep_dark(const sg_sleep *s) { return s->dark; }
+
+sg_backlight_do sg_backlight_step(int light_off, int dark, int frame_sent) {
+  if (dark) return light_off ? SG_BACKLIGHT_KEEP : SG_BACKLIGHT_OFF;
+  if (!light_off) return SG_BACKLIGHT_KEEP;
+  return frame_sent ? SG_BACKLIGHT_ON : SG_BACKLIGHT_KEEP;
+}
 
 sg_raw_input sg_finger_reading(sg_press *finger, sg_touch_silence *s, int reading, int32_t x, int32_t y, uint64_t now_ms) {
   sg_raw_input none = {SG_RAW_NONE, 0, 0, 0, 0};
@@ -100,7 +109,13 @@ sg_raw_input sg_finger_tick(sg_press *finger, const sg_touch_silence *s, uint64_
   return in;
 }
 
-void sg_finger_swallowed(sg_touch_silence *s, int reading) {
+void sg_finger_swallowed(sg_touch_silence *s, sg_sleep *sl, int reading) {
+  if (sl->lift_unheard) {
+    /* The waking touch ended unheard: the finger may still be down, and what it does next commits nothing until a
+     * reading finds the glass free (sg_finger_reading). */
+    sl->lift_unheard = 0;
+    s->await_up = 1;
+  }
   if (reading == SG_FINGER_UNKNOWN) return;
   s->unknown = 0;
   if (reading == SG_FINGER_UP) s->await_up = 0;

@@ -215,7 +215,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          cc -std=c11 -Wall -Wextra -Werror -I main -I ../common/lvgl/src -I ../../core/include tests/sleep_rule_test.c main/sleep_rule.c ../common/lvgl/src/press.c -o /tmp/sleep_rule_test
+          cc -std=c11 -Wall -Wextra -Werror -I main -I ../common/lvgl/src -I ../../core/include -I ../../core/third_party/monocypher tests/sleep_rule_test.c main/sleep_rule.c ../common/lvgl/src/press.c ../../core/src/*.c ../../core/third_party/monocypher/*.c -lm -o /tmp/sleep_rule_test
           /tmp/sleep_rule_test
       - name: The setup network keeps the screen until its task closed it, a start that failed is said once, the reset waits for the task, a question takes no earlier finger, and setup ends a reset question that stood
         working-directory: boards/dfrobot-dfr1221
