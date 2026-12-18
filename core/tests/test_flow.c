@@ -971,9 +971,6 @@ static void test_a_critical_alert_closes_the_reset_question(void) {
   CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
   CHECK(view(&r).status && view(&r).status->level == SG_LEVEL_CRITICAL);
   CHECK(!r.f.want_wipe);
-  /* An input that began on the question does nothing once it has closed. */
-  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_NONE);
-  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
   /* Critical when it opened, more of it now: closed too. */
   reset_open_with_erase_waiting(&r, CRIT);
   status_answer(&r, 200, CRIT_THREE);
@@ -1012,6 +1009,61 @@ static sg_job press_begun(rig *r, sg_input input, uint64_t down_after) {
   r->t.input_down_ms = 0;
   view(r);
   return job;
+}
+
+/* The question opened from a board's own screen (a menu, setup): what the status screen showed is what stood before
+ * the cover, not a read the person never saw behind it. And a finger that went down on the question and lifts after a
+ * critical alert closed it answers nothing, not even as a tap that silences reminders. */
+static void test_a_critical_alert_behind_a_cover_still_closes_the_reset_question(void) {
+  rig r;
+  uint64_t down;
+  rig_reading(&r, CALM);
+  sg_flow_cover(&r.f, 1);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  step(&r);
+  sg_flow_ask_reset(&r.f);
+  sg_flow_cover(&r.f, 0);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_TWO); /* the same count as the read behind the menu */
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  /* Seen before the cover, the same count does not close it. */
+  rig_reading(&r, CRIT);
+  sg_flow_cover(&r.f, 1);
+  step(&r);
+  sg_flow_ask_reset(&r.f);
+  sg_flow_cover(&r.f, 0);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_TWO);
+  step(&r);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  /* A finger down on the question; the alert closes it; the finger lifts on the status screen. */
+  rig_reading(&r, CALM);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  look(&r);
+  down = r.t.mono_ms;
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  step(&r);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  look(&r);
+  r.t.input_down_ms = down;
+  r.t.input = SG_IN_TAP;
+  sg_flow_step(&r.f, &r.t);
+  r.t.input = SG_IN_NONE;
+  r.t.input_down_ms = 0;
+  CHECK(!r.f.status.muted);
+  /* A tap that began on the status screen silences them, as ever. */
+  CHECK_INT(press_begun(&r, SG_IN_TAP, 50), SG_JOB_NONE);
+  CHECK(r.f.status.muted);
 }
 
 /* spec/device.md 8.1: a committing button takes no press that began within SG_FLOW_COMMIT_GUARD_MS of its question
@@ -2754,6 +2806,7 @@ void test_flow(void) {
   test_a_board_with_its_own_menu_asks_for_the_reset_question();
   test_setup_drops_the_reset_question();
   test_a_critical_alert_closes_the_reset_question();
+  test_a_critical_alert_behind_a_cover_still_closes_the_reset_question();
   test_committing_buttons_wait_for_a_look();
   test_guard_counts_from_the_glass();
   test_status_keeps_being_read_behind_the_reset_question();

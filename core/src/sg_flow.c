@@ -342,6 +342,9 @@ static void take_input(sg_flow *f, const sg_flow_tick *t) {
     return;
   }
   if (f->shown != now_screen) return;
+  /* An input that began before the screen it ends on was new began on another one: it answers nothing here, not even
+   * a tap that would silence reminders (an input begun on the reset question that a critical alert closed, 8.2). */
+  if (t->input_down_ms && t->input_down_ms < f->shown_at_ms) return;
   /* A committing button takes no press that began within the guard of its question being put on the glass, and none
    * while a new question is not on the glass yet: handed out new (anew), or drawn but not presented (presenting). */
   /* Nor a press whose end was not seen (input_unconfirmed). */
@@ -640,8 +643,9 @@ void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
   f->anew = 0;
   f->shown = out->screen;
   /* What the status screen shows, kept while the reset question stands in front of it; any other screen of the
-   * device's own showed no level. */
-  if (out->screen == SG_SCREEN_STATUS) {
+   * device's own showed no level. Not while the board covers it: what the person saw is what stood before the cover. */
+  if (f->covered) {
+  } else if (out->screen == SG_SCREEN_STATUS) {
     f->shown_critical = f->status.body.level == SG_LEVEL_CRITICAL;
     f->shown_count = f->status.body.count;
   } else if (out->screen != SG_SCREEN_RESET_CONFIRM) {
