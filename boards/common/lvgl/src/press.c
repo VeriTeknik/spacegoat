@@ -111,6 +111,12 @@ sg_raw_input sg_press_touch_report(sg_press *finger, int down, int32_t x, int32_
 
 int sg_press_selects_by_focus(sg_raw_kind kind) { return kind == SG_RAW_SELECT || kind == SG_RAW_BUTTON_LONG; }
 
+int sg_press_focus_refuses(sg_raw_kind kind, int focus_presenting, uint64_t focus_shown_ms, uint64_t down_ms, uint64_t now_ms) {
+  if (!sg_press_selects_by_focus(kind)) return 0;
+  if (focus_presenting) return 1;
+  return (down_ms ? down_ms : now_ms) < focus_shown_ms;
+}
+
 int sg_press_board_screen_had_it(int shown_before, int on_now) { return shown_before || on_now; }
 
 sg_input sg_press_view_input(sg_raw_kind kind) {

@@ -4,7 +4,8 @@
 
 It runs `sg-display-headless` with a fresh state directory and a hub nobody answers. On the reset question the focus
 is moved to "Erase" while the frame showing it does not reach the glass ("stall": a page flip that does not come, as
-on DRM). Enter then chooses nothing; once that frame is on the glass ("present"), Enter erases (spec/device.md 8.1).
+on DRM). Enter then chooses nothing, nor does an Enter or a long press that began before that frame reached the glass
+("present"); a fresh Enter then erases (spec/device.md 8.1).
 """
 import os
 import queue
@@ -36,7 +37,7 @@ def main():
         def read():
             for raw in proc.stdout:
                 line = raw.decode(errors="replace").strip()
-                if line.startswith("screen ") or line.startswith("view "):
+                if line.startswith("screen ") or line.startswith("view ") or line == "erased":
                     events.put(line)
 
         threading.Thread(target=read, daemon=True).start()
@@ -78,15 +79,28 @@ def main():
             moved = until(lambda line: line != "screen reset-confirm", seconds=2)
             check("Enter on a focus that is not on the glass erases nothing: " + str(moved),
                   moved is None and proc.poll() is None)
-            # The frame comes: Enter now chooses what is shown, "Erase".
+            # The frame comes. An Enter, or a long press, that began before it (held, or queued while the loop
+            # waited) still chooses nothing: the glass showed the focus on "Cancel" when it began.
             say("present")
             time.sleep(0.3)
+            check("the program runs on once the frame is there", proc.poll() is None)
+            # Each began before the frame was on the glass: the Enter about 0.4 s before, the long press about 1 s before.
+            say("select-begun 700")
+            moved = until(lambda line: line != "screen reset-confirm", seconds=2)
+            check("an Enter queued from before the frame erases nothing: " + str(moved), moved is None and proc.poll() is None)
+            say("long-begun 3300")
+            moved = until(lambda line: line != "screen reset-confirm", seconds=2)
+            check("a long press held across the frame erases nothing: " + str(moved), moved is None and proc.poll() is None)
+            # A fresh Enter, begun on the frame that shows "Erase", erases at once.
+            check("still running before the fresh Enter", proc.poll() is None)
             say("select")
+            check("a fresh Enter on the focus that is on the glass erases",
+                  until(lambda line: line == "erased", seconds=10) is not None)
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 pass
-            check("Enter on the focus once it is on the glass erases", proc.poll() is not None)
+            check("the program ends cleanly after the erase: " + str(proc.poll()), proc.poll() == 0)
         finally:
             try:
                 say("quit")

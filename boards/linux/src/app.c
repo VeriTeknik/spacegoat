@@ -60,6 +60,8 @@ static struct {
   int menu_presenting;   /* that page is new and not on the glass yet (sg_app_presented): its committing items wait */
   int focus_presenting;  /* the focus moved, and the frame that shows where it is now is not on the glass yet: a
                           * selection by the focus waits for it (spec/device.md 8.1) */
+  uint64_t focus_shown_ms; /* when the last moved focus was presented: a selection by the focus begun before it is
+                            * refused (sg_press_focus_refuses) */
   uint32_t present_gen;  /* one more each time a screen or a menu page becomes new (sg_app_present_gen) */
   int flow_was_presenting;
   uint64_t flow_was_shown_at;
@@ -719,8 +721,9 @@ static void menu_input(const sg_raw_input *raw, uint64_t now_ms, uint64_t down_m
       break;
     case SG_RAW_SELECT:
     case SG_RAW_BUTTON_LONG:
-      /* The item the person sees focused, not one the focus moved to that is not on the glass yet. */
-      if (app.focus_presenting) return;
+      /* The item the person sees focused, not one the focus moved to that is not on the glass yet, nor by a press
+       * begun before it was. */
+      if (sg_press_focus_refuses(raw->kind, app.focus_presenting, app.focus_shown_ms, down_ms, now_ms)) return;
       choose = app.menu_focus;
       break;
     case SG_RAW_TOUCH: choose = sg_ui_menu_item_at(raw->x, raw->y); break;
@@ -884,7 +887,10 @@ uint32_t sg_app_present_gen(void) { return app.present_gen; }
 void sg_app_presented(void) {
   uint64_t now = monotonic_ms();
   sg_flow_presented(&app.flow, now);
-  app.focus_presenting = 0;
+  if (app.focus_presenting) {
+    app.focus_presenting = 0;
+    app.focus_shown_ms = now;
+  }
   if (app.menu_presenting) {
     app.menu_presenting = 0;
     app.menu_shown_ms = now;
@@ -898,13 +904,14 @@ const char *sg_app_screen_name(void) {
 }
 
 /* What the person did, as one of the flow's inputs, on the screen that was last drawn. */
-static sg_input to_flow_input(const sg_raw_input *raw) {
+static sg_input to_flow_input(const sg_raw_input *raw, uint64_t now_ms, uint64_t down_ms) {
   int before = app.focus_secondary;
   sg_input in;
   if (!raw || raw->kind == SG_RAW_NONE) return SG_IN_NONE;
   /* Enter chooses the button the person sees focused: not one the focus moved to while the glass still shows it on
-   * another (a page flip that has not come). Pressed again once it is shown, it is taken. */
-  if (app.focus_presenting && sg_press_selects_by_focus(raw->kind)) return SG_IN_NONE;
+   * another (a page flip that has not come), nor by a press begun before it was shown (a key held or queued since).
+   * Pressed again once it is shown, it is taken. */
+  if (sg_press_focus_refuses(raw->kind, app.focus_presenting, app.focus_shown_ms, down_ms, now_ms)) return SG_IN_NONE;
   in = sg_press_meaning(raw->kind, app.view.has_primary, app.view.has_secondary,
                         raw->kind == SG_RAW_TOUCH ? sg_ui_button_at(raw->x, raw->y) : 0, &app.focus_secondary);
   if (app.focus_secondary != before) focus_moved();
@@ -1103,9 +1110,9 @@ void sg_app_turn(const sg_raw_input *input) {
       sg_input turn = sg_press_view_input(input->kind);
       if (turn == SG_IN_PRIMARY) view_turn = 1;
       else if (turn == SG_IN_SECONDARY) view_turn = -1;
-      tick.input = turn == SG_IN_NONE && strcmp(app.view_id, SG_VIEW_STATUS_ID) == 0 ? to_flow_input(input) : SG_IN_NONE;
+      tick.input = turn == SG_IN_NONE && strcmp(app.view_id, SG_VIEW_STATUS_ID) == 0 ? to_flow_input(input, tick.mono_ms, tick.input_down_ms) : SG_IN_NONE;
     } else {
-      tick.input = to_flow_input(input);
+      tick.input = to_flow_input(input, tick.mono_ms, tick.input_down_ms);
     }
     app.setup_shown = setup_on;
   }

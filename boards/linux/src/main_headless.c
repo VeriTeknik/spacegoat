@@ -5,7 +5,8 @@
  *                       [--update-hint FILE] [--lang en] [--size WxH] [--shots DIR]
  * `--views` is the value of the configuration's `views` line (spec/device.md, section 10.5).
  * Inputs are lines on standard input, one acted on per turn: focus, select, tap, hold, touch X Y, short, long,
- * swipe left (a finger drawn from right to left), swipe right, quit.
+ * swipe left (a finger drawn from right to left), swipe right, quit; "select-begun MS" and "long-begun MS", that
+ * input begun MS milliseconds ago; "stall" and "present" (below).
  * The end of the input is not the end of the program: it runs until "quit" or a signal.
  * Standard output, when what a turn drew is not what the turn before drew: "view <id>" when it drew that view
  * ("status" or a card's id), "screen <name>" when it drew another screen (the screen's name, "status-critical" for
@@ -42,6 +43,13 @@ static uint64_t frame_sum(const uint8_t *rgb, size_t len) {
   size_t i;
   for (i = 0; i < len; i++) h = (h ^ rgb[i]) * 1099511628211ull;
   return h;
+}
+
+/* The clock of press times (CLOCK_MONOTONIC, as the app reads it). */
+static uint64_t press_clock_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
 int main(int argc, char **argv) {
@@ -102,7 +110,7 @@ int main(int argc, char **argv) {
   fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK);
 
   sg_app_start(&config);
-  int stalled = 0;
+  int stalled = 0, ago = 0;
   while (!sg_app_finished()) {
     sg_raw_input input = {SG_RAW_NONE, 0, 0, 0, 0};
     ssize_t n = input_open ? read(STDIN_FILENO, line + used, sizeof line - 1 - used) : -1;
@@ -135,6 +143,9 @@ int main(int argc, char **argv) {
       else if (strcmp(line, "swipe left") == 0) input.kind = SG_RAW_SWIPE_NEXT;
       else if (strcmp(line, "swipe right") == 0) input.kind = SG_RAW_SWIPE_PREV;
       else if (sscanf(line, "touch %d %d", &input.x, &input.y) == 2) input.kind = SG_RAW_TOUCH;
+      /* Enter, or the long press, that began `ago` ms before now (a key held, or queued while the loop waited). */
+      else if (sscanf(line, "select-begun %d", &ago) == 1 && ago >= 0) input.kind = SG_RAW_SELECT, input.down_ms = press_clock_ms() - (uint64_t)ago;
+      else if (sscanf(line, "long-begun %d", &ago) == 1 && ago >= 0) input.kind = SG_RAW_BUTTON_LONG, input.down_ms = press_clock_ms() - (uint64_t)ago;
       else if (strcmp(line, "quit") == 0) return 0;
       /* A test's stand-in for a page flip that does not come (DRM): what is drawn is not taken as on the glass until
        * "present". */
