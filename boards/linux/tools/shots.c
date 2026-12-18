@@ -944,9 +944,24 @@ static void expected_number(const sg_view *v, int lang, char *out, size_t cap) {
   if (digits > 4) out[0] = 0;
 }
 
+/* Whether a sign of the large number is drawn at `at` (in the cell's units from its top left at x, y), within a pixel:
+ * anything brighter than the dial's ground, in the ink or the view's colour. */
+static int sign_lit(const uint8_t *rgb, int w, float x, float y, float k, float ax, float ay) {
+  const int px = (int)lroundf(x + ax * k), py = (int)lroundf(y + ay * k);
+  int dx, dy;
+  for (dy = -1; dy <= 1; dy++)
+    for (dx = -1; dx <= 1; dx++) {
+      const uint8_t *p = rgb + 3 * ((py + dy) * w + px + dx);
+      if (p[0] > 110 || p[1] > 110 || p[2] > 110) return 1;
+    }
+  return 0;
+}
+
 /* The characters the large number on the screen shows, read from its pixels: each digit by its seven segments (Maylo's
- * cell, 36 by 55, 40 apart, scaled to the box), against `want`'s widths for the signs between them. 1 when every digit
- * of `want` is drawn with exactly its segments. */
+ * cell, 36 by 55, 40 apart, scaled to the box), against `want`'s widths for the signs between them, and each sign by
+ * the pixels only it lights (a full stop or a comma: its square at the foot; a percent sign: its two rings and the
+ * middle of its stroke; a plus: where its two bars cross). 1 when every digit of `want` is drawn with exactly its
+ * segments and every sign is drawn; a sign that is not is seen as '?'. */
 static int digits_drawn(const uint8_t *rgb, int w, const lv_area_t *box, const char *want, char *seen, size_t cap) {
   static const uint8_t seven_bits[10] = {0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f};
   /* The middle of each segment in the cell: top, upper right, lower right, bottom, lower left, upper left, middle. */
@@ -974,8 +989,14 @@ static int digits_drawn(const uint8_t *rgb, int w, const lv_area_t *box, const c
       }
       if (d == 10 || (char)('0' + d) != c) all = 0;
       if (o + 1 < cap) seen[o++] = d < 10 ? (char)('0' + d) : '?';
-    } else if (o + 1 < cap) {
-      seen[o++] = c;
+    } else {
+      const float y = (float)box->y1;
+      int lit;
+      if (c == '%') lit = sign_lit(rgb, w, x, y, k, 2.5f, 22.5f) && sign_lit(rgb, w, x, y, k, 21.5f, 41.5f) && sign_lit(rgb, w, x, y, k, 12, 31.5f);
+      else if (c == '+') lit = sign_lit(rgb, w, x, y, k, 15, 27.5f) && sign_lit(rgb, w, x, y, k, 15, 19.5f) && sign_lit(rgb, w, x, y, k, 7, 27.5f);
+      else lit = sign_lit(rgb, w, x, y, k, 4.5f, 52.5f);
+      if (!lit) all = 0;
+      if (o + 1 < cap) seen[o++] = lit ? c : '?';
     }
     x += (gw + 4) * k;
   }
@@ -2446,6 +2467,31 @@ static int dial_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *draw
         sg_view_forget();
         snprintf(name, sizeof name, "a decimal emphasis \"%s\"", decimals[k].line);
         failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 3, name, w, h, decimals[k].lang, drawn);
+      }
+      sg_view_set_lang(SG_LANG_EN);
+    }
+    /* Large numbers with signs in them, on shapes with no fill of their own: each sign is read from the pixels, not
+     * taken from the line (digits_drawn). */
+    {
+      static const struct {
+        int lang;
+        sg_shape_kind kind;
+        const char *line;
+      } signs[] = {
+          {SG_LANG_EN, SG_SHAPE_HORIZON, "*1.5* GB free"}, {SG_LANG_TR, SG_SHAPE_HORIZON, "*12,5* GB boş"},
+          {SG_LANG_EN, SG_SHAPE_ROW, "*+12%* this week"}, {SG_LANG_TR, SG_SHAPE_ROW, "Bu hafta *%40*"},
+      };
+      for (k = 0; k < sizeof signs / sizeof signs[0]; k++) {
+        sg_view_set_lang((sg_lang)signs[k].lang);
+        v = plain_view("quota", SG_VIEW_SERVICE, signs[k].kind, signs[k].lang);
+        if (signs[k].kind == SG_SHAPE_ROW) {
+          v.shape.count = 3;
+          v.shape.steps[0] = 1;
+        }
+        set_line(&v, signs[k].line);
+        sg_view_forget();
+        snprintf(name, sizeof name, "a large number with a sign \"%s\"", signs[k].line);
+        failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 3, name, w, h, signs[k].lang, drawn);
       }
       sg_view_set_lang(SG_LANG_EN);
     }
