@@ -58,6 +58,7 @@ static struct {
   int covered; /* what the flow was last told: something of the board's own stands in front of the status screen */
   int menu_drawn;        /* the menu page drawn last (MENU_CLOSED: none) */
   int menu_presenting;   /* that page is new and not on the glass yet (sg_app_presented): its committing items wait */
+  uint64_t menu_sig;     /* what that page offered to choose, as drawn (menu_signature) */
   sg_press_clocks clocks; /* the input's clock and this one, and the last suspend between them */
   uint64_t menu_shown_ms; /* when that page was new on the glass: its committing items wait (sg_commit_too_soon) */
   char focus_company[SG_COMPANY_NAME_POINTS * 4 + 1];
@@ -672,6 +673,26 @@ static const sg_ui_menu *menu_build(void) {
   return m;
 }
 
+/* What the menu as built last offers to choose: each item, what it does and the words it says, which name what it
+ * does it to (the network on or off, the sender removed). Another value: another page, or the same page whose items
+ * changed under the person (the network's state, the senders, the card service coming or going). */
+static uint64_t menu_signature(int page) {
+  uint64_t h = 14695981039346656037ull;
+  int i;
+  const char *p;
+#define SG_MIX(b) (h = (h ^ (uint8_t)(b)) * 1099511628211ull)
+  SG_MIX(page);
+  if (page == MENU_CLOSED) return h;
+  SG_MIX(app.menu_view.count);
+  for (i = 0; i < app.menu_view.count; i++) {
+    SG_MIX(app.menu_does[i]);
+    for (p = app.menu_view.items[i] ? app.menu_view.items[i] : ""; *p; p++) SG_MIX(*p);
+    SG_MIX(0);
+  }
+#undef SG_MIX
+  return h;
+}
+
 /* What the person did while the menu was open. Nothing of it reaches the screen flow, except the one item that
  * asks the flow for its reset question. */
 /* `down_ms`: when the press began, on the clock of now_ms (0: not known, now_ms is taken). */
@@ -696,7 +717,8 @@ static void menu_input(const sg_raw_input *raw, uint64_t now_ms, uint64_t down_m
    * (spec/device.md 8.1): the network on or off, a new sender, removing one. Going between pages, the setup network,
    * the reset question, back and close are at once. */
   if ((app.menu_does[choose] == DO_NET || app.menu_does[choose] == DO_ADD || app.menu_does[choose] == DO_REMOVE) &&
-      (app.menu_presenting || sg_commit_too_soon(app.menu_shown_ms, down_ms ? down_ms : now_ms)))
+      (app.menu_presenting || menu_signature((int)app.menu) != app.menu_sig ||
+       sg_commit_too_soon(app.menu_shown_ms, down_ms ? down_ms : now_ms)))
     return;
   switch (app.menu_does[choose]) {
     case DO_NET: cards_say(app.net_open ? "net off" : "net on"); break;
@@ -1105,10 +1127,12 @@ void sg_app_turn(const sg_raw_input *input) {
   frame.menu = setup_on ? setup_build() : menu_build();
   {
     /* A menu page that is new: its committing items take nothing until it is on the glass (sg_app_presented), and
-     * wait from then. */
+     * wait from then. So is a page whose items changed under the person (menu_signature). */
     int page = setup_on ? (int)MENU_CLOSED : (int)app.menu;
-    if (page != app.menu_drawn) app.menu_presenting = 1;
+    uint64_t sig = menu_signature(page);
+    if (page != app.menu_drawn || sig != app.menu_sig) app.menu_presenting = 1;
     app.menu_drawn = page;
+    app.menu_sig = sig;
   }
   if (draw_views(&tick, setup_on, frame.menu != NULL, view_turn)) return;
   frame.net_open = app.net_open;
