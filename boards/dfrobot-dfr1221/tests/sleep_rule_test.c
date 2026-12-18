@@ -403,6 +403,36 @@ static void touch_during_a_failed_wake_answers_nothing(void) {
   CHECK("failed wake: the next touch acts", r.taken == 1);
 }
 
+/* Rereview 10 of 37 (Astra #2): the wake retry succeeds, and a finger comes down while the panel takes the frame,
+ * before the light is on. The board polls, so it first reads that finger with the light on: still the waking touch,
+ * consumed through its lift; the next touch acts. */
+static void touch_during_the_successful_wake_wait_answers_nothing(void) {
+  rig r;
+  rig_init(&r);
+  go_dark(&r);
+  sg_sleep_backlight(&r.sleep, 1);
+  r.facts.calm = 0; /* an alert lights it by the decision */
+  step(&r, SG_FINGER_UP, 0, 0);
+  CHECK("wake wait: lit by the decision", !sg_sleep_dark(&r.sleep));
+  /* The first panel wait failed; the next turn reads the glass free, then the retry takes the frame: the finger came
+   * down during that wait, and the light comes on. */
+  step(&r, SG_FINGER_UP, 0, 0);
+  sg_sleep_backlight(&r.sleep, 0);
+  step(&r, SG_FINGER_DOWN, 100, 100);
+  run(&r, 6000, SG_FINGER_DOWN); /* held across the light coming on, past a hold */
+  step(&r, SG_FINGER_UP, 100, 100);
+  CHECK("wake wait: the finger from the dark glass answered nothing", r.taken == 0);
+  step(&r, SG_FINGER_DOWN, 100, 100);
+  step(&r, SG_FINGER_UP, 100, 100);
+  CHECK("wake wait: the next touch acts", r.taken == 1);
+  /* A light that was on already: a touch is an ordinary one. */
+  rig_init(&r);
+  sg_sleep_backlight(&r.sleep, 0);
+  step(&r, SG_FINGER_DOWN, 100, 100);
+  step(&r, SG_FINGER_UP, 100, 100);
+  CHECK("lit all along: a touch acts", r.taken == 1);
+}
+
 static void touch_keeps_it_lit(void) {
   rig r;
   rig_init(&r);
@@ -524,6 +554,7 @@ int main(void) {
   refused_during_the_outage_commits_nothing();
   backlight_waits_for_the_frame();
   touch_during_a_failed_wake_answers_nothing();
+  touch_during_the_successful_wake_wait_answers_nothing();
   failed_reading_keeps_the_press();
   printf("sleep_rule_test: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;

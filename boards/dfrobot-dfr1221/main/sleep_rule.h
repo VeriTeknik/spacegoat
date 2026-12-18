@@ -42,6 +42,8 @@ typedef struct {
   int lift_unheard;          /* the waking touch ended on silence, not on a reading that found the glass free */
   int light_off;             /* the backlight is physically off (sg_sleep_backlight): lit by the decision, it may
                               * still be off while the panel has not taken the wake frame */
+  int just_lit;              /* the light came on after the last reading that worked: a finger that reading finds
+                              * down came down while the glass was dark (the panel wait) and is the waking touch */
 } sg_sleep;
 
 /* What one reading of the touch controller said: the finger is off the glass, on it, or nothing (the reading failed:
@@ -76,6 +78,10 @@ int sg_sleep_dark(const sg_sleep *s);
  * a touch is the waking one (sg_sleep_finger) even when the turn has decided on light, so a finger that comes while a
  * wake waits for the panel (an alert that lit the screen, its frame not taken in 100 ms) answers nothing. */
 void sg_sleep_backlight(sg_sleep *s, int off);
+/* The board polls the controller: a finger that comes down while the light comes on (inside the panel wait of a
+ * successful wake) is first read with the light already on. So the first reading that works after the light came on
+ * (sg_sleep_backlight from off to on), when it finds a finger down that is not already the waking touch, makes it the
+ * waking touch: consumed through its lift like any other. */
 /* Whether a new screen drawn now can count as on the glass (sg_flow_presented): only with the light on. The one
  * successful wake (the frame taken, then the light on) presents it; a panel wait while the light is still off does
  * not. */

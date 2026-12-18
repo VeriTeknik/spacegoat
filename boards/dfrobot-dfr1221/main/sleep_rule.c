@@ -16,6 +16,7 @@ void sg_sleep_init(sg_sleep *s, uint64_t now_ms) {
   s->waking = 0;
   s->lift_unheard = 0;
   s->light_off = 0;
+  s->just_lit = 0;
   s->quiet_since_ms = now_ms;
   s->unknown = 0;
   s->unknown_since_ms = now_ms;
@@ -31,6 +32,14 @@ int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke) {
     s->unknown_since_ms = now_ms;
   }
   if (down) s->quiet_since_ms = now_ms;
+  /* The first reading that works since the light came on: a finger it finds down came down on a dark glass. */
+  if (s->just_lit && reading != SG_FINGER_UNKNOWN) {
+    s->just_lit = 0;
+    if (down && !s->waking) {
+      s->waking = 1;
+      return 0;
+    }
+  }
   /* The waking touch, until a reading finds the finger lifted; that reading is its too (its lift is no tap). A reading
    * that failed is not that one: the finger may still be down, and the next reading that works would start a press of
    * it. Only a controller silent for SG_SLEEP_UNKNOWN_LIFT_MS has let it go. */
@@ -61,7 +70,11 @@ void sg_sleep_turn(sg_sleep *s, const sg_sleep_facts *f, uint64_t now_ms, uint64
 
 int sg_sleep_dark(const sg_sleep *s) { return s->dark; }
 
-void sg_sleep_backlight(sg_sleep *s, int off) { s->light_off = off ? 1 : 0; }
+void sg_sleep_backlight(sg_sleep *s, int off) {
+  if (s->light_off && !off) s->just_lit = 1;
+  if (off) s->just_lit = 0;
+  s->light_off = off ? 1 : 0;
+}
 
 int sg_sleep_may_present(const sg_sleep *s) { return !s->dark && !s->light_off; }
 
