@@ -221,9 +221,12 @@ int main(int argc, char **argv) {
     /* A page flip given up on (backend_drm.c) that came after all: what the person saw may not be what was counted as
      * presented. Read on every turn, also while nothing waits to be presented: the screen is new again (its guard
      * starts again once it is back on the glass, and its committing buttons wait until then) and is drawn again. */
-    if (sg_backend_drm_late_flip()) {
-      sg_app_shown_anew();
-      lv_obj_invalidate(lv_screen_active());
+    /* A flip out too long is given up on here too, not only while a new screen waits: a moved focus, or a frame of a
+     * screen that stands, is drawn again and copied (and presented, should it be waited for). */
+    {
+      const int drm = sg_backend_drm_tend();
+      if (drm & SG_DRM_LATE_FLIP) sg_app_shown_anew();
+      if (drm) lv_obj_invalidate(lv_screen_active());
     }
     sg_app_turn(&input);
     /* A screen or menu page new since the last turn: presented once the first frame drawn for it, or a later one, is

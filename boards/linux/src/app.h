@@ -42,8 +42,9 @@ void sg_app_shown_anew(void);
  * page flip on DRM). The guard of a committing button, the flow's and the menu's, counts from this moment; until it,
  * a new screen's committing buttons take nothing (spec/device.md 8.1). */
 void sg_app_presented(void);
-/* 1 when what the last turn drew holds a screen or a menu page that is new, and sg_app_presented has not been called
- * for it: a board that has to wait for its frame to reach the glass waits only then. */
+/* 1 when what the last turn drew holds a screen or a menu page that is new, or a focus that moved, and
+ * sg_app_presented has not been called for it: a board that has to wait for its frame to reach the glass waits only
+ * then. While a moved focus is not presented, a selection by the focus does nothing. */
 int sg_app_presenting(void);
 /* One more each time a screen or a menu page becomes new: the first frame drawn after it changes is the one whose
  * presentation sg_app_presented waits for (DRM: by frame serial, main_drm.c). */

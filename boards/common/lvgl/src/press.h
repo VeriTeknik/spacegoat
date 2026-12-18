@@ -81,6 +81,9 @@ sg_input sg_press_view_input(sg_raw_kind kind);
  * glass the turn before (`shown_before`) or has it now (`on_now`). One that left the glass this turn (its note ran
  * out, its session ended) still had it while the finger was down: the input answers nothing on the screen that comes
  * back (spec/device.md 8.1). 1: the board's own screen's. */
+/* 1 for an input that chooses by the focus (Enter, a long press of the one button): what it chooses is where the focus
+ * is drawn, so it waits while a move of the focus is not on the glass yet. */
+int sg_press_selects_by_focus(sg_raw_kind kind);
 int sg_press_board_screen_had_it(int shown_before, int on_now);
 /* The device went away while it was held: nothing was pressed. */
 void sg_press_drop(sg_press *press);

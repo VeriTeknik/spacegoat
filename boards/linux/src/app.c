@@ -58,6 +58,8 @@ static struct {
   int covered; /* what the flow was last told: something of the board's own stands in front of the status screen */
   int menu_drawn;        /* the menu page drawn last (MENU_CLOSED: none) */
   int menu_presenting;   /* that page is new and not on the glass yet (sg_app_presented): its committing items wait */
+  int focus_presenting;  /* the focus moved, and the frame that shows where it is now is not on the glass yet: a
+                          * selection by the focus waits for it (spec/device.md 8.1) */
   uint32_t present_gen;  /* one more each time a screen or a menu page becomes new (sg_app_present_gen) */
   int flow_was_presenting;
   uint64_t flow_was_shown_at;
@@ -697,6 +699,12 @@ static uint64_t menu_signature(int page) {
   return h;
 }
 
+/* The focus moved: where it is now is on the glass only once the frame drawn next is (sg_app_presented). */
+static void focus_moved(void) {
+  app.focus_presenting = 1;
+  app.present_gen++;
+}
+
 /* What the person did while the menu was open. Nothing of it reaches the screen flow, except the one item that
  * asks the flow for its reset question. */
 /* `down_ms`: when the press began, on the clock of now_ms (0: not known, now_ms is taken). */
@@ -705,9 +713,16 @@ static void menu_input(const sg_raw_input *raw, uint64_t now_ms, uint64_t down_m
   (void)menu_build(); /* the items as they stand, so that a choice is of what is there */
   switch (raw->kind) {
     case SG_RAW_FOCUS_NEXT:
-    case SG_RAW_BUTTON_SHORT: app.menu_focus = (app.menu_focus + 1) % app.menu_view.count; break;
+    case SG_RAW_BUTTON_SHORT:
+      app.menu_focus = (app.menu_focus + 1) % app.menu_view.count;
+      focus_moved();
+      break;
     case SG_RAW_SELECT:
-    case SG_RAW_BUTTON_LONG: choose = app.menu_focus; break;
+    case SG_RAW_BUTTON_LONG:
+      /* The item the person sees focused, not one the focus moved to that is not on the glass yet. */
+      if (app.focus_presenting) return;
+      choose = app.menu_focus;
+      break;
     case SG_RAW_TOUCH: choose = sg_ui_menu_item_at(raw->x, raw->y); break;
     case SG_RAW_HOLD: menu_close(); return;
     default: break;
@@ -862,13 +877,14 @@ void sg_app_shown_anew(void) {
   app.present_gen++;
 }
 
-int sg_app_presenting(void) { return app.flow.presenting || app.menu_presenting; }
+int sg_app_presenting(void) { return app.flow.presenting || app.menu_presenting || app.focus_presenting; }
 
 uint32_t sg_app_present_gen(void) { return app.present_gen; }
 
 void sg_app_presented(void) {
   uint64_t now = monotonic_ms();
   sg_flow_presented(&app.flow, now);
+  app.focus_presenting = 0;
   if (app.menu_presenting) {
     app.menu_presenting = 0;
     app.menu_shown_ms = now;
@@ -883,9 +899,16 @@ const char *sg_app_screen_name(void) {
 
 /* What the person did, as one of the flow's inputs, on the screen that was last drawn. */
 static sg_input to_flow_input(const sg_raw_input *raw) {
+  int before = app.focus_secondary;
+  sg_input in;
   if (!raw || raw->kind == SG_RAW_NONE) return SG_IN_NONE;
-  return sg_press_meaning(raw->kind, app.view.has_primary, app.view.has_secondary,
-                          raw->kind == SG_RAW_TOUCH ? sg_ui_button_at(raw->x, raw->y) : 0, &app.focus_secondary);
+  /* Enter chooses the button the person sees focused: not one the focus moved to while the glass still shows it on
+   * another (a page flip that has not come). Pressed again once it is shown, it is taken. */
+  if (app.focus_presenting && sg_press_selects_by_focus(raw->kind)) return SG_IN_NONE;
+  in = sg_press_meaning(raw->kind, app.view.has_primary, app.view.has_secondary,
+                        raw->kind == SG_RAW_TOUCH ? sg_ui_button_at(raw->x, raw->y) : 0, &app.focus_secondary);
+  if (app.focus_secondary != before) focus_moved();
+  return in;
 }
 
 /* The flow counts its waits from the moment a job finished: the time is read again after the work. */

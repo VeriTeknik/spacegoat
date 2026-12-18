@@ -102,6 +102,7 @@ int main(int argc, char **argv) {
   fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK);
 
   sg_app_start(&config);
+  int stalled = 0;
   while (!sg_app_finished()) {
     sg_raw_input input = {SG_RAW_NONE, 0, 0, 0, 0};
     ssize_t n = input_open ? read(STDIN_FILENO, line + used, sizeof line - 1 - used) : -1;
@@ -135,13 +136,17 @@ int main(int argc, char **argv) {
       else if (strcmp(line, "swipe right") == 0) input.kind = SG_RAW_SWIPE_PREV;
       else if (sscanf(line, "touch %d %d", &input.x, &input.y) == 2) input.kind = SG_RAW_TOUCH;
       else if (strcmp(line, "quit") == 0) return 0;
+      /* A test's stand-in for a page flip that does not come (DRM): what is drawn is not taken as on the glass until
+       * "present". */
+      else if (strcmp(line, "stall") == 0) stalled = 1;
+      else if (strcmp(line, "present") == 0) stalled = 0;
       used -= (size_t)(end + 1 - line);
       memmove(line, end + 1, used);
     }
     sg_app_turn(&input);
     lv_timer_handler();
     lv_refr_now(disp);
-    sg_app_presented();
+    if (!stalled) sg_app_presented();
     if (strcmp(drawn, sg_app_drawn()) != 0) {
       snprintf(drawn, sizeof drawn, "%s", sg_app_drawn());
       printf("%s\n", drawn);

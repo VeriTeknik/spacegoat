@@ -420,6 +420,12 @@ int main(void) {
 
   /* Rereview 8 of 37: an input in the turn the board's own screen leaves the glass is that screen's. */
   CHECK(sg_press_board_screen_had_it(1, 0));
+  /* Enter and the one button's long press choose by the focus; nothing else does. */
+  CHECK(sg_press_selects_by_focus(SG_RAW_SELECT));
+  CHECK(sg_press_selects_by_focus(SG_RAW_BUTTON_LONG));
+  CHECK(!sg_press_selects_by_focus(SG_RAW_TOUCH));
+  CHECK(!sg_press_selects_by_focus(SG_RAW_FOCUS_NEXT));
+  CHECK(!sg_press_selects_by_focus(SG_RAW_TAP));
   CHECK(sg_press_board_screen_had_it(0, 1));
   CHECK(sg_press_board_screen_had_it(1, 1));
   CHECK(!sg_press_board_screen_had_it(0, 0));

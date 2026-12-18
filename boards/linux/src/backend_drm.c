@@ -375,6 +375,18 @@ static int flip_out(void) {
   return o;
 }
 
+/* Gives up on a flip out for FLIP_LOST_MS (sg_flip_lost). Under the lock. 1 when it did. */
+static int give_up_if_lost(void) {
+  int copying_before;
+  if (out.fd < 0 || out.flip.pending < 0 || now_ms() - flip_asked_ms < FLIP_LOST_MS) return 0;
+  copying_before = out.flip.copying;
+  sg_flip_lost(&out.flip);
+  /* Said once: a frame finished meanwhile may have ended flipping already (flush). */
+  if (!copying_before)
+    fprintf(stderr, "sg: a page flip was not seen in %d ms; finished frames are copied onto the screen from now on\n", FLIP_LOST_MS);
+  return 1;
+}
+
 int sg_backend_drm_presented(uint64_t want) {
   int p;
   uint64_t until = now_ms() + FLIP_WAIT_MS;
@@ -389,29 +401,24 @@ int sg_backend_drm_presented(uint64_t want) {
   pthread_mutex_lock(&out_lock);
   /* A flip whose event never came: given up on, so a frame drawn again is copied and presents the screen. Its
    * answer is -1 below: that frame must be drawn. */
-  if (out.fd >= 0 && out.flip.pending >= 0 && now_ms() - flip_asked_ms >= FLIP_LOST_MS) {
-    const int copying_before = out.flip.copying;
-    sg_flip_lost(&out.flip);
-    /* Said once: a frame finished meanwhile may have ended flipping already (flush). */
-    if (!copying_before)
-      fprintf(stderr, "sg: a page flip was not seen in %d ms; finished frames are copied onto the screen from now on\n", FLIP_LOST_MS);
-  }
+  (void)give_up_if_lost();
   /* No screen: nothing to wait for. */
   p = out.fd < 0 ? 1 : sg_flip_presented(&out.flip, want);
   pthread_mutex_unlock(&out_lock);
   return p;
 }
 
-int sg_backend_drm_late_flip(void) {
-  int r;
+int sg_backend_drm_tend(void) {
+  int r = 0;
   if (out.fd < 0) return 0;
   /* Everything the kernel has queued, none of it waited for. */
   while (take_events(0) > 0) {
   }
   pthread_mutex_lock(&out_lock);
-  r = sg_flip_take_revoked(&out.flip);
+  if (sg_flip_take_revoked(&out.flip)) r |= SG_DRM_LATE_FLIP;
+  if (give_up_if_lost()) r |= SG_DRM_GAVE_UP;
   pthread_mutex_unlock(&out_lock);
-  if (r) fprintf(stderr, "sg: a page flip given up on came after all; the screen is drawn again\n");
+  if (r & SG_DRM_LATE_FLIP) fprintf(stderr, "sg: a page flip given up on came after all; the screen is drawn again\n");
   return r;
 }
 

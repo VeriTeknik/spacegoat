@@ -326,6 +326,9 @@ jobs:
       - name: The menu in front of the reset question ends it, and closing the menu brings back the device's own screen
         working-directory: boards/linux
         run: python3 tests/menu_reset_app_test.py build
+      - name: Enter chooses the focused button only once the frame that shows the focus is on the glass
+        working-directory: boards/linux
+        run: python3 tests/focus_presented_app_test.py build
       - name: A menu whose items change under the person takes no committing press within the guard
         working-directory: boards/linux
         run: python3 tests/menu_change_app_test.py build
