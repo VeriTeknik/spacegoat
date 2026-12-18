@@ -130,6 +130,13 @@ jobs:
           set -eu
           cc -Wall -Wextra -Werror -I ../esp-common/sg_esp tests/wifi_pair_test.c ../esp-common/sg_esp/wifi_pair.c -o /tmp/wifi_pair_test
           /tmp/wifi_pair_test
+      - name: Only a button that commits waits out its screen's guard; cancel is taken at once
+        working-directory: boards/m5stack-cores3
+        shell: bash
+        run: |
+          set -eu
+          cc -Wall -Wextra -Werror -I main -I ../common -I ../../core/include tests/touch_pick_test.c -o /tmp/touch_pick_test
+          /tmp/touch_pick_test
       - name: Storage erases an unreadable partition and on reset, and a build that keeps NVS never does
         working-directory: boards/esp-common/sg_esp
         shell: bash
