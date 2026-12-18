@@ -267,6 +267,61 @@ int main(void) {
     CHECK(sg_flip_presented(&f, want) == 1 && f.pending == -1);
   }
 
+  /* Re-review 8 of 37: after a flip was given up on, it may still put the other buffer on the glass at any moment.
+   * A frame drawn on the buffer on the glass is not on the glass until it is in the other buffer too (SG_SHOW_SYNC),
+   * in either order of the buffers; and when the flip comes after all, even on a question that stands still with no
+   * frame drawn since, the presentation is taken back once (sg_flip_take_revoked). */
+  {
+    int order;
+    for (order = 0; order < 2; order++) {
+      const int a = order, b = 1 - order; /* `a` on the glass, the lost flip to `b` */
+      uint64_t want;
+      sg_flip_init(&f, a);
+      /* A frame flipped to `b`; its event does not come in time. */
+      CHECK(sg_flip_frame(&f, b) == SG_SHOW_FLIP);
+      want = f.serial;
+      CHECK(sg_flip_asked(&f, b, 1) == SG_SHOW_FLIPPED);
+      sg_flip_lost(&f);
+      CHECK(f.late == b && f.shown == a);
+      CHECK(sg_flip_presented(&f, want) == -1);
+      /* Drawn again on `a`, the buffer on the glass: not presented by the drawing alone. */
+      CHECK(sg_flip_frame(&f, a) == SG_SHOW_SYNC);
+      CHECK(sg_flip_presented(&f, want) == -1);
+      /* Once it is in `b` as well, it is on the glass whichever buffer shows. */
+      sg_flip_copied(&f);
+      CHECK(sg_flip_presented(&f, want) == 1);
+      CHECK(sg_flip_take_revoked(&f) == 0);
+      /* The question stands still: no frame is drawn. The lost flip comes after all. */
+      sg_flip_arrived(&f, b);
+      CHECK(f.shown == b && f.late == -1);
+      CHECK(sg_flip_take_revoked(&f) == 1);
+      CHECK(sg_flip_take_revoked(&f) == 0);
+      CHECK(sg_flip_presented(&f, want) == -1);
+      /* Drawn again: no flip can come any more, so a frame on the glass's own buffer is on the glass. */
+      CHECK(sg_flip_frame(&f, b) == SG_SHOW_ALREADY);
+      CHECK(sg_flip_presented(&f, want) == 1);
+    }
+    /* A copy onto the buffer on the glass leaves the frame in both: presented, and taken back when the flip comes. */
+    sg_flip_init(&f, 0);
+    CHECK(sg_flip_frame(&f, 1) == SG_SHOW_FLIP);
+    CHECK(sg_flip_asked(&f, 1, 1) == SG_SHOW_FLIPPED);
+    sg_flip_lost(&f);
+    CHECK(sg_flip_frame(&f, 1) == SG_SHOW_COPY);
+    sg_flip_copied(&f);
+    CHECK(sg_flip_presented(&f, f.serial) == 1);
+    sg_flip_arrived(&f, 1);
+    CHECK(sg_flip_take_revoked(&f) == 1);
+    /* Blanked meanwhile: nothing was presented, nothing is taken back. */
+    sg_flip_init(&f, 0);
+    CHECK(sg_flip_frame(&f, 1) == SG_SHOW_FLIP);
+    CHECK(sg_flip_asked(&f, 1, 1) == SG_SHOW_FLIPPED);
+    sg_flip_lost(&f);
+    sg_flip_blanked(&f);
+    sg_flip_arrived(&f, 1);
+    CHECK(sg_flip_take_revoked(&f) == 0);
+    CHECK(f.late == -1);
+  }
+
   printf("%d checks, %d failed\n", checked, failed);
   return failed ? 1 : 0;
 }

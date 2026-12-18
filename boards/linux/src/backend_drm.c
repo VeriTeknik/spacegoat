@@ -49,7 +49,7 @@ typedef struct {
   int clip_count, clip_all;
 } drm_out;
 
-static drm_out out = {-1, 0, 0, 0, {{0, 0, NULL}, {0, 0, NULL}}, 0, NULL, {1, -1, 0, 0, 0, 0, 0, 0}, {{0, 0, 0, 0}}, 0, 0};
+static drm_out out = {-1, 0, 0, 0, {{0, 0, NULL}, {0, 0, NULL}}, 0, NULL, {1, -1, 0, 0, 0, 0, 0, 0, -1, 0}, {{0, 0, 0, 0}}, 0, 0};
 /* The buffers are blanked from a second thread and drawn, shown and given back from the first: never both at once.
  * Only the wait for a flip is outside the lock, so a blank never waits for the screen. */
 static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -204,6 +204,14 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
     copy_frame(done, out.flip.shown, all);
     sg_flip_copied(&out.flip);
     tell_changed(out.flip.shown, all);
+  } else if (show == SG_SHOW_SYNC) {
+    /* Drawn on the screen itself while a flip given up on may still put the other buffer there: the frame goes into
+     * that buffer too, whole, so that it is on the screen whichever buffer shows. */
+    const int other = out.flip.late;
+    copy_frame(done, other, 1);
+    sg_flip_copied(&out.flip);
+    tell_changed(done, 0);
+    tell_changed(other, 1);
   } else {
     /* The finished buffer is on the screen, or soon will be. */
     tell_changed(done, 0);
@@ -382,13 +390,29 @@ int sg_backend_drm_presented(uint64_t want) {
   /* A flip whose event never came: given up on, so a frame drawn again is copied and presents the screen. Its
    * answer is -1 below: that frame must be drawn. */
   if (out.fd >= 0 && out.flip.pending >= 0 && now_ms() - flip_asked_ms >= FLIP_LOST_MS) {
+    const int copying_before = out.flip.copying;
     sg_flip_lost(&out.flip);
-    fprintf(stderr, "sg: a page flip was not seen in %d ms; finished frames are copied onto the screen from now on\n", FLIP_LOST_MS);
+    /* Said once: a frame finished meanwhile may have ended flipping already (flush). */
+    if (!copying_before)
+      fprintf(stderr, "sg: a page flip was not seen in %d ms; finished frames are copied onto the screen from now on\n", FLIP_LOST_MS);
   }
   /* No screen: nothing to wait for. */
   p = out.fd < 0 ? 1 : sg_flip_presented(&out.flip, want);
   pthread_mutex_unlock(&out_lock);
   return p;
+}
+
+int sg_backend_drm_late_flip(void) {
+  int r;
+  if (out.fd < 0) return 0;
+  /* Everything the kernel has queued, none of it waited for. */
+  while (take_events(0) > 0) {
+  }
+  pthread_mutex_lock(&out_lock);
+  r = sg_flip_take_revoked(&out.flip);
+  pthread_mutex_unlock(&out_lock);
+  if (r) fprintf(stderr, "sg: a page flip given up on came after all; the screen is drawn again\n");
+  return r;
 }
 
 void sg_backend_drm_close(void) {

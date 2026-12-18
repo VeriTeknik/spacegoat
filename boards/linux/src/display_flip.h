@@ -23,6 +23,8 @@ typedef enum {
   SG_SHOW_FLIPPED, /* the flip was asked for: nothing more to do now */
   SG_SHOW_COPY,    /* copy the finished frame onto the buffer on the glass */
   SG_SHOW_ALREADY, /* the finished buffer is the one on the glass */
+  SG_SHOW_SYNC,    /* the finished buffer is the one on the glass, and a flip given up on may still put the other
+                    * there: copy the whole frame onto that other buffer too, then sg_flip_copied */
   SG_SHOW_DROP     /* a frame begun before a blank: not shown, and both buffers made black again */
 } sg_show;
 
@@ -35,6 +37,8 @@ typedef struct {
   uint64_t serial;         /* the serial of the frame finished last; 0 before the first */
   uint64_t pending_serial; /* the serial of the frame the flip out shows (pending >= 0) */
   uint64_t glass;          /* the serial of the latest frame known to be on the glass; 0 when none is */
+  int late;    /* the buffer of a flip given up on (sg_flip_lost) whose event has not come, or -1 */
+  int revoked; /* that flip came after all: what the glass shows was not known (sg_flip_take_revoked) */
 } sg_flip;
 
 void sg_flip_init(sg_flip *f, int shown);
@@ -46,10 +50,16 @@ sg_show sg_flip_asked(sg_flip *f, int done, int ok);
 void sg_flip_arrived(sg_flip *f, int buffer);
 /* The flip out has not been seen for so long (backend_drm.c, FLIP_LOST_MS) that the kernel is taken never to send its
  * event: flipping ends, as when a flip is refused, and the next frame is copied onto the buffer on the glass, whole.
- * Until then nothing could present a new screen, and the questions waiting on it could not be answered. Should the
- * flip come after all (sg_flip_arrived), the glass holds a buffer whose content is not known: no frame counts as on
- * it until the next copy. Nothing when no flip is out. */
+ * Until then nothing could present a new screen, and the questions waiting on it could not be answered.
+ * The flip may still come, and put the other buffer on the glass at any moment: until its event is read, a frame
+ * drawn on the buffer on the glass is copied onto the other one as well (SG_SHOW_SYNC), so that the frame counted as
+ * on the glass is there whichever buffer shows. Should the flip come after all (sg_flip_arrived), what the glass
+ * showed meanwhile is not known: no frame counts as on it until the next one is finished, and the presentation the
+ * program took from it is taken back (sg_flip_take_revoked). Nothing when no flip is out. */
 void sg_flip_lost(sg_flip *f);
+/* 1 once after a flip given up on came after all (not while blanked): a screen presented before may not have been on
+ * the glass as it was counted, so it is new again, drawn again, and its guard starts again. */
+int sg_flip_take_revoked(sg_flip *f);
 /* Whether drawing must wait for a flip before it touches a buffer. */
 int sg_flip_must_wait(const sg_flip *f);
 /* The whole frame, or only what was drawn, was copied onto the buffer on the glass. */

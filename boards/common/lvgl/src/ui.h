@@ -148,4 +148,9 @@ uint64_t sg_backend_drm_next_frame(void);
 /* Whether frame `want` or a later one is on the glass, after waiting for a flip that is out (100 ms at most): 1 it
  * is; 0 not yet, a flip that is out shows one; -1 not, and the screen must be drawn again (display_flip.h). */
 int sg_backend_drm_presented(uint64_t want);
+/* Reads what the kernel has to say, without waiting: called on every turn, also while nothing waits to be presented, so
+ * that a flip given up on that comes after all is seen on a screen that stands still. 1 when such a flip came: what was
+ * counted as presented may not have been on the glass, so the screen is new again and drawn again (display_flip.h,
+ * sg_flip_take_revoked); otherwise 0. */
+int sg_backend_drm_late_flip(void);
 #endif
