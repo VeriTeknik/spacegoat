@@ -80,10 +80,10 @@ static void load_identity(sg_identity *id) {
   if (stored != 32 && stored != SG_STORE_ABSENT) halt(SG_T_STORAGE_FAULT);
   if (stored == SG_STORE_ABSENT) {
     uint8_t check[33];
-    /* A new key is a new device: what belonged to an earlier pairing goes first, so that a power cut between the
-     * steps cannot leave an old device id beside a new key. */
-    if (sg_store_erase(SG_KEY_CONFIRMED) != ESP_OK || sg_store_erase(SG_KEY_DEVICE_ID) != ESP_OK ||
-        sg_store_erase(SG_KEY_CODE) != ESP_OK) halt(SG_T_STORAGE_FAULT);
+    /* A new key is a new device: what belonged to the last owner goes first, its saved network included, so that a
+     * power cut between the steps cannot leave an old device id beside a new key, and a reset cut short after its key
+     * went is finished before the network is used. */
+    if (sg_store_forget_owner() != ESP_OK) halt(SG_T_STORAGE_FAULT);
     esp_fill_random(seed, 32);
     if (sg_store_set(SG_KEY_SEED, seed, 32) != ESP_OK || sg_store_get(SG_KEY_SEED, check, sizeof check) != 32 ||
         memcmp(seed, check, 32) != 0) {

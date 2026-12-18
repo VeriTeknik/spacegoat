@@ -202,9 +202,8 @@ The development device is Uğur's (the author of Maylo Quota Dial), and its own 
 - Storage is not encrypted: flash encryption and NVS encryption are both off, so the device key's seed and the saved network's password are plain text in flash, readable by anyone with a USB cable (see "Memory").
 - This board takes no cards (spec/device.md section 9.3): it runs no second program to take them from senders, and its views are the status and the hub's.
 - One network is saved; the setup form replaces it.
-- The reset and storage-fault texts are still worded for the Linux board, because the shared screen layer (`boards/common/lvgl/src/ui.c`) uses `SG_T_RESET_BODY_HOST` and `SG_T_STORAGE_FAULT_HOST`.
-  The reset confirmation says the key and the pairing are erased, and does not say that the saved network goes too.
-  The storage fault asks the reader to check a storage directory and its owner, which this board does not have.
+- The storage-fault text is still worded for the Linux board, because the shared screen layer (`boards/common/lvgl/src/ui.c`) uses `SG_T_STORAGE_FAULT_HOST`: it asks the reader to check a storage directory and its owner, which this board does not have.
+  The reset question names what goes, the saved network included (`sg_ui_set_reset_erases_network`).
 - There is no software update: the product table has two application slots for it, but the contract's `esp-app` updater is not written.
 - Tones (spec/device.md section 7.6): on the test card (17-18.12.2026) the ready tone played at start (`SG_DEV_BOOT_TONE`) was not heard, with GPIO48 driven high and, in a second build, driven low.
   Until that changes, the tones need an external speaker, or are silent on this board.

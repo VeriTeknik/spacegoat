@@ -258,9 +258,9 @@ static bool load_identity(void) {
    * would turn a passing storage error into a different device. */
   if (stored != 32 && stored != SG_STORE_ABSENT) return false;
   if (stored == SG_STORE_ABSENT) {
-    /* A new key is a new device: what belonged to an earlier pairing goes first. */
-    if (sg_store_erase(SG_KEY_CONFIRMED) != ESP_OK || sg_store_erase(SG_KEY_DEVICE_ID) != ESP_OK ||
-        sg_store_erase(SG_KEY_CODE) != ESP_OK) return false;
+    /* A new key is a new device: what belonged to the last owner goes first, its saved network included (a reset
+     * cut short after its key went is finished here, before the network is used). */
+    if (sg_store_forget_owner() != ESP_OK) return false;
     esp_fill_random(seed, 32);
     if (sg_store_set(SG_KEY_SEED, seed, 32) != ESP_OK || sg_store_get(SG_KEY_SEED, check, sizeof check) != 32 ||
         memcmp(seed, check, 32) != 0) {
@@ -698,6 +698,8 @@ void app_main(void) {
   /* The screens stand in the circle and leave what they do not draw transparent: beneath them the bottom layer is the
    * round screen's ground, dark, or text on the glass's undefined pixels would be unreadable. */
   sg_ui_set_round(1);
+  /* "Erase everything" takes the saved network with it (sg_store_wipe): the question says so. */
+  sg_ui_set_reset_erases_network(1);
   if (sg_ui_create(disp, sg_font_ttf, sg_font_ttf_len) != 0) {
     ESP_LOGE(TAG, "the screen layer cannot be made (fonts)");
     abort();

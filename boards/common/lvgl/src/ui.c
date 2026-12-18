@@ -95,6 +95,9 @@ void sg_ui_set_round(int round) { round_display = round != 0; }
 
 int sg_ui_is_round(void) { return round_display; }
 
+static int reset_erases_network;
+void sg_ui_set_reset_erases_network(int on) { reset_erases_network = on != 0; }
+
 /* Whether a point of the screen is inside the round display's circle, on its edge included. In halves of a pixel,
  * so that a centre between two pixels is exact. */
 static int in_circle(int32_t x, int32_t y) {
@@ -388,7 +391,7 @@ static void describe(const sg_ui_frame *fr, model *m) {
       break;
     case SG_SCREEN_RESET_CONFIRM:
       put(m->title, sg_text_of(lang, SG_T_RESET_TITLE));
-      put(m->body[0], sg_text_of(lang, SG_T_RESET_BODY_HOST));
+      put(m->body[0], sg_text_of(lang, reset_erases_network ? SG_T_RESET_BODY : SG_T_RESET_BODY_HOST));
       m->body_dim[0] = 1;
       put(m->primary, sg_text_of(lang, SG_T_RESET_NO));
       put(m->secondary, sg_text_of(lang, SG_T_RESET_YES));

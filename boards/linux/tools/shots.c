@@ -2886,6 +2886,8 @@ int main(int argc, char **argv) {
     round_now = sizes[k][2];
     rgb_now = rgb;
     sg_ui_set_round(round_now);
+    /* The round display is the DFR1221's, whose reset also erases its saved network, and says so. */
+    sg_ui_set_reset_erases_network(round_now);
     if (!rgb || !disp || sg_ui_create(disp, ttf, ttf_len) != 0) { fprintf(stderr, "cannot make a %dx%d display\n", w, h); return 2; }
     if (round_now) {
       /* As a round board's screen: only what changed is drawn again, so that an area marked in the wrong place shows. */
@@ -3167,6 +3169,7 @@ int main(int argc, char **argv) {
   }
   round_now = 0;
   sg_ui_set_round(0);
+  sg_ui_set_reset_erases_network(0);
   {
     /* The check itself is checked: something added to a full screen that cannot fit must be reported. */
     uint8_t *rgb = calloc(320 * 240, 3);

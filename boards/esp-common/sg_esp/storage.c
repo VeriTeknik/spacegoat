@@ -106,3 +106,17 @@ esp_err_t sg_store_wipe(void) {
   return nvs_flash_init();
 #endif
 }
+
+esp_err_t sg_store_forget_owner(void) {
+  static const sg_store_key keys[] = {
+#if !defined(CONFIG_SG_DEV_KEEP_NVS)
+      SG_KEY_WIFI, SG_KEY_SSID, SG_KEY_WIFI_PASS,
+#endif
+      SG_KEY_CONFIRMED, SG_KEY_DEVICE_ID, SG_KEY_CODE};
+  size_t i;
+  for (i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+    esp_err_t err = sg_store_erase(keys[i]);
+    if (err != ESP_OK) return err;
+  }
+  return ESP_OK;
+}

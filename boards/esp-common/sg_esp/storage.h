@@ -33,4 +33,11 @@ esp_err_t sg_store_erase(sg_store_key key);
  * the next start, as a new device, finishes it. The device restarts as a new one. With CONFIG_SG_DEV_KEEP_NVS nothing
  * is touched and ESP_ERR_NOT_ALLOWED returned. */
 esp_err_t sg_store_wipe(void);
+/* What a device without a key must not keep from whoever had it before, erased before a new key is made: the saved
+ * network first (both forms), then the confirmation, the device id and the pairing code. A reset cut short after its
+ * key went (sg_store_wipe) is finished by this at the next start, before the saved network can be used: the next
+ * owner never gets the device on the last owner's network. The first error stops it and is returned; the next start
+ * tries again, because the key is still absent. With CONFIG_SG_DEV_KEEP_NVS (which never resets) the saved network
+ * is kept, and only the pairing values go. */
+esp_err_t sg_store_forget_owner(void);
 #endif

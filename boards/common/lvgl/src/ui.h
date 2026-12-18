@@ -53,6 +53,10 @@ typedef struct {
  * beneath them on LVGL's bottom layer. */
 void sg_ui_set_round(int round);
 int sg_ui_is_round(void);
+/* Whether "erase everything" also erases the network the device saved for itself: the reset question then says so
+ * (SG_T_RESET_BODY, the DFR1221); otherwise it names the key and the pairing (SG_T_RESET_BODY_HOST: Linux, whose
+ * network is the machine's). */
+void sg_ui_set_reset_erases_network(int on);
 /* `ttf` must stay valid for as long as the display does. Returns 0, or -1 when the font cannot be used. */
 int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len);
 /* Builds the screen again only when something on it changed. */
