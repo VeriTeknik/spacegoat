@@ -1187,7 +1187,8 @@ static void mark_text(const sg_view *v, char *out, size_t cap) {
 }
 
 /* 1 when the emphasis is only part of a number: a digit, or a comma or a full stop with a digit beyond it, touches it
- * on either side ("*%15*,5", "1,*5%*", "*1*5"). */
+ * on either side ("*%15*,5", "1,*5%*", "*1*5"), or a sign of it left outside: a minus, a plus or a percent sign
+ * before it, a percent sign after it ("-*5* °C", "%*40*", "*12*% used"). */
 static int mark_inside_number(const sg_view *v) {
   size_t i, a = 0, b = 0;
   unsigned cp = 0;
@@ -1201,6 +1202,8 @@ static int mark_inside_number(const sg_view *v) {
     }
   }
   if (!v->mark_len || b <= a) return 0;
+  if (a && (l[a - 1] == '-' || l[a - 1] == '+' || l[a - 1] == '%')) return 1;
+  if (l[b] == '%') return 1;
 #define DIGIT(c) ((c) >= '0' && (c) <= '9')
   if (a && (DIGIT(l[a - 1]) || ((l[a - 1] == ',' || l[a - 1] == '.') && a > 1 && DIGIT(l[a - 2])))) return 1;
   if (DIGIT(l[b]) || ((l[b] == ',' || l[b] == '.') && DIGIT(l[b + 1]))) return 1;
@@ -1260,7 +1263,8 @@ static int sign_lit(const uint8_t *rgb, int w, float x, float y, float k, float 
 
 /* The characters the large number on the screen shows, read from its pixels: each digit by its seven segments (Maylo's
  * cell, 36 by 55, 40 apart, scaled to the box), against `want`'s widths for the signs between them, and each sign by
- * the pixels only it lights (a full stop or a comma: its square at the foot; a percent sign: its two rings and the
+ * the pixels only it lights (a full stop: its square at the foot and nothing above; a comma: its higher square and its
+ * tail to the foot; a percent sign: its two rings and the
  * middle of its stroke; a plus: where its two bars cross). 1 when every digit of `want` is drawn with exactly its
  * segments and every sign is drawn; a sign that is not is seen as '?'. */
 static int digits_drawn(const uint8_t *rgb, int w, const lv_area_t *box, const char *want, char *seen, size_t cap) {
@@ -1295,7 +1299,10 @@ static int digits_drawn(const uint8_t *rgb, int w, const lv_area_t *box, const c
       int lit;
       if (c == '%') lit = sign_lit(rgb, w, x, y, k, 2.5f, 22.5f) && sign_lit(rgb, w, x, y, k, 21.5f, 41.5f) && sign_lit(rgb, w, x, y, k, 12, 31.5f);
       else if (c == '+') lit = sign_lit(rgb, w, x, y, k, 15, 27.5f) && sign_lit(rgb, w, x, y, k, 15, 19.5f) && sign_lit(rgb, w, x, y, k, 7, 27.5f);
-      else lit = sign_lit(rgb, w, x, y, k, 4.5f, 52.5f);
+      /* A full stop is a square at the foot and nothing above it; a comma has its square higher, and a tail to the
+       * foot: the two are told apart. */
+      else if (c == ',') lit = sign_lit(rgb, w, x, y, k, 4.5f, 45.5f) && sign_lit(rgb, w, x, y, k, 4.5f, 53.0f);
+      else lit = sign_lit(rgb, w, x, y, k, 4.5f, 52.5f) && !sign_lit(rgb, w, x, y, k, 4.5f, 45.5f);
       if (!lit) all = 0;
       if (o + 1 < cap) seen[o++] = lit ? c : '?';
     }
@@ -2781,6 +2788,7 @@ static int dial_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *draw
       } signs[] = {
           {SG_LANG_EN, SG_SHAPE_HORIZON, "*1.5* GB free"}, {SG_LANG_TR, SG_SHAPE_HORIZON, "*12,5* GB boş"},
           {SG_LANG_EN, SG_SHAPE_ROW, "*+12%* this week"}, {SG_LANG_TR, SG_SHAPE_ROW, "Bu hafta *%40*"},
+          {SG_LANG_EN, SG_SHAPE_HORIZON, "*+5* \xC2\xB0" "C outside"}, {SG_LANG_EN, SG_SHAPE_HORIZON, "*12%* used"},
       };
       for (k = 0; k < sizeof signs / sizeof signs[0]; k++) {
         sg_view_set_lang((sg_lang)signs[k].lang);
@@ -2808,6 +2816,9 @@ static int dial_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *draw
           {SG_LANG_EN, SG_SHAPE_HORIZON, "1.*5* GB free"},  {SG_LANG_EN, SG_SHAPE_ROW, "*1*5 steps done"},
           {SG_LANG_TR, SG_SHAPE_ROW, "*%15*,5 bitti"},      {SG_LANG_EN, SG_SHAPE_SPHERE, "*15*.5 GB free"},
           {SG_LANG_EN, SG_SHAPE_SPHERE, "15.5 GB free"},    {SG_LANG_TR, SG_SHAPE_SPHERE, "15,5 GB boş"},
+          /* A sign of the number left outside the emphasis: the digits stay in the sentence. */
+          {SG_LANG_EN, SG_SHAPE_HORIZON, "-*5* \xC2\xB0" "C outside"}, {SG_LANG_EN, SG_SHAPE_HORIZON, "*12*% used"},
+          {SG_LANG_TR, SG_SHAPE_ROW, "Bu hafta %*40*"},     {SG_LANG_EN, SG_SHAPE_ROW, "+*12* this week"},
       };
       for (k = 0; k < sizeof parts / sizeof parts[0]; k++) {
         sg_view_set_lang((sg_lang)parts[k].lang);

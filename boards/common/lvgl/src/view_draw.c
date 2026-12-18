@@ -1348,6 +1348,10 @@ static void number_paint(lv_event_t *e) {
     } else if (c == '+') {
       seg(layer, x + 4 * k, y + 25 * k, 22, S, k, dial.accent);
       seg(layer, x + 12.5f * k, y + 16.5f * k, S, 22, k, dial.accent);
+    } else if (c == ',') {
+      /* A comma, not a full stop: its square higher, and a tail from it down to the foot ("12,5" in Turkish). */
+      seg(layer, x + 2 * k, y + 43 * k, S, S, k, DIAL_INK);
+      seg(layer, x + 3 * k, y + 47 * k, 3, 8, k, DIAL_INK);
     } else {
       seg(layer, x + 2 * k, y + 50 * k, S, S, k, DIAL_INK);
     }
@@ -1444,12 +1448,16 @@ static int rest_ok(const text_model *m) {
 }
 
 /* 1 when the emphasised part of the line is only part of a number: a digit, or a comma or a full stop with a digit
- * beyond it, touches it on either side ("*15*.5", "1.*5*", "*1*5"). Such a part is never the large number: a large
- * "15" over "15.5 GB free" says what the line does not. */
+ * beyond it, touches it on either side ("*15*.5", "1.*5*", "*1*5"), or a sign of the number does, left outside the
+ * emphasis: a minus or a plus before it, a percent sign before it (Turkish) or after it ("-*5* °C", "%*40*",
+ * "*12*% used"). Such a part is never the large number: a large "15" over "15.5 GB free", or "5" over "-5 °C", says
+ * what the line does not. An emphasis that holds its sign ("*+5* °C", "*12%* used") is the whole number. */
 static int mark_in_number(const text_model *m) {
   const size_t a = byte_of(m->line, m->mark_start), b = byte_of(m->line, (unsigned)m->mark_start + m->mark_len);
   const char *l = m->line;
 #define DIGIT(c) ((c) >= '0' && (c) <= '9')
+  if (a && (l[a - 1] == '-' || l[a - 1] == '+' || l[a - 1] == '%')) return 1;
+  if (l[b] == '%') return 1;
   if (a && (DIGIT(l[a - 1]) || ((l[a - 1] == ',' || l[a - 1] == '.') && a > 1 && DIGIT(l[a - 2])))) return 1;
   if (DIGIT(l[b]) || ((l[b] == ',' || l[b] == '.') && DIGIT(l[b + 1]))) return 1;
 #undef DIGIT
