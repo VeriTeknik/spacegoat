@@ -806,7 +806,7 @@ static void build(const model *m, int density) {
       lv_obj_set_style_pad_row(list, px(density ? 2 : 3), 0);
     }
     for (i = 0; i < m->menu_count; i++) {
-      ui.items[i] = button(list, "choice", m->menu_items[i], density || list != root ? small : body, COLOR_BUTTON, i == m->menu_focus);
+      ui.items[i] = button(list, "choice", m->menu_items[i], density || (round_display && list != root) ? small : body, COLOR_BUTTON, i == m->menu_focus);
       if (round_display && list != root) {
         lv_obj_set_width(ui.items[i], 1);
         lv_obj_set_flex_grow(ui.items[i], 1);

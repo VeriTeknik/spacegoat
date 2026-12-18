@@ -2720,6 +2720,21 @@ int main(int argc, char **argv) {
           failures += whole_checks(disp, what, w, h);
           failures += pixel_checks(disp, rgb, what, w, h);
           failures += letter_checks(what, s->name, w, h);
+          /* A rectangular menu's choices are in the letters a menu's choices take there: the text letters, or at a
+           * denser step the small letters of that step. Never the usual step's small letters, which only the round
+           * layout's two choices side by side take. */
+          if (s->menu && !round_now) {
+            lv_obj_t *choice[SG_UI_MENU_ITEMS];
+            unsigned c, n = labels_named("choice", choice, SG_UI_MENU_ITEMS);
+            for (c = 0; c < n && c < SG_UI_MENU_ITEMS; c++) {
+              const lv_font_t *f = lv_obj_get_style_text_font(choice[c], 0);
+              if (f != sg_ui_font(0, SG_UI_FONT_TEXT) && f != sg_ui_font(1, SG_UI_FONT_SMALL)) {
+                printf("A MENU'S CHOICES ARE NOT IN A MENU'S LETTERS %dx%d %s\n", w, h, what);
+                failures++;
+                break;
+              }
+            }
+          }
         }
         /* What must be whole is whole: the item line always ends in its time, the code and the fingerprint are
          * never cut, and a letter the font does not have is a question mark, not an empty box. */
