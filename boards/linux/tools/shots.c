@@ -925,7 +925,9 @@ static void expected_number(const sg_view *v, int lang, char *out, size_t cap) {
     return;
   }
   if (v->shape.kind == SG_SHAPE_BODIES || v->shape.kind == SG_SHAPE_CONSTELLATION) return;
-  mark_text(v, mark, sizeof mark);
+  /* An emphasis that is only part of a number is not the number. */
+  if (mark_inside_number(v)) mark[0] = 0;
+  else mark_text(v, mark, sizeof mark);
   for (i = 0; mark[i]; i++) {
     const char c = mark[i];
     if (c >= '0' && c <= '9') digits++;
@@ -942,6 +944,8 @@ static void expected_number(const sg_view *v, int lang, char *out, size_t cap) {
   for (o = 0, digits = 0; v->line[i] >= '0' && v->line[i] <= '9' && o + 1 < cap; i++, digits++) out[o++] = v->line[i];
   out[o] = 0;
   if (digits > 4) out[0] = 0;
+  /* A whole number only: "15" of "15.5" is not one. */
+  if ((v->line[i] == '.' || v->line[i] == ',') && v->line[i + 1] >= '0' && v->line[i + 1] <= '9') out[0] = 0;
 }
 
 /* Whether a sign of the large number is drawn at `at` (in the cell's units from its top left at x, y), within a pixel:
@@ -2492,6 +2496,34 @@ static int dial_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *draw
         sg_view_forget();
         snprintf(name, sizeof name, "a large number with a sign \"%s\"", signs[k].line);
         failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 3, name, w, h, signs[k].lang, drawn);
+      }
+      sg_view_set_lang(SG_LANG_EN);
+    }
+    /* On shapes with no fill of their own, an emphasis that is only part of a number is no large number: a large
+     * "15" over "15.5 GB free" says something the line does not. The same for a sphere's first number. */
+    {
+      static const struct {
+        int lang;
+        sg_shape_kind kind;
+        const char *line;
+      } parts[] = {
+          {SG_LANG_EN, SG_SHAPE_HORIZON, "*15*.5 GB free"}, {SG_LANG_TR, SG_SHAPE_HORIZON, "*15*,5 GB boş"},
+          {SG_LANG_EN, SG_SHAPE_HORIZON, "1.*5* GB free"},  {SG_LANG_EN, SG_SHAPE_ROW, "*1*5 steps done"},
+          {SG_LANG_TR, SG_SHAPE_ROW, "*%15*,5 bitti"},      {SG_LANG_EN, SG_SHAPE_SPHERE, "*15*.5 GB free"},
+          {SG_LANG_EN, SG_SHAPE_SPHERE, "15.5 GB free"},    {SG_LANG_TR, SG_SHAPE_SPHERE, "15,5 GB boş"},
+      };
+      for (k = 0; k < sizeof parts / sizeof parts[0]; k++) {
+        sg_view_set_lang((sg_lang)parts[k].lang);
+        v = plain_view("quota", SG_VIEW_SERVICE, parts[k].kind, parts[k].lang);
+        if (parts[k].kind == SG_SHAPE_ROW) {
+          v.shape.count = 3;
+          v.shape.steps[0] = 1;
+        }
+        set_line(&v, parts[k].line);
+        if (!strchr(parts[k].line, '*')) v.mark_start = v.mark_len = 0;
+        sg_view_forget();
+        snprintf(name, sizeof name, "part of a number \"%s\"", parts[k].line);
+        failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 3, name, w, h, parts[k].lang, drawn);
       }
       sg_view_set_lang(SG_LANG_EN);
     }

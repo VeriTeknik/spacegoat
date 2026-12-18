@@ -1443,6 +1443,19 @@ static int rest_ok(const text_model *m) {
   return !after || after == ' ' || after == ',' || after == '.';
 }
 
+/* 1 when the emphasised part of the line is only part of a number: a digit, or a comma or a full stop with a digit
+ * beyond it, touches it on either side ("*15*.5", "1.*5*", "*1*5"). Such a part is never the large number: a large
+ * "15" over "15.5 GB free" says what the line does not. */
+static int mark_in_number(const text_model *m) {
+  const size_t a = byte_of(m->line, m->mark_start), b = byte_of(m->line, (unsigned)m->mark_start + m->mark_len);
+  const char *l = m->line;
+#define DIGIT(c) ((c) >= '0' && (c) <= '9')
+  if (a && (DIGIT(l[a - 1]) || ((l[a - 1] == ',' || l[a - 1] == '.') && a > 1 && DIGIT(l[a - 2])))) return 1;
+  if (DIGIT(l[b]) || ((l[b] == ',' || l[b] == '.') && DIGIT(l[b + 1]))) return 1;
+#undef DIGIT
+  return 0;
+}
+
 /* The figures on one line, "7 watched / 7 reachable", or `more`: whichever fits on one line of `font` within `w`
  * (figures first); 0 when neither does. */
 static int one_small_line(const text_model *m, const lv_font_t *font, int32_t w, char *out, size_t cap) {
@@ -1777,7 +1790,7 @@ static void build_dial(const text_model *m, const sg_view *v, int density) {
     memcpy(part, m->line + a, b - a);
     part[b - a] = 0;
     if (drawable_number(part, found, sizeof dial_work.found)) {
-      if (!have_number) {
+      if (!have_number && !mark_in_number(m)) {
         snprintf(number, sizeof dial_work.number, "%s", found);
         have_number = 1;
         rest_is_line = 1;
@@ -1798,6 +1811,8 @@ static void build_dial(const text_model *m, const sg_view *v, int density) {
     while (m->line[j] && !(m->line[j] >= '0' && m->line[j] <= '9')) j++;
     while (m->line[j] >= '0' && m->line[j] <= '9' && k + 1 < sizeof dial_work.number) number[k++] = m->line[j++];
     number[k] = 0;
+    /* A whole number only: "15" of "15.5" is not one. */
+    if ((m->line[j] == '.' || m->line[j] == ',') && m->line[j + 1] >= '0' && m->line[j + 1] <= '9') number[k = 0] = 0;
     if (k && k <= 4) {
       have_number = 1;
       rest_is_line = 1;
