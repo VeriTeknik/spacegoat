@@ -86,8 +86,8 @@ sg_input sg_press_view_input(sg_raw_kind kind);
 int sg_press_selects_by_focus(sg_raw_kind kind);
 /* 1 when a selection by the focus (sg_press_selects_by_focus) is refused: the focus moved and its frame is not on the
  * glass yet (`focus_presenting`), or the press began (`down_ms`, the loop's clock; 0 not known: `now_ms`) before the
- * moment the last moved focus was presented (`focus_shown_ms`): a key held, or queued, from when the glass still
- * showed the focus elsewhere. Any other input, a touch on a button included, is never refused here. */
+ * moment the last moved focus was presented (`focus_shown_ms`), or in that same millisecond: a key held, or queued,
+ * from when the glass still showed the focus elsewhere. Any other input, a touch on a button included, is never refused here. */
 int sg_press_focus_refuses(sg_raw_kind kind, int focus_presenting, uint64_t focus_shown_ms, uint64_t down_ms, uint64_t now_ms);
 int sg_press_board_screen_had_it(int shown_before, int on_now);
 /* The device went away while it was held: nothing was pressed. */

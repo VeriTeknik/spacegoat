@@ -430,7 +430,11 @@ int main(void) {
   CHECK(sg_press_focus_refuses(SG_RAW_SELECT, 1, 0, 0, 5000));
   CHECK(sg_press_focus_refuses(SG_RAW_SELECT, 0, 5000, 4999, 6000));
   CHECK(sg_press_focus_refuses(SG_RAW_BUTTON_LONG, 0, 5000, 3000, 6000));
-  CHECK(!sg_press_focus_refuses(SG_RAW_SELECT, 0, 5000, 5000, 6000));
+  /* Rereview 11 of 37: begun in the millisecond the frame was presented (5000.1 down, 5000.8 shown) may be before it. */
+  CHECK(sg_press_focus_refuses(SG_RAW_SELECT, 0, 5000, 5000, 6000));
+  CHECK(sg_press_focus_refuses(SG_RAW_BUTTON_LONG, 0, 5000, 5000, 6000));
+  CHECK(!sg_press_focus_refuses(SG_RAW_SELECT, 0, 5000, 5001, 6000));
+  CHECK(!sg_press_focus_refuses(SG_RAW_BUTTON_LONG, 0, 5000, 5001, 6000));
   CHECK(!sg_press_focus_refuses(SG_RAW_SELECT, 0, 5000, 0, 6000));
   CHECK(!sg_press_focus_refuses(SG_RAW_TOUCH, 1, 5000, 3000, 6000));
   CHECK(sg_press_board_screen_had_it(0, 1));

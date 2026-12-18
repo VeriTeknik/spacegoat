@@ -114,7 +114,10 @@ int sg_press_selects_by_focus(sg_raw_kind kind) { return kind == SG_RAW_SELECT |
 int sg_press_focus_refuses(sg_raw_kind kind, int focus_presenting, uint64_t focus_shown_ms, uint64_t down_ms, uint64_t now_ms) {
   if (!sg_press_selects_by_focus(kind)) return 0;
   if (focus_presenting) return 1;
-  return (down_ms ? down_ms : now_ms) < focus_shown_ms;
+  /* Both are whole milliseconds: a press begun in the millisecond the frame went to the glass may have begun before it,
+   * so it is refused too (pressing again chooses). Not known when it began: now, which is after it. */
+  if (down_ms) return down_ms <= focus_shown_ms;
+  return now_ms < focus_shown_ms;
 }
 
 int sg_press_board_screen_had_it(int shown_before, int on_now) { return shown_before || on_now; }
