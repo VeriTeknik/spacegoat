@@ -501,7 +501,7 @@ static void turn(const sg_raw_input *input) {
   sg_ui_frame frame;
   sg_flow_tick tick;
   sg_job job;
-  bool setup_on, did = input->kind != SG_RAW_NONE;
+  bool setup_on, setup_seen, did = input->kind != SG_RAW_NONE;
   int view_turn = 0; /* 1: the next view, -1: the previous one */
 
   memset(&frame, 0, sizeof frame);
@@ -528,6 +528,7 @@ static void turn(const sg_raw_input *input) {
   }
 
   setup_on = setup_has_screen(tick.mono_ms);
+  setup_seen = setup_on;
   if (app.fatal != SG_REASON_NONE) {
     /* The setup session stopped on a fault this turn: the flow is not stepped again. */
     draw_halt(&frame);
@@ -554,7 +555,7 @@ static void turn(const sg_raw_input *input) {
     TRACE(trace_route(input, app.view.screen != SG_SCREEN_HALT ? "hold: setup asked for" : "hold: nothing (stopped)", 0, -1));
     if (app.view.screen != SG_SCREEN_HALT) {
       sg_setup_gate_hold(&app.gate, &app.setup, tick.mono_ms);
-      setup_on = sg_setup_gate_on(&app.gate, &app.setup);
+      setup_on = setup_seen = sg_setup_gate_on(&app.gate, &app.setup);
     }
     tick.input = SG_IN_NONE;
   } else if (did && app.view_id[0]) {
@@ -569,6 +570,9 @@ static void turn(const sg_raw_input *input) {
     tick.input = to_flow_input(input);
     TRACE(if (did) trace_route(input, tick.input != SG_IN_NONE ? "flow" : "flow: nothing", 0, -1));
   }
+  /* The setup network took the screen: a reset question that stood before it is over, so that "Cancel" leads back to
+   * the device's own screen and not to "erase" (turn_rule.h). Before the reset chosen on the setup screen is asked. */
+  sg_turn_setup_took_screen(&app.flow, app.setup_shown, setup_seen);
   /* The reset chosen on the setup screen: asked once the setup network is off the screen (its task has ended). The
    * answer is the person's, on the flow's own question; an erase goes through the flow's job, which a build that
    * keeps NVS refuses. */

@@ -69,8 +69,10 @@ target_include_directories(sg_ui PUBLIC ${SG_LVGL_LAYER}/src src ${ROOT}/boards/
 target_link_libraries(sg_ui PUBLIC sg_core lvgl)
 target_compile_options(sg_ui PRIVATE -Wall -Wextra -Werror -Wshadow)
 
-# The round board's own setup screen (boards/dfrobot-dfr1221/main/setup_menu.c) is drawn as that board builds it.
-add_executable(shots tools/shots.c ${ROOT}/boards/dfrobot-dfr1221/main/setup_menu.c)
+# The round board's own setup screen (boards/dfrobot-dfr1221/main/setup_menu.c) is drawn as that board builds it, and
+# what its loop does when the setup network takes the screen (turn_rule.c) is run on the real flow.
+add_executable(shots tools/shots.c ${ROOT}/boards/dfrobot-dfr1221/main/setup_menu.c ${ROOT}/boards/dfrobot-dfr1221/main/turn_rule.c
+                     ${SG_LVGL_LAYER}/src/press.c)
 target_include_directories(shots PRIVATE ${ROOT}/boards/dfrobot-dfr1221/main ${ROOT}/boards/esp-common/sg_esp
   ${ROOT}/boards/esp-common/sg_esp/tests/stubs)
 target_link_libraries(shots sg_ui)

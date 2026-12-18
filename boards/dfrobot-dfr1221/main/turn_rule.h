@@ -103,4 +103,10 @@ int sg_question_is_new(sg_screen before, const char *before_company, sg_screen n
  * after the setup network. The finger came down before that screen whatever its time says (a reading and the turn's
  * tick can fall in the same millisecond), so it is spent: its release and its hold answer nothing. */
 void sg_turn_spend_finger(sg_press *finger);
+/* The setup network took the screen this turn (`seen`, at any moment of the turn: a session can be chosen closed in
+ * the turn it came up) and was not on it the turn before (`shown_before`): a reset question that stood is over
+ * (sg_flow_drop_reset). Leaving setup goes back to the device's own screen, never to "erase": a tap on the setup
+ * screen's "Cancel" and a second one at the same spot cannot meet the erase button. The setup screen's own "Reset"
+ * still asks the question, after the session has closed (sg_setup_gate_take_reset). */
+void sg_turn_setup_took_screen(sg_flow *flow, bool shown_before, bool seen);
 #endif

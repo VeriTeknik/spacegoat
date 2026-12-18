@@ -9,10 +9,13 @@
  *   - the reset chosen on the setup screen is asked of the flow once, after the task ended (finding 2);
  *   - a session that ended on a fault stops the turn (finding 10);
  *   - a finger that came down before a question appeared answers nothing on it (finding 1), through the shared press
- *     reading (../../common/lvgl/src/press.c).
+ *     reading (../../common/lvgl/src/press.c);
+ *   - the setup network taking the screen ends a reset question that stood: "Cancel" leads back to the device's own
+ *     screen, never to "erase" (second re-review), on the real flow (../../core).
  * Build: from boards/dfrobot-dfr1221,
  *   cc -std=c11 -Wall -Wextra -Werror -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs \
- *     -I ../common/lvgl/src -I ../../core/include tests/turn_rule_test.c main/turn_rule.c ../common/lvgl/src/press.c \
+ *     -I ../common/lvgl/src -I ../../core/include -I ../../core/third_party/monocypher tests/turn_rule_test.c \
+ *     main/turn_rule.c ../common/lvgl/src/press.c, every ../../core/src .c and ../../core/third_party/monocypher .c, -lm \
  *     -o /tmp/turn_rule_test && /tmp/turn_rule_test
  */
 #include <stdio.h>
@@ -44,13 +47,36 @@ typedef struct {
   bool close_refused; /* sg_setup_net_close refuses (a network is being tried) */
   unsigned starts, closes, resets, faults, flow_steps;
   bool on;
+  bool worker_busy;  /* a request to the hub is out: the start waits */
+  bool shown;        /* the setup screen was on the glass the turn before (app.setup_shown) */
+  sg_flow flow;      /* the real flow, behind the setup screen */
+  sg_flow_tick t;
 } rig;
+
+static uint8_t random_byte(void *ctx) {
+  (void)ctx;
+  return 7;
+}
 
 static void rig_init(rig *r, bool have_saved) {
   memset(r, 0, sizeof *r);
   r->now = 1000;
   r->start_ok = true;
   sg_setup_gate_init(&r->gate, have_saved, r->now);
+  /* A paired device whose company is confirmed. */
+  sg_flow_init(&r->flow, NULL, "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9", "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9", random_byte, NULL, 0);
+  r->t.now_s = 1000;
+  r->t.wall_unix = 1796120100u;
+  r->t.clock_known = 1;
+  r->t.net_up = 1;
+}
+
+/* What the flow puts on the glass now. */
+static sg_screen flow_screen(rig *r) {
+  sg_flow_view v;
+  r->t.mono_ms = r->now;
+  sg_flow_view_get(&r->flow, &r->t, &v);
+  return v.screen;
 }
 
 /* sg_setup_net_start, as setup_net.c does it: a new session that is opening, or one that ends at once as UNAVAILABLE
@@ -74,23 +100,30 @@ static bool fake_start(rig *r) {
  * app_main.c. */
 static void turn(rig *r, int item) {
   int said;
+  bool seen;
   r->now += TURN_MS;
   said = sg_setup_gate_read(&r->gate, &r->st, false, r->now);
   if (said == SG_SETUP_READ_FAULT) {
     r->faults++;
     return; /* the turn stops before the flow */
   }
-  if (sg_setup_gate_may_start(&r->gate, &r->st, false, false, r->now)) {
+  if (sg_setup_gate_may_start(&r->gate, &r->st, r->worker_busy, false, r->now)) {
     bool ok = fake_start(r);
     sg_setup_gate_started(&r->gate, ok, &r->st, r->now);
   }
   r->on = sg_setup_gate_on(&r->gate, &r->st);
+  seen = r->on;
   if (r->on && item >= 0 && sg_setup_gate_choose(&r->gate, &r->st, item) == SG_SETUP_DO_CLOSE_SESSION) {
     r->closes++;
     if (r->close_refused) sg_setup_gate_refused(&r->gate);
   }
   r->on = sg_setup_gate_on(&r->gate, &r->st);
-  if (!r->on && sg_setup_gate_take_reset(&r->gate, &r->st)) r->resets++;
+  sg_turn_setup_took_screen(&r->flow, r->shown, seen);
+  if (!r->on && sg_setup_gate_take_reset(&r->gate, &r->st)) {
+    r->resets++;
+    sg_flow_ask_reset(&r->flow);
+  }
+  r->shown = r->on;
   if (!r->on) r->flow_steps++;
 }
 
@@ -324,6 +357,58 @@ static void question_takes_no_earlier_finger(void) {
   CHECK("question: a finger that came down on it answers", in.kind == SG_RAW_TOUCH);
 }
 
+/* ---- second re-review: the reset question, the hold, "Cancel" ---- */
+
+/* The reset question stands; a hold asks for the setup network (app_main.c: the gate's hold); the setup screen's
+ * `item` is touched, before the session started (a request to the hub holds the start back) or on the open session.
+ * What the flow shows once the setup network is off the screen. */
+static sg_screen after_setup(int item, bool before_start) {
+  rig r;
+  unsigned i;
+  rig_init(&r, true);
+  turn(&r, -1);
+  sg_flow_ask_reset(&r.flow);
+  CHECK("reset question: on the glass before the hold", flow_screen(&r) == SG_SCREEN_RESET_CONFIRM);
+  r.worker_busy = before_start;
+  sg_setup_gate_hold(&r.gate, &r.st, r.now);
+  if (before_start) {
+    turn(&r, item);
+    CHECK("before start: nothing was started", r.starts == 0 && r.closes == 0);
+  } else {
+    turn(&r, -1);
+    r.st.phase = SG_SETUP_NET_OPEN;
+    turn(&r, -1);
+    turn(&r, item);
+    CHECK("open session: closed", r.closes == 1);
+    task_ends(&r, SG_SETUP_NET_CLOSED);
+  }
+  for (i = 0; i < 5; i++) turn(&r, -1);
+  CHECK("setup: off the screen", !r.on);
+  return flow_screen(&r);
+}
+
+static void setup_ends_the_reset_question(void) {
+  unsigned k;
+  for (k = 0; k < 2; k++) {
+    CHECK(k ? "cancel on the open session: back to the device's screen, not to erase" : "cancel before start: back to the device's screen, not to erase",
+          after_setup(SG_SETUP_ITEM_CANCEL, k == 0) != SG_SCREEN_RESET_CONFIRM);
+    CHECK(k ? "reset on the open session: the question is asked" : "reset before start: the question is asked",
+          after_setup(SG_SETUP_ITEM_RESET, k == 0) == SG_SCREEN_RESET_CONFIRM);
+  }
+  /* The rule itself: only the turn the setup network comes up. */
+  {
+    rig r;
+    rig_init(&r, true);
+    sg_flow_ask_reset(&r.flow);
+    sg_turn_setup_took_screen(&r.flow, true, true);
+    CHECK("rule: setup already on the glass ends nothing", flow_screen(&r) == SG_SCREEN_RESET_CONFIRM);
+    sg_turn_setup_took_screen(&r.flow, false, false);
+    CHECK("rule: no setup ends nothing", flow_screen(&r) == SG_SCREEN_RESET_CONFIRM);
+    sg_turn_setup_took_screen(&r.flow, false, true);
+    CHECK("rule: setup coming up ends it", flow_screen(&r) != SG_SCREEN_RESET_CONFIRM);
+  }
+}
+
 int main(void) {
   start_failure_said_once();
   start_failure_dismissed();
@@ -334,6 +419,7 @@ int main(void) {
   fault_stops_the_turn();
   saved_network_wait();
   question_takes_no_earlier_finger();
+  setup_ends_the_reset_question();
   printf("turn_rule_test: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

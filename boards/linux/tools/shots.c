@@ -12,9 +12,17 @@
 
 #include "lvgl_log.h"
 #include "setup_menu.h"
+#include "turn_rule.h"
 #include "sg_status_view.h"
 #include "ui.h"
 #include "view_draw.h"
+
+/* A paired device, for the flow the setup check runs (the round board's loop, turn_rule.c). */
+#define DEVICE_ID "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9"
+static uint8_t flow_byte(void *ctx) {
+  (void)ctx;
+  return 7;
+}
 
 #define FP "1234-5678-9ABC-DEF0"
 #define NOW 1796116530u
@@ -767,7 +775,7 @@ static int round_device_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, c
       /* 5: open again after a network that could not be joined, its longest first line. */
       static const char *const kinds[6] = {"no-network", "setup", "setup-opening", "setup-closing", "setup-unavailable", "setup-failed"};
       const int open = k == 1 || k == 5;
-      lv_area_t reset_box = {0, 0, -1, -1};
+      lv_area_t reset_box = {0, 0, -1, -1}, cancel_box = {0, 0, -1, -1};
       unsigned choices;
       memset(&view, 0, sizeof view);
       view.screen = k ? SG_SCREEN_PAIRING : SG_SCREEN_NO_NETWORK;
@@ -826,6 +834,9 @@ static int round_device_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, c
         for (i = 0; i < 2; i++) snprintf(said[i], sizeof said[i], "%s", lv_label_get_text(item[i]));
         /* The whole of what a touch takes for "Reset": its button, not only its label. */
         lv_obj_get_coords(lv_obj_get_parent(item[strcmp(said[1], sg_text_of((sg_lang)lang, SG_T_SETUP_RESET)) == 0 ? 1 : 0]), &reset_box);
+        /* And of "Cancel", by its text too. */
+        for (i = 0; i < 2; i++)
+          if (strcmp(said[i], sg_text_of((sg_lang)lang, SG_T_RESET_NO)) == 0) lv_obj_get_coords(lv_obj_get_parent(item[i]), &cancel_box);
         lv_obj_get_coords(item[0], &first);
         lv_obj_get_coords(item[1], &second);
         /* Side by side, "Reset" on the left, where the reset question has its "cancel" (checked below). */
@@ -888,6 +899,44 @@ static int round_device_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, c
         if (hits) {
           printf("A SECOND TAP ON THE SETUP SCREEN'S RESET ERASES %dx%d %s: %d points, the first (%d, %d)\n", w, h, what, (int)hits, (int)hx,
                  (int)hy);
+          faults++;
+        }
+      }
+      if (cancel_box.x2 >= cancel_box.x1) {
+        /* "Cancel" leads back to what the flow shows once the setup network is off the screen. The setup network came up
+         * over the reset question (a hold on it): the flow as the board's loop leaves it (turn_rule.c), drawn, and a
+         * second tap where "Cancel" stood must erase nothing. */
+        static sg_flow flow;
+        sg_flow_tick tick;
+        int32_t x, y, hits = 0, hx = -1, hy = -1;
+        memset(&tick, 0, sizeof tick);
+        tick.now_s = 1000;
+        tick.wall_unix = 1796120100u;
+        tick.clock_known = 1;
+        tick.net_up = 1;
+        sg_flow_init(&flow, NULL, DEVICE_ID, DEVICE_ID, flow_byte, NULL, 0);
+        sg_flow_ask_reset(&flow);
+        sg_turn_setup_took_screen(&flow, false, true);
+        sg_flow_view_get(&flow, &tick, &view);
+        memset(&frame, 0, sizeof frame);
+        frame.view = &view;
+        frame.fingerprint = FP;
+        frame.lang = (sg_lang)lang;
+        frame.dev_mode = 1;
+        frame.no_network_hint = SG_T_NO_NETWORK_SETUP_HINT;
+        sg_ui_draw(&frame);
+        (*drawn)++;
+        for (y = cancel_box.y1; y <= cancel_box.y2; y++)
+          for (x = cancel_box.x1; x <= cancel_box.x2; x++)
+            if (view.screen == SG_SCREEN_RESET_CONFIRM && sg_ui_button_at(x, y) == 2) {
+              if (!hits++) {
+                hx = x;
+                hy = y;
+              }
+            }
+        if (view.screen == SG_SCREEN_RESET_CONFIRM || hits) {
+          printf("CANCEL ON THE SETUP SCREEN LEADS BACK TO ERASE %dx%d %s: %d points under it erase, the first (%d, %d)\n", w, h, what, (int)hits,
+                 (int)hx, (int)hy);
           faults++;
         }
       }

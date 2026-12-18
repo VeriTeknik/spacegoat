@@ -359,6 +359,7 @@ If the state changed before the input arrived (the name on the screen changed, a
 
 - Every way into the reset question is the primary input or a hold, and its "cancel" is the primary input: repeating the input that led there erases nothing.
 - The status keeps being read behind the reset question; "cancel" returns to whatever is true then.
+- A setup network that takes the screen while the reset question stands ends that question, and an "erase" chosen on it that waits is not done: leaving setup returns to the device's own screen, never to "erase". Only the person asks the question again.
 
 ### 8.3 What is stored, and in which order
 

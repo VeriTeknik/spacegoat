@@ -130,3 +130,7 @@ int sg_question_is_new(sg_screen before, const char *before_company, sg_screen n
 }
 
 void sg_turn_spend_finger(sg_press *finger) { sg_press_spend(finger); }
+
+void sg_turn_setup_took_screen(sg_flow *flow, bool shown_before, bool seen) {
+  if (seen && !shown_before) sg_flow_drop_reset(flow);
+}
