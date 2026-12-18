@@ -784,7 +784,17 @@ static void build(const model *m, int density) {
     }
     round_warnings(m, density);
     add_gap(root);
-    if (round_display) {
+    if (round_display && m->menu_qr[0] && m->menu_count == 2) {
+      /* Under a code the circle has no room for two lines of choices without making the code smaller than a phone
+       * reads from further away: the two stand side by side, on one line of the column, the first on the left. */
+      list = lv_obj_create(root);
+      plain(list);
+      lv_obj_set_user_data(list, (void *)(uintptr_t) "choices");
+      lv_obj_set_size(list, lv_pct(100), LV_SIZE_CONTENT);
+      lv_obj_set_flex_flow(list, LV_FLEX_FLOW_ROW);
+      lv_obj_set_flex_align(list, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+      lv_obj_set_style_pad_column(list, px(4), 0);
+    } else if (round_display) {
       /* Each choice a line of the circle's column, as wide as the circle is where it stands. */
       list = root;
     } else {
@@ -796,8 +806,13 @@ static void build(const model *m, int density) {
       lv_obj_set_style_pad_row(list, px(density ? 2 : 3), 0);
     }
     for (i = 0; i < m->menu_count; i++) {
-      ui.items[i] = button(list, "choice", m->menu_items[i], density ? small : body, COLOR_BUTTON, i == m->menu_focus);
-      lv_obj_set_width(ui.items[i], lv_pct(100));
+      ui.items[i] = button(list, "choice", m->menu_items[i], density || list != root ? small : body, COLOR_BUTTON, i == m->menu_focus);
+      if (round_display && list != root) {
+        lv_obj_set_width(ui.items[i], 1);
+        lv_obj_set_flex_grow(ui.items[i], 1);
+      } else {
+        lv_obj_set_width(ui.items[i], lv_pct(100));
+      }
       lv_obj_set_style_pad_ver(ui.items[i], px(density ? 3 : 5), 0);
     }
     if (round_display) round_fit();

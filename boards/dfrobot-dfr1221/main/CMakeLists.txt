@@ -4,7 +4,7 @@
 # the hub client are the shared sg_esp component (../../esp-common/sg_esp).
 set(layer "${CMAKE_CURRENT_LIST_DIR}/../../common/lvgl")
 idf_component_register(
-  SRCS "app_main.c" "panel.c" "touch.c" "worker.c" "worker_lane.c" "setup_net.c" "setup_menu.c" "dial.c" "sleep_rule.c" "tone.c"
+  SRCS "app_main.c" "panel.c" "touch.c" "worker.c" "worker_lane.c" "setup_net.c" "setup_menu.c" "turn_rule.c" "dial.c" "sleep_rule.c" "tone.c"
        "${layer}/src/ui.c" "${layer}/src/press.c" "${layer}/src/view_draw.c" "../../common/sg_strings.c" "../../common/sg_status_view.c"
   INCLUDE_DIRS "." "${layer}/src" "../../common"
   PRIV_REQUIRES sg_core sg_esp lvgl esp_lcd esp_driver_spi esp_driver_i2c esp_driver_ledc esp_driver_gpio esp_driver_i2s esp_timer

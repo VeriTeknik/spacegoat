@@ -46,8 +46,10 @@ typedef struct {
  * station. */
 bool sg_setup_net_start(const char *fingerprint);
 /* The person closed the setup screen: the session closes its network at its next look (a tenth of a second), and the
- * device goes back to its saved network. A network already being tried is tried to the end. */
-void sg_setup_net_close(void);
+ * device goes back to its saved network; the session runs (`running`) until its network is closed. True when that was
+ * taken; false when no session is opening or open: a network already being tried is tried to the end, and a form
+ * taken in the second and a half before is tried only if this came after (decided under the session's lock). */
+bool sg_setup_net_close(void);
 /* How the session stands, copied. The caller wipes the copy (it holds the network's password). */
 void sg_setup_net_get(sg_setup_net_state *out);
 /* Starts joining the saved network and returns at once; the network layer keeps trying it. 1: there is one, 0: none,

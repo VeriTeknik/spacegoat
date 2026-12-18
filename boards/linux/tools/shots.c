@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "lvgl_log.h"
+#include "setup_menu.h"
 #include "sg_status_view.h"
 #include "ui.h"
 #include "view_draw.h"
@@ -720,6 +721,18 @@ static int32_t top_of(const char *name, lv_area_t *a) {
   return a->y1;
 }
 
+/* The labels of that name on the screen (a button and its label share the name), up to `cap` of them in `out`. */
+static unsigned labels_named(const char *name, lv_obj_t **out, unsigned cap) {
+  lv_obj_t *found[16];
+  unsigned i, n = collect(sg_ui_root(), name, found, 16, 0), k = 0;
+  for (i = 0; i < n && i < 16; i++) {
+    if (!lv_obj_check_type(found[i], &lv_label_class)) continue;
+    if (k < cap) out[k] = found[i];
+    k++;
+  }
+  return k;
+}
+
 static int write_frame(lv_display_t *disp, const uint8_t *rgb, const char *dir, const char *name, int w, int h) {
   char path[512];
   FILE *f;
@@ -737,21 +750,24 @@ static int write_frame(lv_display_t *disp, const uint8_t *rgb, const char *dir, 
 /* The screens of a round board as the DFR1221 draws them: always in development mode (its storage is not encrypted),
  * no cards from the network, and the no-network screen with the hint of a board whose setup network a five-second
  * hold opens. The setup screen is the owner's (16.12.2026): the code at the top, the password large under it, the
- * short lines under that, and the close item last, in the bottom of the circle; the code's squares 4 px or more, so
- * that a phone reads it from further away than the square's 3 px allowed. */
+ * short lines under that, and its two items last, in the bottom of the circle: the way out first, the reset question
+ * after it; the code's squares 4 px or more, so that a phone reads it from further away than the square's 3 px allowed.
+ * Opening, closing and the note of a session that could not be opened are drawn by the board's own menu too. */
 #define ROUND_QR_MODULE_MIN 4
 static int round_device_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const char *dir, int *drawn) {
   int faults = 0, lang;
   if (!round_now) return 0;
   for (lang = 0; lang < SG_LANG_COUNT; lang++) {
-    static sg_ui_menu menu;
-    static char text[8][160];
     sg_flow_view view;
     sg_ui_frame frame;
     char where[64], what[96], name[64], got[320];
     const char *ln = lang == SG_LANG_EN ? "en" : "tr";
     int k;
-    for (k = 0; k < 2; k++) {
+    for (k = 0; k < 6; k++) {
+      /* 5: open again after a network that could not be joined, its longest first line. */
+      static const char *const kinds[6] = {"no-network", "setup", "setup-opening", "setup-closing", "setup-unavailable", "setup-failed"};
+      const int open = k == 1 || k == 5;
+      unsigned choices;
       memset(&view, 0, sizeof view);
       view.screen = k ? SG_SCREEN_PAIRING : SG_SCREEN_NO_NETWORK;
       view.code = "ACDEFGHJ";
@@ -763,12 +779,26 @@ static int round_device_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, c
       frame.dev_mode = 1;
       frame.no_network_hint = SG_T_NO_NETWORK_SETUP_HINT;
       if (k) {
-        fill_menu(&menu, 4, (sg_lang)lang, text);
-        frame.menu = &menu;
+        /* The board's own menu (boards/dfrobot-dfr1221/main/setup_menu.c), as its loop asks for it: open, opening, closing
+         * after the person closed it, and the note of a session that could not be opened. */
+        static sg_setup_net_state st;
+        sg_setup_screen screen;
+        memset(&st, 0, sizeof st);
+        memset(&screen, 0, sizeof screen);
+        st.running = k != 4;
+        st.phase = open ? SG_SETUP_NET_OPEN : k == 4 ? SG_SETUP_NET_UNAVAILABLE : SG_SETUP_NET_OPENING;
+        snprintf(st.name, sizeof st.name, "SpaceGoat-W8MW");
+        snprintf(st.password, sizeof st.password, "wmw8wmw8wmw8");
+        st.left_s = 15u * 60u;
+        st.failed = k == 5;
+        screen.closing = k == 3;
+        screen.note = k == 4 ? SG_SETUP_NET_UNAVAILABLE : SG_SETUP_NET_CLOSED;
+        screen.offer = open || k == 2 ? SG_SETUP_OFFER_CANCEL_RESET : k == 4 ? SG_SETUP_OFFER_DISMISS : SG_SETUP_OFFER_NONE;
+        frame.menu = sg_setup_menu((sg_lang)lang, &st, &screen);
       }
       sg_ui_draw(&frame);
       (*drawn)++;
-      snprintf(name, sizeof name, "%s-device-%s", ln, k ? "setup" : "no-network");
+      snprintf(name, sizeof name, "%s-device-%s", ln, kinds[k]);
       snprintf(what, sizeof what, "%s", name);
       if (sg_ui_overflowing(where, sizeof where)) {
         printf("DOES NOT FIT %dx%d %s: %s\n", w, h, what, where);
@@ -777,20 +807,48 @@ static int round_device_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, c
       faults += round_checks(disp, what, w, h);
       faults += whole_checks(disp, what, w, h);
       faults += pixel_checks(disp, rgb, what, w, h);
-      faults += letter_checks(what, k ? "device-setup" : "device-no-network", w, h);
+      snprintf(got, sizeof got, "device-%s", kinds[k]);
+      faults += letter_checks(what, got, w, h);
+      /* What can be touched: close it first and the reset after it while it is opening or open, the note's close item,
+       * and nothing while it closes, where nothing of the network is shown either. */
+      choices = labels_named("choice", NULL, 0);
+      if (k && choices != (open || k == 2 ? 2u : k == 4 ? 1u : 0u)) {
+        printf("THE ROUND SETUP SCREEN OFFERS %u ITEMS %dx%d %s\n", choices, w, h, what);
+        faults++;
+      }
+      if ((open || k == 2) && choices == 2) {
+        lv_obj_t *item[2];
+        lv_area_t first, second;
+        char said[2][96];
+        unsigned i;
+        (void)labels_named("choice", item, 2);
+        for (i = 0; i < 2; i++) snprintf(said[i], sizeof said[i], "%s", lv_label_get_text(item[i]));
+        lv_obj_get_coords(item[0], &first);
+        lv_obj_get_coords(item[1], &second);
+        if (strcmp(said[0], sg_text_of((sg_lang)lang, SG_T_RESET_NO)) != 0 || strcmp(said[1], sg_text_of((sg_lang)lang, SG_T_SETUP_RESET)) != 0 ||
+            !(first.y2 <= second.y1 || first.x2 <= second.x1)) {
+          printf("THE ROUND SETUP SCREEN'S WAY OUT IS NOT FIRST %dx%d %s: \"%s\", \"%s\"\n", w, h, what, said[0], said[1]);
+          faults++;
+        }
+      }
+      if (k == 3 && (count_of(disp, "qr") || count_of(disp, "secret") || !sg_ui_text_of("body", got, sizeof got) ||
+                     strcmp(got, sg_text_of((sg_lang)lang, SG_T_SETUP_CLOSING)) != 0)) {
+        printf("THE ROUND SETUP SCREEN SHOWS THE NETWORK WHILE IT CLOSES %dx%d %s\n", w, h, what);
+        faults++;
+      }
       if (!k && (!sg_ui_text_of("body", got, sizeof got) || strcmp(got, sg_text_of((sg_lang)lang, SG_T_NO_NETWORK_SETUP_HINT)) != 0)) {
         printf("THE NO-NETWORK SCREEN DOES NOT SAY HOW THIS BOARD GETS A NETWORK %dx%d %s: \"%s\"\n", w, h, what, got);
         faults++;
       }
-      if (k) {
-        lv_area_t qr, secret, whole, choice, banner, body;
+      if (open) {
+        lv_area_t qr, secret, whole, choice, banner, body, pair;
         lv_obj_t *code[1];
         int32_t module = 0;
         if (collect(sg_ui_root(), "qr", code, 1, 0) == 1) module = lv_obj_get_content_width(code[0]) / 33;
         if (top_of("qr", &qr) < 0 || top_of("secret", &secret) < 0 || top_of("whole", &whole) < 0 || top_of("choice", &choice) < 0 ||
             top_of("banner", &banner) < 0 || top_of("body", &body) < 0 || !(qr.y2 < secret.y1 && secret.y2 < whole.y1 && whole.y2 < body.y1 &&
             body.y2 < choice.y1 && banner.y2 < choice.y1) || abs(2 * qr.x1 + lv_area_get_width(&qr) - w) > 1 ||
-            abs(2 * choice.x1 + lv_area_get_width(&choice) - w) > 1) {
+            abs(2 * choice.x1 + (top_of("choices", &pair) < 0 ? lv_area_get_width(&choice) : lv_area_get_width(&pair)) - w) > 1) {
           printf("THE ROUND SETUP SCREEN IS NOT IN ITS ORDER %dx%d %s\n", w, h, what);
           faults++;
         }

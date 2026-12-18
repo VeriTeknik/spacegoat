@@ -7,12 +7,34 @@
 static sg_ui_menu menu;
 static char text[2][160], qr[96], password[SG_SETUP_PASS_LEN + 1];
 
-const sg_ui_menu *sg_setup_menu(sg_lang lang, const sg_setup_net_state *state, bool asked) {
+/* What a person can touch: close it (the safe choice, first), and ask the reset question (spec/device.md section 6),
+ * which the flow asks once the setup network is off the screen. */
+static void cancel_or_reset(sg_ui_menu *m, sg_lang lang) {
+  m->items[0] = sg_text_of(lang, SG_T_RESET_NO);
+  m->items[1] = sg_text_of(lang, SG_T_SETUP_RESET);
+  m->count = 2;
+}
+
+const sg_ui_menu *sg_setup_menu(sg_lang lang, const sg_setup_net_state *state, const sg_setup_screen *screen) {
   sg_ui_menu *m = &menu;
   memset(m, 0, sizeof *m);
   m->big_line = -1;
   m->title = sg_text_of(lang, SG_T_MENU_SETUP); /* the name the setup network goes by */
-  if (!asked && state->phase == SG_SETUP_NET_OPEN) {
+  if (screen->note == SG_SETUP_NET_JOINED) {
+    snprintf(text[0], sizeof text[0], sg_text_of(lang, SG_T_SETUP_JOINED), state->joined);
+    m->lines[0] = text[0];
+  } else if (screen->note == SG_SETUP_NET_UNAVAILABLE) {
+    m->lines[0] = sg_text_of(lang, SG_T_SETUP_UNAVAILABLE);
+    if (screen->offer == SG_SETUP_OFFER_DISMISS) {
+      m->items[0] = sg_text_of(lang, SG_T_MENU_CLOSE);
+      m->count = 1;
+    }
+  } else if (screen->closing) {
+    /* Closed, and its task has not closed the network yet: nothing of it is shown, not its password nor its code. */
+    m->lines[0] = sg_text_of(lang, SG_T_SETUP_CLOSING);
+    sg_wipe(password, sizeof password);
+    sg_wipe(qr, sizeof qr);
+  } else if (!screen->asked && state->phase == SG_SETUP_NET_OPEN) {
     snprintf(text[0], sizeof text[0], "%s: %s", sg_text_of(lang, SG_T_SETUP_NETWORK), state->name);
     snprintf(text[1], sizeof text[1], sg_text_of(lang, SG_T_SETUP_LEFT), (state->left_s + 59u) / 60u);
     snprintf(password, sizeof password, "%s", state->password);
@@ -25,20 +47,13 @@ const sg_ui_menu *sg_setup_menu(sg_lang lang, const sg_setup_net_state *state, b
     m->big_line = 2;
     m->whole_lines = 1u << 1; /* the network's name, typed by hand on some phones */
     m->qr = qr;
-    m->items[0] = sg_text_of(lang, SG_T_RESET_NO);
-    m->count = 1;
-  } else if (!asked && state->phase == SG_SETUP_NET_TRYING) {
+    if (screen->offer == SG_SETUP_OFFER_CANCEL_RESET) cancel_or_reset(m, lang);
+  } else if (!screen->asked && state->phase == SG_SETUP_NET_TRYING) {
     m->lines[0] = sg_text_of(lang, SG_T_SETUP_TRYING);
-  } else if (!asked && state->phase == SG_SETUP_NET_JOINED) {
-    snprintf(text[0], sizeof text[0], sg_text_of(lang, SG_T_SETUP_JOINED), state->joined);
-    m->lines[0] = text[0];
-  } else if (!asked && state->phase == SG_SETUP_NET_UNAVAILABLE) {
-    m->lines[0] = sg_text_of(lang, SG_T_SETUP_UNAVAILABLE);
   } else {
-    /* Asked for and not open yet: there is a way out. */
+    /* Asked for and not open yet: there is a way out, and the reset. */
     m->lines[0] = sg_text_of(lang, SG_T_SETUP_OPENING);
-    m->items[0] = sg_text_of(lang, SG_T_RESET_NO);
-    m->count = 1;
+    if (screen->offer == SG_SETUP_OFFER_CANCEL_RESET) cancel_or_reset(m, lang);
   }
   return m;
 }

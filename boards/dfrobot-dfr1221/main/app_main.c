@@ -40,6 +40,7 @@
 #include "storage.h"
 #include "tone.h"
 #include "touch.h"
+#include "turn_rule.h"
 #include "ui.h"
 #include "view_draw.h"
 #include "worker.h"
@@ -51,14 +52,8 @@ _Static_assert(LV_USE_TINY_TTF == 1, "LVGL is not built with boards/common/lvgl/
 static const char *TAG = "sg";
 
 #define TURN_MS 20u
-/* A saved network that does not answer yet (a router that starts slower than this device after a power cut) is
- * waited for this long after start before the setup network is offered in its place (spec/device.md section 5). */
-#define SAVED_NETWORK_WAIT_MS (300u * 1000u)
-/* How long the outcome of a setup session stands on the screen. */
-#define SETUP_NOTE_MS 5000u
-/* How long a hold waits for a views call that was given up on before the setup network opens anyway: opening it
- * drops the station, which ends that call, and nothing new is sent after. */
-#define SETUP_LATE_CALL_WAIT_MS 10000u
+/* How long the setup network waits for a saved network, says how a session ended and waits for a late views call:
+ * turn_rule.h. */
 /* The screen goes dark after this long with nothing to say and nobody touching it (design 6a; Maylo's 10 minutes). */
 #define SLEEP_AFTER_MS (10u * 60u * 1000u)
 /* How long the boot screen stands (Maylo's splash). */
@@ -75,6 +70,7 @@ static struct {
   sg_lang lang;
   sg_reason fatal; /* SG_REASON_NONE: the flow runs */
   sg_text fatal_text;
+  bool fatal_said; /* the stop's sound was played (spec/device.md 8.4: one when the device stops) */
   int focus_secondary, covered;
   char focus_company[SG_COMPANY_NAME_POINTS * 4 + 1];
   sg_screen last_screen;
@@ -84,16 +80,12 @@ static struct {
   char view_id[SG_VIEW_ID_MAX + 1];
   char drawn[SG_VIEW_ID_MAX + 16];
   uint64_t started_ms; /* the views' clock starts here, so that it stays small enough for a float */
-  /* The setup network: asked for and not started yet (it waits for the worker), closed by the person and still
-   * closing, on the screen in the last turn; when the outcome stops being said; the last session whose outcome was
-   * read; and how the session stands (a copy, its password wiped after each turn). */
-  bool setup_wanted, setup_closing, setup_shown;
-  uint64_t setup_wanted_ms, note_until_ms;
-  uint32_t setup_session_read;
+  /* The setup network: what the turn decides of it (turn_rule.h: asked for, closing, the note, the start's wait for
+   * the saved network), whether it was on the screen in the last turn, and how the session stands (a copy, its
+   * password wiped after each turn). */
+  sg_setup_gate gate;
+  bool setup_shown;
   sg_setup_net_state setup;
-  /* At start: a saved network is waited for, then the setup network opens by itself, once. */
-  bool auto_setup_done;
-  uint64_t saved_wait_until_ms;
   /* The finger, and what it did, until a turn takes it. */
   sg_press finger;
   sg_press_queue queue;
@@ -153,25 +145,25 @@ static void trace_route(const sg_raw_input *in, const char *route, int closable,
   ESP_LOGI(TAG, "trace: input %s at %d,%d -> %s (setup phase %d, running %d, wanted %d, closing %d, note %d, closable %d, "
                 "hit %d, item %d,%d-%d,%d, drawn \"%s\")",
            trace_kind(in->kind), (int)in->x, (int)in->y, route, (int)app.setup.phase, (int)app.setup.running,
-           (int)app.setup_wanted, (int)app.setup_closing, app.note_until_ms != 0, closable, hit, (int)a.x1, (int)a.y1,
+           (int)app.gate.wanted, (int)app.gate.closing, app.gate.note_until_ms != 0, closable, hit, (int)a.x1, (int)a.y1,
            (int)a.x2, (int)a.y2, app.drawn);
 }
 
 static void trace_setup(bool on) {
-  bool running = app.setup.running, note = app.note_until_ms != 0;
+  bool running = app.setup.running, note = app.gate.note_until_ms != 0;
   if (trace.have && trace.phase == (int)app.setup.phase && trace.running == running && trace.session == app.setup.session &&
-      trace.wanted == app.setup_wanted && trace.closing == app.setup_closing && trace.on == on && trace.note == note)
+      trace.wanted == app.gate.wanted && trace.closing == app.gate.closing && trace.on == on && trace.note == note)
     return;
   trace.have = true;
   trace.phase = (int)app.setup.phase;
   trace.running = running;
   trace.session = app.setup.session;
-  trace.wanted = app.setup_wanted;
-  trace.closing = app.setup_closing;
+  trace.wanted = app.gate.wanted;
+  trace.closing = app.gate.closing;
   trace.on = on;
   trace.note = note;
   ESP_LOGI(TAG, "trace: setup session %u phase %d, running %d, wanted %d, closing %d, note %d, has the screen %d",
-           (unsigned)app.setup.session, (int)app.setup.phase, (int)running, (int)app.setup_wanted, (int)app.setup_closing,
+           (unsigned)app.setup.session, (int)app.setup.phase, (int)running, (int)app.gate.wanted, (int)app.gate.closing,
            (int)note, (int)on);
 }
 
@@ -320,13 +312,7 @@ static void start(void) {
    * within five minutes of starting (spec/device.md section 5). */
   saved = sg_setup_net_join_saved();
   if (saved < 0) return;
-  if (saved == 0) {
-    app.setup_wanted = true;
-    app.setup_wanted_ms = mono_ms();
-    app.auto_setup_done = true;
-  } else {
-    app.saved_wait_until_ms = mono_ms() + SAVED_NETWORK_WAIT_MS;
-  }
+  sg_setup_gate_init(&app.gate, saved != 0, mono_ms());
   app.fatal = SG_REASON_NONE;
   ESP_LOGI(TAG, "started: %s", saved ? "joining the saved network" : "no saved network, the setup network opens");
 }
@@ -342,54 +328,34 @@ static void apply_lang(const char *lang) {
   (void)sg_flow_views(&app.flow, &hub_views, now == SG_LANG_EN ? "en" : "tr");
 }
 
-/* True while the setup network has the screen: asked for, opening, open, being tried, or its outcome being said.
- * While it does, the flow is not stepped: nothing is sent to the hub service and no status is shown. */
+/* True while the setup network has the screen: asked for, while its task runs (until it has closed its network), or
+ * while its outcome is said (turn_rule.h). While it does, the flow is not stepped: nothing is sent to the hub service,
+ * no status is shown and no job (an erase among them) meets the task's own use of storage. A session that ended on a
+ * fault stops the device: `app.fatal` is set, and the turn stops before the flow. */
 static bool setup_has_screen(uint64_t now) {
-  bool running;
+  bool on;
+  int said;
   sg_wipe(&app.setup, sizeof app.setup);
   sg_setup_net_get(&app.setup);
-  running = app.setup.running;
-  /* A session that ended: its outcome is read once. */
-  if (!running && app.setup.session != app.setup_session_read) {
-    app.setup_session_read = app.setup.session;
-    if (app.setup.phase == SG_SETUP_NET_FAULT) {
-      app.fatal = app.setup.fault_rng ? SG_REASON_RNG : SG_REASON_STORAGE;
-      ESP_LOGE(TAG, "the setup network stopped on a %s fault", app.setup.fault_rng ? "random generator" : "storage");
-    } else if (app.setup.phase == SG_SETUP_NET_JOINED || app.setup.phase == SG_SETUP_NET_UNAVAILABLE) {
-      app.note_until_ms = now + SETUP_NOTE_MS;
-      if (app.setup.phase == SG_SETUP_NET_JOINED) apply_lang(app.setup.lang);
-    }
+  said = sg_setup_gate_read(&app.gate, &app.setup, sg_net_connected(), now);
+  if (said == SG_SETUP_READ_FAULT) {
+    app.fatal = app.setup.fault_rng ? SG_REASON_RNG : SG_REASON_STORAGE;
+    ESP_LOGE(TAG, "the setup network stopped on a %s fault", app.setup.fault_rng ? "random generator" : "storage");
+    return true;
   }
-  if (!running) app.setup_closing = false;
-  /* The start's own wait for the saved network. */
-  if (!app.auto_setup_done) {
-    if (sg_net_connected()) app.auto_setup_done = true;
-    else if (now >= app.saved_wait_until_ms && !running && !app.setup_wanted) {
-      app.auto_setup_done = true;
-      app.setup_wanted = true;
-      app.setup_wanted_ms = now;
-      ESP_LOGI(TAG, "the saved network did not come up: the setup network opens");
-    }
-  }
+  if (said == SG_SETUP_READ_JOINED) apply_lang(app.setup.lang);
   /* Started only once the flow waits on nothing from the hub; a views call given up on is waited for a little,
    * then cut by the station going down. */
-  if (app.setup_wanted && !running && !sg_worker_waiting() &&
-      (!sg_worker_running() || now - app.setup_wanted_ms >= SETUP_LATE_CALL_WAIT_MS)) {
-    if (sg_setup_net_start(app.fingerprint)) {
-      app.setup_wanted = false;
-      app.note_until_ms = 0;
-      sg_setup_net_get(&app.setup);
-      running = true;
-    }
+  if (sg_setup_gate_may_start(&app.gate, &app.setup, sg_worker_waiting(), sg_worker_running(), now)) {
+    bool ok = sg_setup_net_start(app.fingerprint);
+    sg_wipe(&app.setup, sizeof app.setup);
+    sg_setup_net_get(&app.setup);
+    sg_setup_gate_started(&app.gate, ok, &app.setup, now);
+    if (!ok) ESP_LOGW(TAG, "the setup network cannot be started (no memory for its task)");
   }
-  if (app.note_until_ms && now >= app.note_until_ms) app.note_until_ms = 0;
-  {
-    bool on = app.setup_wanted || (running && app.setup.phase == SG_SETUP_NET_TRYING) ||
-              (running && !app.setup_closing && (app.setup.phase == SG_SETUP_NET_OPENING || app.setup.phase == SG_SETUP_NET_OPEN)) ||
-              app.note_until_ms != 0;
-    TRACE(trace_setup(on));
-    return on;
-  }
+  on = sg_setup_gate_on(&app.gate, &app.setup);
+  TRACE(trace_setup(on));
+  return on;
 }
 
 /* ---- the turn ---- */
@@ -509,6 +475,28 @@ static int draw_views(const sg_flow_tick *tick, bool setup_on, int turn) {
   return 1;
 }
 
+/* The device could not start, or stopped: the shared "stopped" screen, drawn without a flow, and the stop's sound
+ * once (spec/device.md 8.4), whichever way it stopped. Nothing of the setup network or the views stays in memory. */
+static void draw_halt(sg_ui_frame *frame) {
+  if (!app.fatal_said) {
+    app.fatal_said = true;
+    sg_tone_play(SG_FLOW_TONE_ERROR);
+  }
+  sg_wipe(app.setup.password, sizeof app.setup.password);
+  sg_setup_menu_forget();
+  sg_view_forget();
+  memset(&app.view, 0, sizeof app.view);
+  app.view.screen = SG_SCREEN_HALT;
+  app.view.reason = app.fatal;
+  app.view.remaining_s = -1;
+  frame->view = &app.view;
+  frame->fingerprint = "";
+  frame->halt_text = app.fatal_text;
+  frame->menu = NULL;
+  sg_ui_draw(frame);
+  snprintf(app.drawn, sizeof app.drawn, "screen halt");
+}
+
 static void turn(const sg_raw_input *input) {
   sg_ui_frame frame;
   sg_flow_tick tick;
@@ -523,16 +511,7 @@ static void turn(const sg_raw_input *input) {
   /* No cable and no operating system here: the network comes from the setup network a five-second hold opens. */
   frame.no_network_hint = SG_T_NO_NETWORK_SETUP_HINT;
   if (app.fatal != SG_REASON_NONE) {
-    /* The device could not start, or stopped: the shared "stopped" screen, drawn without a flow. */
-    memset(&app.view, 0, sizeof app.view);
-    app.view.screen = SG_SCREEN_HALT;
-    app.view.reason = app.fatal;
-    app.view.remaining_s = -1;
-    frame.view = &app.view;
-    frame.fingerprint = "";
-    frame.halt_text = app.fatal_text;
-    sg_ui_draw(&frame);
-    snprintf(app.drawn, sizeof app.drawn, "screen halt");
+    draw_halt(&frame);
     return;
   }
 
@@ -549,36 +528,33 @@ static void turn(const sg_raw_input *input) {
   }
 
   setup_on = setup_has_screen(tick.mono_ms);
+  if (app.fatal != SG_REASON_NONE) {
+    /* The setup session stopped on a fault this turn: the flow is not stepped again. */
+    draw_halt(&frame);
+    return;
+  }
   if (setup_on) {
-    /* The setup network has the screen and the finger. Its one item closes it; nothing else answers anything. */
-    bool closable = !app.note_until_ms && (app.setup_wanted || app.setup.phase == SG_SETUP_NET_OPENING || app.setup.phase == SG_SETUP_NET_OPEN);
+    /* The setup network has the screen and the finger. Its items close it, ask the reset question, or take a note
+     * away; nothing else answers anything. */
+    const sg_setup_offer offer = sg_setup_gate_offer(&app.gate, &app.setup);
     int hit = did && input->kind == SG_RAW_TOUCH ? sg_ui_menu_item_at(input->x, input->y) : -1;
-    if (did && input->kind == SG_RAW_TOUCH && closable && hit == 0) {
-      TRACE(trace_route(input, app.setup_wanted ? "setup: closed before it started" : "setup: close asked", closable, hit));
-      /* Gone from this screen at once, not when the session has got round to closing. */
-      if (app.setup_wanted) {
-        app.setup_wanted = false;
-      } else {
-        sg_setup_net_close();
-        app.setup_closing = true;
-      }
-      setup_on = setup_has_screen(tick.mono_ms);
-    } else if (did) {
-      TRACE(trace_route(input, !closable ? "setup: nothing to close now" : input->kind != SG_RAW_TOUCH ? "setup: not a touch" : "setup: not on the item",
-                        closable, hit));
+    TRACE(if (did) trace_route(input, offer == SG_SETUP_OFFER_NONE ? "setup: nothing to touch now" : input->kind != SG_RAW_TOUCH ? "setup: not a touch" : hit < 0 ? "setup: not on an item" : "setup: an item", offer != SG_SETUP_OFFER_NONE, hit));
+    if (did && input->kind == SG_RAW_TOUCH && hit >= 0 &&
+        sg_setup_gate_choose(&app.gate, &app.setup, hit) == SG_SETUP_DO_CLOSE_SESSION && !sg_setup_net_close()) {
+      /* A network was being tried already: it is tried to the end, and the screen says so. */
+      sg_setup_gate_refused(&app.gate);
     }
+    /* Said at once: closing (until the task has closed its network), or off the screen. */
+    setup_on = sg_setup_gate_on(&app.gate, &app.setup);
     tick.input = SG_IN_NONE;
   } else if (did && input->kind == SG_RAW_HOLD) {
     /* Five seconds on the glass: the setup network, as on the CoreS3. Asked for now, started once the flow waits on
-     * nothing from the hub. Not while a session is still closing, and never on the "stopped" screen: nothing leaves
-     * it (spec/device.md 8.2), a refused device and a refused reset included. */
-    TRACE(trace_route(input, !app.setup.running && app.view.screen != SG_SCREEN_HALT ? "hold: setup asked for" : "hold: nothing (a session still closing, or stopped)", 0, -1));
-    if (!app.setup.running && app.view.screen != SG_SCREEN_HALT) {
-      app.setup_wanted = true;
-      app.setup_wanted_ms = tick.mono_ms;
-      app.auto_setup_done = true;
-      app.note_until_ms = 0;
-      setup_on = true;
+     * nothing from the hub. Never on the "stopped" screen: nothing leaves it (spec/device.md 8.2), a refused device
+     * and a refused reset included. */
+    TRACE(trace_route(input, app.view.screen != SG_SCREEN_HALT ? "hold: setup asked for" : "hold: nothing (stopped)", 0, -1));
+    if (app.view.screen != SG_SCREEN_HALT) {
+      sg_setup_gate_hold(&app.gate, &app.setup, tick.mono_ms);
+      setup_on = sg_setup_gate_on(&app.gate, &app.setup);
     }
     tick.input = SG_IN_NONE;
   } else if (did && app.view_id[0]) {
@@ -593,6 +569,10 @@ static void turn(const sg_raw_input *input) {
     tick.input = to_flow_input(input);
     TRACE(if (did) trace_route(input, tick.input != SG_IN_NONE ? "flow" : "flow: nothing", 0, -1));
   }
+  /* The reset chosen on the setup screen: asked once the setup network is off the screen (its task has ended). The
+   * answer is the person's, on the flow's own question; an erase goes through the flow's job, which a build that
+   * keeps NVS refuses. */
+  if (!setup_on && sg_setup_gate_take_reset(&app.gate, &app.setup)) sg_flow_ask_reset(&app.flow);
   /* A finger still on the glass from the setup screens answers nothing on the flow's screen. */
   if (app.setup_shown && !setup_on) sg_press_void_before(&app.finger, tick.mono_ms);
   if (!setup_on) sg_setup_menu_forget();
@@ -600,22 +580,34 @@ static void turn(const sg_raw_input *input) {
   {
     /* The flow is told when the setup network stands in front of the status screen, and when it goes: while it
      * stands no views request starts, and the answer to one that is out is not taken. */
-    int covered = setup_on || app.setup_wanted;
+    int covered = setup_on;
     if (covered != app.covered) sg_flow_cover(&app.flow, covered);
     app.covered = covered;
   }
-  /* While the setup network has the screen the flow stands still: no request leaves. */
+  /* While the setup network has the screen the flow stands still: no request leaves, no job is done. */
   job = setup_on ? SG_JOB_NONE : sg_flow_step(&app.flow, &tick);
   do_job(job);
   /* Played on the tone task: the loop does not wait for them. */
   sg_tone_play(sg_flow_take_tones(&app.flow));
 
   sg_flow_view_get(&app.flow, &tick, &app.view);
-  /* The focus starts on the safe button of every screen, and goes back to it when the question changes. */
+  /* The focus starts on the safe button of every screen, and goes back to it when the question changes. A question
+   * that is new on the glass takes no finger that came down before it: its release would answer a screen the person
+   * did not see (spec/device.md 8.1). Behind the setup network nothing is on the glass; leaving it voids the finger
+   * already (above). */
+  if (!setup_on && sg_question_is_new(app.last_screen, app.focus_company, app.view.screen, app.view.company))
+    sg_press_void_before(&app.finger, tick.mono_ms);
   if (app.view.screen != app.last_screen || strcmp(app.focus_company, app.view.company ? app.view.company : "") != 0) app.focus_secondary = 0;
   app.last_screen = app.view.screen;
   snprintf(app.focus_company, sizeof app.focus_company, "%s", app.view.company ? app.view.company : "");
-  frame.menu = setup_on ? sg_setup_menu(app.lang, &app.setup, app.setup_wanted) : NULL;
+  if (setup_on) {
+    sg_setup_screen screen;
+    screen.asked = app.gate.wanted;
+    screen.closing = sg_setup_gate_closing(&app.gate, &app.setup);
+    screen.note = app.gate.note_until_ms ? app.gate.note_phase : SG_SETUP_NET_CLOSED;
+    screen.offer = sg_setup_gate_offer(&app.gate, &app.setup);
+    frame.menu = sg_setup_menu(app.lang, &app.setup, &screen);
+  }
   sg_wipe(app.setup.password, sizeof app.setup.password);
   if (draw_views(&tick, setup_on, view_turn)) return;
   frame.view = &app.view;
@@ -624,7 +616,7 @@ static void turn(const sg_raw_input *input) {
   frame.focus_secondary = app.focus_secondary;
   sg_dial_views(0);
   sg_ui_draw(&frame);
-  /* Whatever comes back as views next is built anew, from the status view. */
+  /* Whatever comes back as views next is built anew, from the status view; nothing of the last stays in memory. */
   sg_view_forget();
   app.view_id[0] = 0;
   snprintf(app.drawn, sizeof app.drawn, "screen %s %d", frame.menu ? "setup" : "flow", (int)app.view.screen);
@@ -682,7 +674,7 @@ static void sleep_turn(void) {
                app.view.status && app.view.status->level == SG_LEVEL_CALM;
   facts.alert_frame = app.view.flash_on;
   facts.pairing = app.view.screen == SG_SCREEN_PAIRING;
-  facts.setup_or_menu = app.setup_shown || app.setup_wanted || app.setup.running;
+  facts.setup_or_menu = app.setup_shown || app.gate.wanted || app.setup.running;
   facts.confirm = app.view.screen == SG_SCREEN_CONFIRM || app.view.screen == SG_SCREEN_RESET_CONFIRM;
   sg_sleep_turn(&app.sleep, &facts, mono_ms(), SLEEP_AFTER_MS);
   apply_backlight(sg_sleep_dark(&app.sleep) ? "dark: calm and untouched" : "lit: it has something to say");
@@ -753,7 +745,8 @@ void app_main(void) {
     lv_timer_handler();
     TRACE(trace_turn(mono_ms() - turn_start));
     /* A different screen is on the glass now: what was pressed before it was an answer to the one that went. */
-    snprintf(key, sizeof key, "%s|%d|%d|%s", app.drawn, (int)app.setup_shown, (int)app.setup.phase, app.focus_company);
+    snprintf(key, sizeof key, "%s|%d|%d|%d|%d|%s", app.drawn, (int)app.setup_shown, (int)app.setup.phase, (int)app.gate.closing,
+             app.gate.note_until_ms != 0, app.focus_company);
     if (strcmp(key, app.screen_key) != 0) {
       memcpy(app.screen_key, key, sizeof key);
       sg_press_queue_shown(&app.queue, mono_ms());

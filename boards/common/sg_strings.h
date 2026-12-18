@@ -94,6 +94,10 @@ typedef enum {
   SG_T_SETUP_JOINED,
   SG_T_SETUP_UNAVAILABLE,
   SG_T_SETUP_OPENING,
+  SG_T_SETUP_CLOSING,
+  /* The reset item beside "Cancel" on a round board's setup screen, where the two share one line: it asks the reset
+   * question (SG_T_RESET_TITLE), nothing more. */
+  SG_T_SETUP_RESET,
   /* The status as a view (spec/device.md 10.7). A line's emphasised part sits between two asterisks; `%s` is a
    * number of at most eight code points. */
   SG_T_VIEW_EYEBROW,

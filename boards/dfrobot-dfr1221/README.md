@@ -28,7 +28,8 @@ Touch is read from register 0x02, five bytes: the number of fingers, then X and 
 
 `main/app_main.c` is the Linux board's turn (`boards/linux/src/app.c`, `sg_app_turn` and `draw_views`) without cards and without a menu of its own.
 Touch is read every 20 ms and given its meaning by the shared press reading (`boards/common/lvgl/src/press.c`): a tap, a swipe that turns the views, and a 5-second hold that opens the setup network, as on the CoreS3.
-A reading the touch controller does not answer counts as no finger on the glass.
+A reading the touch controller does not answer counts as no finger on the glass for the press reading; under the finger that lit a dark screen it counts as neither up nor down (see "Ground, boot screen, sleep and tones").
+A finger already on the glass when a question appears (the company, the reset) answers nothing on it: it came down on another screen (`sg_question_is_new` in `main/turn_rule.c`, `sg_press_void_before`).
 
 The loop never waits on the network.
 The worker (`main/worker.c`) sends the hub requests and sets the clock on two FreeRTOS tasks of its own, on the second core:
@@ -46,7 +47,15 @@ The views request does the same from 60 seconds up to 10 minutes, and starts aga
 Each wait has up to a quarter of itself added at random.
 A views request the worker refuses, because the late one has not returned, counts as one that did not get through: its wait doubles like any other.
 
-The setup network (`main/setup_net.c`) runs on a task of its own, the CoreS3 board's session with the screen taken out, and the loop draws how it stands as a menu with one item that closes it (`main/setup_menu.c`, as the Linux board's).
+The setup network (`main/setup_net.c`) runs on a task of its own, the CoreS3 board's session with the screen taken out, and the loop draws how it stands as a menu (`main/setup_menu.c`): while it opens or is open, "Cancel" closes it and "Reset" asks the core's reset question (spec/device.md section 6), as the CoreS3's setup screen has its reset button; under the code the two stand side by side, so that the code keeps its 4 px squares.
+What the loop does about it is one pure step, `main/turn_rule.c`, checked on the host by `tests/turn_rule_test.c`:
+
+- The setup network has the screen, and the flow stands still, while it is asked for, while its task runs and while its outcome is said: after "Cancel" the screen says it is closing, without the password or the code, until the task has closed the network, so that no step of the flow (an erase among them) meets the task's own use of storage.
+- A form sent just before "Cancel" is not tried and its network not saved: the task looks again after its 1.5 s pause and stops. A "Cancel" that comes after the network is already being tried is refused, and the screen says it is being tried.
+- The reset question is asked once the task has ended; the development image's `SG_DEV_KEEP_NVS` still refuses the erase it leads to.
+- A session whose task cannot be made says so once ("could not be opened", with an item that takes the note away) and is not tried again until it is asked for again.
+- A session that ends on a fault (storage or the random generator) stops the device in the same turn, before the flow is stepped; "stopped", from a start fault or from this, plays the error tone once.
+
 It opens by itself when no network is saved, or when the saved one does not come up within five minutes of starting (spec/device.md section 5).
 One network is saved.
 
@@ -72,6 +81,7 @@ It is the first frame sent: the backlight comes on with it.
 The screen goes dark (backlight 0, 155 when lit; `CONFIG_SG_BACKLIGHT_LEVEL`) after ten minutes in which it had nothing to say and nobody touched it: only while the status is calm, and not while the frame of a fresh alert, the pairing code, the setup network or a question (the company, the reset) is up (design 6a).
 The rule and the loop's whole part of it (whether the screen is dark, and which readings of the finger reach the press reading) are one pure step, `main/sleep_rule.c`; the loop only gives it the facts, the readings and the time, and sets the backlight as it says.
 `tests/sleep_rule_test.c` runs that step on the host as the loop does, through the shared press reading: a waking tap, swipe or six-second hold gives no input, the next touch acts, and a level that leaves calm lights the screen the same turn, without a touch.
+A reading the touch controller does not answer is neither a lift nor a touch: the waking touch ends at a reading that finds the finger lifted, or after a second (`SG_SLEEP_UNKNOWN_LIFT_MS`) of nothing but unanswered readings.
 The touch that lights a dark screen does nothing else, from the moment it comes down until it lifts: not a tap, not a swipe, not a part of the five-second hold.
 The flow and the screen go on while it is dark.
 
@@ -96,9 +106,10 @@ From this directory:
 ```sh
 cc -Wall -Wextra -Werror -I main tests/worker_lane_test.c main/worker_lane.c -o /tmp/worker_lane_test && /tmp/worker_lane_test
 cc -std=c11 -Wall -Wextra -Werror -I main -I ../common/lvgl/src -I ../../core/include tests/sleep_rule_test.c main/sleep_rule.c ../common/lvgl/src/press.c -o /tmp/sleep_rule_test && /tmp/sleep_rule_test
+cc -std=c11 -Wall -Wextra -Werror -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs -I ../common/lvgl/src -I ../../core/include tests/turn_rule_test.c main/turn_rule.c ../common/lvgl/src/press.c -o /tmp/turn_rule_test && /tmp/turn_rule_test
 ```
 
-CI runs both in the job "Board firmware (DFRobot DFR1221)" (`.github/workflows/ci.yml`).
+CI runs all three in the job "Board firmware (DFRobot DFR1221)" (`.github/workflows/ci.yml`).
 The same job builds the product image and the development image, with the placeholder hub origin `https://hub.example.invalid` (`sdkconfig.ci`, written by the job), and checks that the development image fits `app0` (3584K).
 Neither image is one to put on a device.
 That every line of a round screen stays inside the circle is checked by `round_fit_test`, in the Linux board's job.

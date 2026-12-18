@@ -46,6 +46,25 @@ static void publish(sg_setup_net_phase phase, const char *password, bool failed,
   xSemaphoreGive(lock);
 }
 
+/* A form was taken and the "saved" page has had its time: the network it names is tried, unless the person closed the
+ * session first. Decided under the lock against sg_setup_net_close: either the close came first, and nothing is tried
+ * or saved and TRYING is never said, or TRYING is said first, and the close is refused (the loop then shows TRYING). */
+static bool begin_trying(bool failed, uint64_t deadline_s) {
+  uint64_t now = sg_uptime_s();
+  bool closed;
+  xSemaphoreTake(lock, portMAX_DELAY);
+  closed = close_asked;
+  if (!closed) {
+    shared.phase = SG_SETUP_NET_TRYING;
+    snprintf(shared.name, sizeof shared.name, "%s", session_name);
+    sg_wipe(shared.password, sizeof shared.password);
+    shared.failed = failed;
+    shared.left_s = deadline_s > now ? (unsigned)(deadline_s - now) : 0;
+  }
+  xSemaphoreGive(lock);
+  return !closed;
+}
+
 static uint8_t random_byte(void *ctx) {
   uint8_t b;
   (void)ctx;
@@ -135,7 +154,7 @@ static void session(void *arg) {
   char password[SG_SETUP_PASS_LEN + 1] = "";
   sg_setup_result entered;
   uint64_t deadline = sg_uptime_s() + SG_SETUP_WINDOW_S;
-  bool failed = false, joined = false;
+  bool failed = false, joined = false, ap_open = false;
   sg_setup_net_phase outcome = SG_SETUP_NET_CLOSED;
   uint32_t no;
   (void)arg;
@@ -164,7 +183,9 @@ static void session(void *arg) {
       ESP_LOGW(TAG, "the setup network cannot be opened");
       break;
     }
-    publish(SG_SETUP_NET_OPEN, password, failed, deadline);
+    ap_open = true;
+    /* Closed while the air was scanned: the password is not handed out, the loop says it is closing. */
+    if (!close_asked) publish(SG_SETUP_NET_OPEN, password, failed, deadline);
     SETUP_TRACE("trace: session %u open at %llu ms, close already asked %d", (unsigned)no, TRACE_MS(), (int)close_asked);
     while (!reopen && !close_asked && sg_uptime_s() < deadline) {
       if (sg_setup_take(&entered)) {
@@ -172,7 +193,13 @@ static void session(void *arg) {
         vTaskDelay(pdMS_TO_TICKS(1500));
         sg_setup_close();
         sg_net_set_setup(false);
-        publish(SG_SETUP_NET_TRYING, NULL, failed, deadline);
+        ap_open = false;
+        if (!begin_trying(failed, deadline)) {
+          /* Closed during those 1.5 s: what the form named is neither tried nor saved. */
+          sg_wipe(&entered, sizeof entered);
+          SETUP_TRACE("trace: session %u: a form was taken, then the close: nothing tried", (unsigned)no);
+          break;
+        }
         if (sg_net_join(entered.ssid, entered.password, TRY_MS)) {
           if (!save_joined(&entered)) {
             outcome = SG_SETUP_NET_FAULT;
@@ -198,9 +225,10 @@ static void session(void *arg) {
     }
     SETUP_TRACE("trace: session %u leaves the open network at %llu ms: %s", (unsigned)no, TRACE_MS(),
                 reopen ? "a form was taken" : close_asked ? "close asked" : "time is up");
-    if (!reopen) {
+    if (ap_open) {
       sg_setup_close();
       sg_net_set_setup(false);
+      ap_open = false;
     }
     if (outcome == SG_SETUP_NET_FAULT) break;
   }
@@ -210,8 +238,8 @@ static void session(void *arg) {
   say_memory(joined ? "setup after close (station joined)" : "setup after close");
   ESP_LOGI(TAG, "setup task stack left %u bytes", (unsigned)uxTaskGetStackHighWaterMark(NULL));
   if (outcome != SG_SETUP_NET_JOINED && outcome != SG_SETUP_NET_FAULT) {
-    /* Closed, timed out or not opened: the screen is the flow's again at once, and the device goes back to the
-     * network it had (if it has one), without waiting for it. */
+    /* Closed, timed out or not opened: the network is closed, and the device goes back to the network it had (if it
+     * has one), without waiting for it. The screen is the flow's again once the session ends, just below. */
     xSemaphoreTake(lock, portMAX_DELAY);
     shared.phase = outcome;
     sg_wipe(shared.password, sizeof shared.password);
@@ -253,9 +281,19 @@ bool sg_setup_net_start(const char *fingerprint) {
   return true;
 }
 
-void sg_setup_net_close(void) {
-  close_asked = true;
-  SETUP_TRACE("trace: close asked at %llu ms", TRACE_MS());
+bool sg_setup_net_close(void) {
+  bool taken = false;
+  if (!lock) return false;
+  xSemaphoreTake(lock, portMAX_DELAY);
+  /* Only while the network is opening or open: once a network is being tried, it is tried to the end (and the loop
+   * shows that). Under the lock, against begin_trying. */
+  if (shared.running && (shared.phase == SG_SETUP_NET_OPENING || shared.phase == SG_SETUP_NET_OPEN)) {
+    close_asked = true;
+    taken = true;
+  }
+  xSemaphoreGive(lock);
+  SETUP_TRACE("trace: close asked at %llu ms: %s", TRACE_MS(), taken ? "taken" : "refused, a network is being tried");
+  return taken;
 }
 
 void sg_setup_net_get(sg_setup_net_state *out) {

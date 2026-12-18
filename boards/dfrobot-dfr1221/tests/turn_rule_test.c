@@ -1,0 +1,321 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * Host check of what the loop's turn decides (../main/turn_rule.c), run as app_main.c runs it, a turn every 20 ms, with
+ * the setup session as setup_net.c publishes it:
+ *   - a setup session whose task could not be made is said once and not tried again on every turn, and the note can
+ *     be taken away (final review 37, finding 4);
+ *   - closing it keeps the screen covered (the flow stands still) until the task has closed its network, and a close
+ *     the task refused (a network already being tried) shows that network being tried (finding 3);
+ *   - the reset chosen on the setup screen is asked of the flow once, after the task ended (finding 2);
+ *   - a session that ended on a fault stops the turn (finding 10);
+ *   - a finger that came down before a question appeared answers nothing on it (finding 1), through the shared press
+ *     reading (../../common/lvgl/src/press.c).
+ * Build: from boards/dfrobot-dfr1221,
+ *   cc -std=c11 -Wall -Wextra -Werror -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs \
+ *     -I ../common/lvgl/src -I ../../core/include tests/turn_rule_test.c main/turn_rule.c ../common/lvgl/src/press.c \
+ *     -o /tmp/turn_rule_test && /tmp/turn_rule_test
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include "press.h"
+#include "turn_rule.h"
+
+static int failures, checks;
+
+#define CHECK(name, cond)                                                \
+  do {                                                                   \
+    checks++;                                                            \
+    if (!(cond)) {                                                       \
+      printf("FAIL %s (%s:%d): %s\n", name, __FILE__, __LINE__, #cond); \
+      failures++;                                                        \
+    }                                                                    \
+  } while (0)
+
+#define TURN_MS 20u
+
+/* The loop around the gate, as app_main.c has it: the session as the task publishes it, what the turn did. */
+typedef struct {
+  sg_setup_gate gate;
+  sg_setup_net_state st;
+  uint64_t now;
+  bool start_ok;      /* what sg_setup_net_start says when it is called */
+  bool lock_fails;    /* sg_setup_net_start fails before it starts a session (no lock) */
+  bool close_refused; /* sg_setup_net_close refuses (a network is being tried) */
+  unsigned starts, closes, resets, faults, flow_steps;
+  bool on;
+} rig;
+
+static void rig_init(rig *r, bool have_saved) {
+  memset(r, 0, sizeof *r);
+  r->now = 1000;
+  r->start_ok = true;
+  sg_setup_gate_init(&r->gate, have_saved, r->now);
+}
+
+/* sg_setup_net_start, as setup_net.c does it: a new session that is opening, or one that ends at once as UNAVAILABLE
+ * when its task cannot be made; nothing at all when there is no lock. */
+static bool fake_start(rig *r) {
+  r->starts++;
+  if (r->lock_fails) return false;
+  if (r->st.running) return false;
+  r->st.session++;
+  r->st.running = true;
+  r->st.phase = SG_SETUP_NET_OPENING;
+  if (!r->start_ok) {
+    r->st.running = false;
+    r->st.phase = SG_SETUP_NET_UNAVAILABLE;
+    return false;
+  }
+  return true;
+}
+
+/* One turn: read, start, the touch on item `item` (-1: none), cover, the flow step, the reset. As turn() in
+ * app_main.c. */
+static void turn(rig *r, int item) {
+  int said;
+  r->now += TURN_MS;
+  said = sg_setup_gate_read(&r->gate, &r->st, false, r->now);
+  if (said == SG_SETUP_READ_FAULT) {
+    r->faults++;
+    return; /* the turn stops before the flow */
+  }
+  if (sg_setup_gate_may_start(&r->gate, &r->st, false, false, r->now)) {
+    bool ok = fake_start(r);
+    sg_setup_gate_started(&r->gate, ok, &r->st, r->now);
+  }
+  r->on = sg_setup_gate_on(&r->gate, &r->st);
+  if (r->on && item >= 0 && sg_setup_gate_choose(&r->gate, &r->st, item) == SG_SETUP_DO_CLOSE_SESSION) {
+    r->closes++;
+    if (r->close_refused) sg_setup_gate_refused(&r->gate);
+  }
+  r->on = sg_setup_gate_on(&r->gate, &r->st);
+  if (!r->on && sg_setup_gate_take_reset(&r->gate, &r->st)) r->resets++;
+  if (!r->on) r->flow_steps++;
+}
+
+static void turns(rig *r, unsigned n) {
+  unsigned i;
+  for (i = 0; i < n; i++) turn(r, -1);
+}
+
+static void open_session(rig *r) {
+  rig_init(r, false);
+  turn(r, -1); /* asked for at start: started */
+  r->st.phase = SG_SETUP_NET_OPEN;
+  turn(r, -1);
+}
+
+/* The task ended: as end() in setup_net.c. */
+static void task_ends(rig *r, sg_setup_net_phase outcome) {
+  r->st.phase = outcome;
+  r->st.running = false;
+}
+
+/* ---- finding 4: the task cannot be made ---- */
+
+static void start_failure_said_once(void) {
+  rig r;
+  unsigned before;
+  rig_init(&r, false);
+  r.start_ok = false;
+  turn(&r, -1);
+  CHECK("start fails: tried once", r.starts == 1);
+  CHECK("start fails: the setup screen stands with the outcome", r.on && r.gate.note_until_ms != 0);
+  CHECK("start fails: the note says it could not be opened", r.gate.note_phase == SG_SETUP_NET_UNAVAILABLE);
+  CHECK("start fails: the note can be taken away", sg_setup_gate_offer(&r.gate, &r.st) == SG_SETUP_OFFER_DISMISS);
+  before = r.flow_steps;
+  turns(&r, (SG_SETUP_NOTE_MS - 100u) / TURN_MS);
+  CHECK("start fails: not tried again on every turn", r.starts == 1);
+  CHECK("start fails: the flow stands while the note is said", r.flow_steps == before);
+  turns(&r, 200u / TURN_MS);
+  CHECK("start fails: the note ends by itself", !r.on && r.gate.note_until_ms == 0);
+  turns(&r, 60000u / TURN_MS);
+  CHECK("start fails: a minute later, still not tried again", r.starts == 1);
+  CHECK("start fails: the flow runs again", r.flow_steps > before);
+  /* Asked for again: tried again, once. */
+  sg_setup_gate_hold(&r.gate, &r.st, r.now);
+  turns(&r, 10);
+  CHECK("start fails: a new hold tries once more", r.starts == 2);
+}
+
+static void start_failure_dismissed(void) {
+  rig r;
+  rig_init(&r, false);
+  r.start_ok = false;
+  turn(&r, -1);
+  turn(&r, 0);
+  CHECK("start fails, note taken away: off the screen at once", !r.on);
+  turns(&r, 50);
+  CHECK("start fails, note taken away: not tried again", r.starts == 1);
+}
+
+static void start_failure_without_a_session(void) {
+  rig r;
+  rig_init(&r, false);
+  r.lock_fails = true;
+  turn(&r, -1);
+  CHECK("no lock: said as could not be opened", r.on && r.gate.note_phase == SG_SETUP_NET_UNAVAILABLE);
+  turns(&r, 500);
+  CHECK("no lock: tried once", r.starts == 1);
+  CHECK("no lock: off the screen after the note", !r.on);
+}
+
+/* ---- finding 3: closing keeps the screen until the task ended ---- */
+
+static void close_waits_for_the_task(void) {
+  rig r;
+  unsigned steps;
+  open_session(&r);
+  CHECK("open: cancel and reset offered", sg_setup_gate_offer(&r.gate, &r.st) == SG_SETUP_OFFER_CANCEL_RESET);
+  steps = r.flow_steps;
+  turn(&r, 0);
+  CHECK("cancel: the session is told", r.closes == 1);
+  CHECK("cancel: still covered while the task closes its network", r.on);
+  CHECK("cancel: the screen says it is closing", sg_setup_gate_closing(&r.gate, &r.st));
+  CHECK("cancel: nothing to touch while it closes", sg_setup_gate_offer(&r.gate, &r.st) == SG_SETUP_OFFER_NONE);
+  /* The task still in its 1.5 s after a form, then shutting the servers down: well over a second. */
+  turns(&r, 2000u / TURN_MS);
+  CHECK("cancel: covered for as long as the task runs", r.on && r.flow_steps == steps);
+  r.st.phase = SG_SETUP_NET_CLOSED; /* the task's last moment: closed, going back to the saved network */
+  turns(&r, 3);
+  CHECK("cancel: covered until the task has ended, closing said", r.on && sg_setup_gate_closing(&r.gate, &r.st) && r.flow_steps == steps);
+  task_ends(&r, SG_SETUP_NET_CLOSED);
+  turn(&r, -1);
+  CHECK("cancel: off the screen once the task ended", !r.on && r.flow_steps == steps + 1);
+  CHECK("cancel: no note", r.gate.note_until_ms == 0);
+  /* The setup network could not be opened after all (the scan was under way): the person closed it, nothing to say. */
+  open_session(&r);
+  r.st.phase = SG_SETUP_NET_OPENING;
+  turn(&r, 0);
+  task_ends(&r, SG_SETUP_NET_UNAVAILABLE);
+  turn(&r, -1);
+  CHECK("cancel while opening, then it could not open: nothing said", !r.on && r.gate.note_until_ms == 0);
+}
+
+static void close_refused_shows_trying(void) {
+  rig r;
+  open_session(&r);
+  r.close_refused = true;
+  r.st.phase = SG_SETUP_NET_TRYING; /* the task said TRYING first, under its lock */
+  turn(&r, 0);
+  CHECK("refused close: nothing offered while trying, so nothing asked", r.closes == 0);
+  /* The touch landed on the OPEN screen in the same turn the task said TRYING: as the loop sees it, OPEN. */
+  open_session(&r);
+  r.close_refused = true;
+  turn(&r, 0);
+  CHECK("refused close: the session was asked", r.closes == 1);
+  r.st.phase = SG_SETUP_NET_TRYING;
+  turn(&r, -1);
+  CHECK("refused close: not closing, the network is being tried", r.on && !sg_setup_gate_closing(&r.gate, &r.st));
+  CHECK("refused close: no reset left behind", !r.gate.reset_after);
+}
+
+/* ---- finding 2: the reset from the setup screen ---- */
+
+static void reset_after_the_task(void) {
+  rig r;
+  unsigned i;
+  open_session(&r);
+  turn(&r, 1);
+  CHECK("reset: the session is closed first", r.closes == 1);
+  turns(&r, 50);
+  CHECK("reset: not asked while the task runs", r.resets == 0 && r.on);
+  /* The rule itself, not only the loop's order: asked directly while the task runs, it gives nothing and keeps it. */
+  CHECK("reset: the rule refuses while the task runs", sg_setup_gate_take_reset(&r.gate, &r.st) == 0 && r.gate.reset_after);
+  task_ends(&r, SG_SETUP_NET_CLOSED);
+  turn(&r, -1);
+  CHECK("reset: asked once the task ended", r.resets == 1 && !r.on);
+  for (i = 0; i < 50; i++) turn(&r, -1);
+  CHECK("reset: asked once", r.resets == 1);
+  /* Chosen before the session started: nothing to close, asked at once. */
+  rig_init(&r, true);
+  sg_setup_gate_hold(&r.gate, &r.st, r.now);
+  r.gate.wanted_ms = r.now;
+  CHECK("reset before start: offered", sg_setup_gate_offer(&r.gate, &r.st) == SG_SETUP_OFFER_CANCEL_RESET);
+  r.gate.wanted = true;
+  {
+    /* The turn as the loop has it, with the start held back by a request to the hub. */
+    r.now += TURN_MS;
+    (void)sg_setup_gate_read(&r.gate, &r.st, true, r.now);
+    CHECK("reset before start: nothing to close", sg_setup_gate_choose(&r.gate, &r.st, 1) == SG_SETUP_DO_NOTHING);
+    CHECK("reset before start: off the screen", !sg_setup_gate_on(&r.gate, &r.st));
+    CHECK("reset before start: asked", sg_setup_gate_take_reset(&r.gate, &r.st) == 1);
+    CHECK("reset before start: once", sg_setup_gate_take_reset(&r.gate, &r.st) == 0);
+  }
+  /* Cancel is not reset. */
+  open_session(&r);
+  turn(&r, 0);
+  task_ends(&r, SG_SETUP_NET_CLOSED);
+  turns(&r, 5);
+  CHECK("cancel asks no reset", r.resets == 0);
+}
+
+/* ---- finding 10: a fault stops the turn ---- */
+
+static void fault_stops_the_turn(void) {
+  rig r;
+  unsigned steps;
+  open_session(&r);
+  r.st.phase = SG_SETUP_NET_TRYING;
+  turn(&r, -1);
+  steps = r.flow_steps;
+  task_ends(&r, SG_SETUP_NET_FAULT);
+  turn(&r, -1);
+  CHECK("fault: said", r.faults == 1);
+  CHECK("fault: no flow step in that turn", r.flow_steps == steps);
+}
+
+/* ---- the start's wait for a saved network ---- */
+
+static void saved_network_wait(void) {
+  rig r;
+  rig_init(&r, true);
+  turns(&r, (SG_SETUP_SAVED_WAIT_MS - 1000u) / TURN_MS);
+  CHECK("saved network: not opened while it is waited for", r.starts == 0);
+  turns(&r, 2000u / TURN_MS);
+  CHECK("saved network: opened once it did not come up", r.starts == 1);
+}
+
+/* ---- finding 1: a question takes no finger that came down before it ---- */
+
+static void question_takes_no_earlier_finger(void) {
+  sg_press finger;
+  sg_raw_input in;
+  int voided;
+  CHECK("question: the company question is new after reading", sg_question_is_new(SG_SCREEN_CONNECTING, "", SG_SCREEN_CONFIRM, "Acme"));
+  CHECK("question: a new name is a new question", sg_question_is_new(SG_SCREEN_CONFIRM, "Acme", SG_SCREEN_CONFIRM, "Acme Ltd"));
+  CHECK("question: the reset question is new", sg_question_is_new(SG_SCREEN_STATUS, "", SG_SCREEN_RESET_CONFIRM, NULL));
+  CHECK("question: the same question is not new", !sg_question_is_new(SG_SCREEN_CONFIRM, "Acme", SG_SCREEN_CONFIRM, "Acme"));
+  CHECK("question: the status is no question", !sg_question_is_new(SG_SCREEN_CONFIRM, "Acme", SG_SCREEN_STATUS, "Acme"));
+  /* The finger comes down at 1000 ms on "connecting"; the question stands from 1300; it lifts over "correct" at 1400. */
+  for (voided = 0; voided < 2; voided++) {
+    memset(&finger, 0, sizeof finger);
+    (void)sg_press_touch(&finger, 1, 120, 300, 1000);
+    (void)sg_press_touch(&finger, 1, 120, 300, 1280);
+    if (voided && sg_question_is_new(SG_SCREEN_CONNECTING, "", SG_SCREEN_CONFIRM, "Acme")) sg_press_void_before(&finger, 1300);
+    in = sg_press_touch(&finger, 0, 120, 300, 1400);
+    if (voided) CHECK("question: the finger from before answers nothing", in.kind == SG_RAW_NONE);
+    else CHECK("question: without the rule the same finger would answer (the check can fail)", in.kind == SG_RAW_TOUCH);
+  }
+  /* A finger that comes down on the question does answer. */
+  memset(&finger, 0, sizeof finger);
+  sg_press_void_before(&finger, 1300);
+  (void)sg_press_touch(&finger, 1, 120, 300, 1350);
+  in = sg_press_touch(&finger, 0, 120, 300, 1450);
+  CHECK("question: a finger that came down on it answers", in.kind == SG_RAW_TOUCH);
+}
+
+int main(void) {
+  start_failure_said_once();
+  start_failure_dismissed();
+  start_failure_without_a_session();
+  close_waits_for_the_task();
+  close_refused_shows_trying();
+  reset_after_the_task();
+  fault_stops_the_turn();
+  saved_network_wait();
+  question_takes_no_earlier_finger();
+  printf("turn_rule_test: %d checks, %d failures\n", checks, failures);
+  return failures ? 1 : 0;
+}
