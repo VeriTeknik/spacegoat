@@ -89,6 +89,7 @@ static struct {
   /* The finger, and what it did, until a turn takes it. */
   sg_press finger;
   sg_press_queue queue;
+  sg_touch_silence silence; /* failed readings of the touch controller under the finger */
   /* Sleep: whether the screen is dark and the finger that lit it is still down (sleep_rule.h), and whether the
    * backlight was last set off. */
   sg_sleep sleep;
@@ -638,9 +639,8 @@ static void apply_backlight(const char *why) {
   ESP_LOGI(TAG, "screen %s", why);
 }
 
-/* What the finger did since the last look. A reading that fails counts as no finger on the glass for the press
- * reading: the controller does not answer while it sleeps, which is when nothing touches it. The sleep step is told it
- * failed: under the finger that lit the screen it is not that finger's lift. */
+/* What the finger did since the last look. A reading that fails says nothing about a finger that is down, to the
+ * press reading as to the sleep step: only a controller silent for a second has let it go (sg_finger_reading). */
 static void read_finger(bool touch_ok) {
   bool down = false, read_ok;
   int32_t x = 0, y = 0;
@@ -666,10 +666,10 @@ static void read_finger(bool touch_ok) {
       return;
     }
   }
-  in = sg_press_touch(&app.finger, down, x, y, now);
+  in = sg_finger_reading(&app.finger, &app.silence, !read_ok ? SG_FINGER_UNKNOWN : down ? SG_FINGER_DOWN : SG_FINGER_UP, x, y, now);
   TRACE(trace_finger(read_ok, was_down, since_ms, in, now));
   if (in.kind != SG_RAW_NONE) sg_press_queue_push(&app.queue, in, now);
-  in = sg_press_tick(&app.finger, now);
+  in = sg_finger_tick(&app.finger, &app.silence, now);
   TRACE(if (in.kind != SG_RAW_NONE) ESP_LOGI(TAG, "trace: held 5 s: hold"));
   if (in.kind != SG_RAW_NONE) sg_press_queue_push(&app.queue, in, now);
 }

@@ -55,3 +55,24 @@ void sg_sleep_turn(sg_sleep *s, const sg_sleep_facts *f, uint64_t now_ms, uint64
 }
 
 int sg_sleep_dark(const sg_sleep *s) { return s->dark; }
+
+sg_raw_input sg_finger_reading(sg_press *finger, sg_touch_silence *s, int reading, int32_t x, int32_t y, uint64_t now_ms) {
+  sg_raw_input none = {SG_RAW_NONE, 0, 0, 0};
+  if (reading != SG_FINGER_UNKNOWN) {
+    s->unknown = 0;
+    return sg_press_touch(finger, reading == SG_FINGER_DOWN, x, y, now_ms);
+  }
+  if (!s->unknown) {
+    s->unknown = 1;
+    s->unknown_since_ms = now_ms;
+  }
+  if (finger->down && now_ms >= s->unknown_since_ms && now_ms - s->unknown_since_ms >= SG_SLEEP_UNKNOWN_LIFT_MS)
+    return sg_press_touch(finger, 0, finger->x, finger->y, s->unknown_since_ms);
+  return none;
+}
+
+sg_raw_input sg_finger_tick(sg_press *finger, const sg_touch_silence *s, uint64_t now_ms) {
+  sg_raw_input none = {SG_RAW_NONE, 0, 0, 0};
+  if (s->unknown) return none;
+  return sg_press_tick(finger, now_ms);
+}

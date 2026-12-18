@@ -8,6 +8,8 @@
 #define SG_SLEEP_RULE_H
 #include <stdint.h>
 
+#include "press.h"
+
 /* What is true on the glass this turn; 0 false, anything else true. */
 typedef struct {
   int calm;          /* the status screen stands with the level calm */
@@ -51,7 +53,7 @@ typedef struct {
 
 void sg_sleep_init(sg_sleep *s, uint64_t now_ms);
 /* One reading of the finger (`reading`: SG_FINGER_UP, SG_FINGER_DOWN or SG_FINGER_UNKNOWN). Returns 1 when the reading
- * goes on to the press reading (an unknown one as "off the glass"), 0 when it is the waking touch's: from the reading
+ * goes on to the press reading (sg_finger_reading, below), 0 when it is the waking touch's: from the reading
  * that lights a dark screen until one that finds the finger lifted (or SG_SLEEP_UNKNOWN_LIFT_MS of failed readings),
  * so that the touch is no tap, no swipe, no long press and no part of a hold. A failed reading is never taken for the
  * lift: the finger may still be down. `woke` (may be NULL) is set to 1 on the reading that lit the screen, else 0. */
@@ -60,4 +62,21 @@ int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke);
  * level that leaves calm lights it without a touch). The limit counts only while the facts are all quiet. */
 void sg_sleep_turn(sg_sleep *s, const sg_sleep_facts *f, uint64_t now_ms, uint64_t limit_ms);
 int sg_sleep_dark(const sg_sleep *s);
+
+/* The touch controller's readings, for the press reading (press.h), after sg_sleep_finger let them through. A reading
+ * that failed says nothing about a finger that is down: it neither lifts it nor, when the next reading finds it down,
+ * starts a new press of it with a later beginning, which would let one finger put down on a new question answer it
+ * after the guard (spec/device.md 8.1); and the time it is not heard from does not make it a hold. Only a controller
+ * silent for SG_SLEEP_UNKNOWN_LIFT_MS has let it go, as for the touch that lit the screen: the press ends then as if
+ * lifted where it was, when the silence began. */
+typedef struct {
+  int unknown;               /* the readings since unknown_since_ms all failed */
+  uint64_t unknown_since_ms;
+} sg_touch_silence;
+/* One reading (`reading`: SG_FINGER_UP, SG_FINGER_DOWN or SG_FINGER_UNKNOWN; `x`, `y` only when down): what the press
+ * reading makes of it (sg_press_touch). */
+sg_raw_input sg_finger_reading(sg_press *finger, sg_touch_silence *s, int reading, int32_t x, int32_t y, uint64_t now_ms);
+/* After it, every reading: the hold of a finger heard from at the last reading (sg_press_tick); none while the
+ * controller is silent. */
+sg_raw_input sg_finger_tick(sg_press *finger, const sg_touch_silence *s, uint64_t now_ms);
 #endif

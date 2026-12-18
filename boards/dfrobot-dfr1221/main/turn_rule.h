@@ -109,4 +109,5 @@ void sg_turn_spend_finger(sg_press *finger);
  * screen's "Cancel" and a second one at the same spot cannot meet the erase button. The setup screen's own "Reset"
  * still asks the question, after the session has closed (sg_setup_gate_take_reset). */
 void sg_turn_setup_took_screen(sg_flow *flow, bool shown_before, bool seen);
+
 #endif

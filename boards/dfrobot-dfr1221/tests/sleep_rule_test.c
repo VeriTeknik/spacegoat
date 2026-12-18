@@ -3,7 +3,8 @@
  * Host check of when the screen goes dark (../main/sleep_rule.c, plan Review Focus 1 and 2): only while the status is
  * calm and no alert frame, pairing, setup network, menu or question is up, and only after the limit; a level that
  * leaves calm lights it again without a touch; and the touch that wakes a dark screen does nothing else, also when a
- * reading under it fails (a failed reading is not its lift; a controller silent for a second is).
+ * reading under it fails (a failed reading is not its lift; a controller silent for a second is). Any other finger is
+ * treated the same way by the press reading (sg_finger_reading): a failed reading neither lifts it nor starts it again.
  * The loop's step (sg_sleep_*) is run here as app_main.c runs it, a reading every 20 ms through the shared press
  * reading (../../common/lvgl/src/press.c), so what the person did is seen as the inputs the loop would take.
  * Build: from boards/dfrobot-dfr1221,
@@ -39,6 +40,7 @@ static int failures, checks;
 typedef struct {
   sg_sleep sleep;
   sg_press finger;
+  sg_touch_silence silence;
   sg_press_queue queue;
   sg_sleep_facts facts;
   uint64_t now;
@@ -56,15 +58,15 @@ static void rig_init(rig *r) {
 
 /* One turn: a reading of the finger (SG_FINGER_UP, SG_FINGER_DOWN or SG_FINGER_UNKNOWN for one that failed), the
  * input the turn takes, then the step's turn. As read_finger in app_main.c: a failed reading reaches the press
- * reading as no finger on the glass. */
+ * reading through sg_finger_reading, and the hold through sg_finger_tick. */
 static void step(rig *r, int reading, int32_t x, int32_t y) {
-  int woke = 0, down = reading == SG_FINGER_DOWN;
+  int woke = 0;
   sg_raw_input in;
   r->now += TURN_MS;
   if (sg_sleep_finger(&r->sleep, reading, r->now, &woke)) {
-    in = sg_press_touch(&r->finger, down, x, y, r->now);
+    in = sg_finger_reading(&r->finger, &r->silence, reading, x, y, r->now);
     if (in.kind != SG_RAW_NONE) sg_press_queue_push(&r->queue, in, r->now);
-    in = sg_press_tick(&r->finger, r->now);
+    in = sg_finger_tick(&r->finger, &r->silence, r->now);
     if (in.kind != SG_RAW_NONE) sg_press_queue_push(&r->queue, in, r->now);
   } else {
     sg_press_drop(&r->finger);
@@ -233,6 +235,53 @@ static void touch_keeps_it_lit(void) {
   CHECK("that touch, on a lit screen, is a tap", r.inputs[SG_RAW_TOUCH] == 1);
 }
 
+/* One finger on the glass, and a reading that fails under it: the same press, from the moment it came down. */
+static void failed_reading_keeps_the_press(void) {
+  sg_press finger;
+  sg_touch_silence s;
+  sg_raw_input in;
+  memset(&finger, 0, sizeof finger);
+  memset(&s, 0, sizeof s);
+  /* Down on "erase" 200 ms after the question; a bus error at 720; down again at 740; lifted at 900. */
+  in = sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 250, 200, 10200);
+  CHECK("failed reading: down is nothing yet", in.kind == SG_RAW_NONE);
+  in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 10720);
+  CHECK("failed reading: no release of the finger", in.kind == SG_RAW_NONE && finger.down);
+  in = sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 250, 201, 10740);
+  CHECK("failed reading: still nothing", in.kind == SG_RAW_NONE);
+  in = sg_finger_reading(&finger, &s, SG_FINGER_UP, 0, 0, 10900);
+  CHECK("failed reading: the tap began when the finger came down", in.kind == SG_RAW_TOUCH && in.down_ms == 10200);
+  CHECK("failed reading: its beginning is within the guard of a question shown at 10000", in.down_ms < 10000u + SG_FLOW_COMMIT_GUARD_MS);
+  /* A controller silent for a second has let the finger go: a lift, where it was, from when it came down. */
+  in = sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 100, 100, 20000);
+  in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 20100);
+  CHECK("silence: not yet a lift", in.kind == SG_RAW_NONE && finger.down);
+  in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 21099);
+  CHECK("silence: not yet a lift at 999 ms", in.kind == SG_RAW_NONE && finger.down);
+  in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 21100);
+  CHECK("silence: a lift after a second", in.kind == SG_RAW_TOUCH && in.down_ms == 20000 && in.x == 100 && !finger.down);
+  /* Failed readings with nothing on the glass are nothing. */
+  in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 30000);
+  CHECK("silence: nothing without a finger", in.kind == SG_RAW_NONE);
+  /* The time a finger is not heard from is no hold: down at 40000, silent from 44200; at 45000 it would be five
+   * seconds down, but it was last heard at 4.2 s. The lift a second into the silence is a touch, where it was. */
+  memset(&s, 0, sizeof s);
+  (void)sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 100, 100, 40000);
+  CHECK("silence: no hold before it", sg_finger_tick(&finger, &s, 44000).kind == SG_RAW_NONE);
+  (void)sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 44200);
+  CHECK("silence: no hold while silent", sg_finger_tick(&finger, &s, 45000).kind == SG_RAW_NONE);
+  in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 45200);
+  CHECK("silence: the lift is a touch, not a hold", in.kind == SG_RAW_TOUCH && in.down_ms == 40000);
+  CHECK("silence: and nothing after it", sg_finger_tick(&finger, &s, 45300).kind == SG_RAW_NONE);
+  /* Heard from again, still down: the same press, and its hold at five seconds. */
+  memset(&s, 0, sizeof s);
+  (void)sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 100, 100, 50000);
+  (void)sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 54500);
+  (void)sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 100, 100, 54800);
+  in = sg_finger_tick(&finger, &s, 55000);
+  CHECK("heard again: the hold of the same press", in.kind == SG_RAW_HOLD && in.down_ms == 50000);
+}
+
 int main(void) {
   sg_sleep_facts calm = {1, 0, 0, 0, 0};
   assert(sg_sleep_due(&calm, 600000, 600000));
@@ -259,6 +308,7 @@ int main(void) {
   touch_keeps_it_lit();
   waking_touch_survives_a_failed_reading();
   silent_controller_ends_the_waking_touch();
+  failed_reading_keeps_the_press();
   printf("sleep_rule_test: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }
