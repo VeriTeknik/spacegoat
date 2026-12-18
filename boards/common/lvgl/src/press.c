@@ -109,6 +109,8 @@ sg_raw_input sg_press_touch_report(sg_press *finger, int down, int32_t x, int32_
   return in;
 }
 
+int sg_press_board_screen_had_it(int shown_before, int on_now) { return shown_before || on_now; }
+
 sg_input sg_press_view_input(sg_raw_kind kind) {
   switch (kind) {
     case SG_RAW_SWIPE_NEXT:

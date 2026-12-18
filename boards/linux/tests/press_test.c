@@ -418,6 +418,12 @@ int main(void) {
     CHECK(!sg_press_clocks_turn(&c, 17466, 10466));
   }
 
+  /* Rereview 8 of 37: an input in the turn the board's own screen leaves the glass is that screen's. */
+  CHECK(sg_press_board_screen_had_it(1, 0));
+  CHECK(sg_press_board_screen_had_it(0, 1));
+  CHECK(sg_press_board_screen_had_it(1, 1));
+  CHECK(!sg_press_board_screen_had_it(0, 0));
+
   printf("%d checks, %d failed\n", checked, failed);
   return failed ? 1 : 0;
 }

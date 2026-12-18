@@ -135,7 +135,7 @@ void sg_turn_setup_took_screen(sg_flow *flow, bool shown_before, bool seen) {
   if (seen && !shown_before) sg_flow_drop_reset(flow);
 }
 
-bool sg_turn_input_is_setups(bool shown_before, bool on_now) { return shown_before || on_now; }
+bool sg_turn_input_is_setups(bool shown_before, bool on_now) { return sg_press_board_screen_had_it(shown_before, on_now) != 0; }
 
 void sg_turn_lit_again(sg_rotation *rotation, uint64_t now_ms) {
   /* Told once that nothing turns: the next call with a calm, fresh status starts the turn from the status. */

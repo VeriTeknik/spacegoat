@@ -85,6 +85,7 @@ static struct {
   sg_setup_state setup;
   enum { SETUP_IDLE, SETUP_WANTED, SETUP_ASKED } setup_request; /* wanted: asked for, waits for the flow to be idle */
   enum { NOTE_NONE, NOTE_JOINED, NOTE_UNAVAILABLE } setup_note;
+  int setup_shown; /* the setup screen had the glass the turn before */
   uint64_t setup_retry_ms, setup_until_ms;
   uint64_t cards_retry_ms;
   size_t cards_used;
@@ -1056,6 +1057,10 @@ void sg_app_turn(const sg_raw_input *input) {
       }
       if (app.menu != MENU_CLOSED) menu_close();
       tick.input = SG_IN_NONE;
+    } else if (did && sg_press_board_screen_had_it(app.setup_shown, setup_on)) {
+      /* The setup screen left the glass this turn (its note ran out, its session ended): the input was on it, not on
+       * the flow's screen, which the person did not see. It answers nothing. */
+      tick.input = SG_IN_NONE;
     } else if (app.menu != MENU_CLOSED) {
       /* The menu has the keys. Left alone for a minute, or waiting too long for a secret, it closes itself. */
       if (did) menu_input(input, tick.mono_ms, tick.input_down_ms);
@@ -1079,6 +1084,7 @@ void sg_app_turn(const sg_raw_input *input) {
     } else {
       tick.input = to_flow_input(input);
     }
+    app.setup_shown = setup_on;
   }
   cards_pump(tick.mono_ms);
   {

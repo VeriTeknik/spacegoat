@@ -77,6 +77,11 @@ sg_input sg_press_meaning(sg_raw_kind kind, int has_primary, int has_secondary, 
  * long press of a single button are the next view; a swipe from left to right and the key that moves the focus (Tab,
  * the arrows) the previous one; anything else turns nothing. A single button has no way back. */
 sg_input sg_press_view_input(sg_raw_kind kind);
+/* Whose an input taken this turn is: the board's own screen's (a setup screen, its note) when that screen had the
+ * glass the turn before (`shown_before`) or has it now (`on_now`). One that left the glass this turn (its note ran
+ * out, its session ended) still had it while the finger was down: the input answers nothing on the screen that comes
+ * back (spec/device.md 8.1). 1: the board's own screen's. */
+int sg_press_board_screen_had_it(int shown_before, int on_now);
 /* The device went away while it was held: nothing was pressed. */
 void sg_press_drop(sg_press *press);
 /* Two clocks a loop may have: the one the presses are timed on (on Linux CLOCK_MONOTONIC, which stands still while the
