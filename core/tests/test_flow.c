@@ -1116,6 +1116,53 @@ static void test_refused_pairs_again_by_hand(void) {
   CHECK_INT(view(&r).screen, SG_SCREEN_CONFIRM);
 }
 
+static void test_cover_drops_a_waiting_pair_again_and_correct(void) {
+  rig r;
+  /* "Pair again" pressed on Refused while a status read is out: it waits for the read. Setup comes in front of the
+   * screen, the read fails (Refused stays underneath), setup goes: the press was for a screen that was covered, and
+   * nothing is erased without a new press. */
+  rig_reading(&r, CALM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 401, NULL);
+  CHECK_INT(step(&r), SG_JOB_CLOCK);
+  done_ok(&r, SG_JOB_CLOCK, 1);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 401, NULL);
+  step(&r);
+  CHECK_INT(view(&r).screen, SG_SCREEN_REFUSED);
+  CHECK_INT(until_job(&r, SG_JOB_STATUS, 4000), 1);
+  CHECK_INT(view(&r).screen, SG_SCREEN_REFUSED);
+  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_NONE);
+  CHECK(r.f.want_erase_pairing);
+  sg_flow_cover(&r.f, 1);
+  status_lost(&r);
+  sg_flow_cover(&r.f, 0);
+  {
+    int i, erased = 0;
+    for (i = 0; i < 20; i++) {
+      if (step(&r) == SG_JOB_ERASE_PAIRING) erased = 1;
+      pass(&r, 1);
+    }
+    CHECK(!erased);
+  }
+  CHECK_INT(view(&r).screen, SG_SCREEN_REFUSED);
+  /* Pressed again on the screen back on the glass, it is done. */
+  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_ERASE_PAIRING);
+
+  /* "Correct" the same way: pressed while a read is out, covered, the read fails, uncovered: not stored. */
+  rig_asking(&r);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_NONE);
+  CHECK(r.f.want_store_confirmed);
+  sg_flow_cover(&r.f, 1);
+  status_lost(&r);
+  sg_flow_cover(&r.f, 0);
+  CHECK(!r.f.want_store_confirmed);
+  CHECK(step(&r) != SG_JOB_STORE_CONFIRMED);
+}
+
 static void test_erase_pairing_that_failed_halts(void) {
   rig r;
   rig_reading(&r, CALM);
@@ -2660,6 +2707,7 @@ void test_flow(void) {
   test_status_keeps_being_read_behind_the_reset_question();
   test_cancel_after_refusal_shows_refused();
   test_refused_pairs_again_by_hand();
+  test_cover_drops_a_waiting_pair_again_and_correct();
   test_erase_pairing_that_failed_halts();
   test_tones_flash_and_turns();
   test_reminder_and_mute();

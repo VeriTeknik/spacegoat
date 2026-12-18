@@ -557,7 +557,9 @@ const char *sg_flow_views_path(const sg_flow *f);
  * only if no pace, back-off or newer-version wait is running, and otherwise when it ends.
  * The status is read and judged exactly as before, covered or not; whether the flow is stepped meanwhile is the
  * board's. Covering ends a reset question that stood, and an erase chosen on it that waits (sg_flow_drop_reset):
- * uncovered, the device's own screen comes back, never "erase" (spec/device.md 8.2). Uncovering makes the next
+ * uncovered, the device's own screen comes back, never "erase" (spec/device.md 8.2). It drops a "correct" and a "pair
+ * again" that wait behind a request the same way: they are not done after the cover, a storage job already handed
+ * out is. Uncovering makes the next
  * screen handed out new to the person (sg_flow_shown_anew).
  */
 void sg_flow_cover(sg_flow *f, int covered);

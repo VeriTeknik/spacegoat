@@ -242,8 +242,14 @@ const char *sg_flow_views_path(const sg_flow *f) { return f->views ? f->views_pa
 
 void sg_flow_cover(sg_flow *f, int covered) {
   if (f->covered && !covered) f->anew = 1;
-  /* Something of the board's own came in front of the reset question: the question is over (sg_flow_drop_reset). */
-  if (!f->covered && covered) sg_flow_drop_reset(f);
+  /* Something of the board's own came in front of the screen: the reset question is over (sg_flow_drop_reset), and
+   * what a person pressed on the covered screen and still waits behind a request ("correct", "pair again") is not
+   * done later: they saw another screen since. A storage job already handed out is not taken back. */
+  if (!f->covered && covered) {
+    sg_flow_drop_reset(f);
+    f->want_store_confirmed = f->want_erase_pairing = 0;
+    sg_wipe(f->pressed_company, sizeof f->pressed_company);
+  }
   f->covered = covered ? 1 : 0;
   if (f->covered) views_hide(f);
 }
