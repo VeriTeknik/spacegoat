@@ -1230,7 +1230,9 @@ static int mark_inside_number(const sg_view *v) {
   }
   if (!v->mark_len || b <= a) return 0;
   if (a && (l[a - 1] == '-' || l[a - 1] == '+' || l[a - 1] == '%')) return 1;
-  if (l[b] == '%') return 1;
+  /* After it: a percent sign or a plus ("*12*% used", "*12*+ users"), or a dash that opens a range
+   * ("*5*-10 minutes"): the mark is one end of a number or of a range, not the number. */
+  if (l[b] == '%' || l[b] == '+' || (l[b] == '-' && l[b + 1] >= '0' && l[b + 1] <= '9')) return 1;
 #define DIGIT(c) ((c) >= '0' && (c) <= '9')
   if (a && (DIGIT(l[a - 1]) || ((l[a - 1] == ',' || l[a - 1] == '.') && a > 1 && DIGIT(l[a - 2])))) return 1;
   if (DIGIT(l[b]) || ((l[b] == ',' || l[b] == '.') && DIGIT(l[b + 1]))) return 1;
@@ -2844,7 +2846,7 @@ static int dial_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, int *draw
           {SG_LANG_TR, SG_SHAPE_ROW, "*%15*,5 bitti"},      {SG_LANG_EN, SG_SHAPE_SPHERE, "*15*.5 GB free"},
           {SG_LANG_EN, SG_SHAPE_SPHERE, "15.5 GB free"},    {SG_LANG_TR, SG_SHAPE_SPHERE, "15,5 GB boş"},
           /* A sign of the number left outside the emphasis: the digits stay in the sentence. */
-          {SG_LANG_EN, SG_SHAPE_HORIZON, "-*5* \xC2\xB0" "C outside"}, {SG_LANG_EN, SG_SHAPE_HORIZON, "*12*% used"},
+          {SG_LANG_EN, SG_SHAPE_HORIZON, "-*5* \xC2\xB0" "C outside"}, {SG_LANG_EN, SG_SHAPE_HORIZON, "*12*% used"}, {SG_LANG_EN, SG_SHAPE_HORIZON, "*12*+ users"}, {SG_LANG_EN, SG_SHAPE_HORIZON, "*5*-10 minutes"},
           {SG_LANG_TR, SG_SHAPE_ROW, "Bu hafta %*40*"},     {SG_LANG_EN, SG_SHAPE_ROW, "+*12* this week"},
       };
       for (k = 0; k < sizeof parts / sizeof parts[0]; k++) {

@@ -1457,7 +1457,9 @@ static int mark_in_number(const text_model *m) {
   const char *l = m->line;
 #define DIGIT(c) ((c) >= '0' && (c) <= '9')
   if (a && (l[a - 1] == '-' || l[a - 1] == '+' || l[a - 1] == '%')) return 1;
-  if (l[b] == '%') return 1;
+  /* After it: a percent sign or a plus ("*12*% used", "*12*+ users"), or a dash that opens a range
+   * ("*5*-10 minutes"): the mark is one end of a number or of a range, not the number. */
+  if (l[b] == '%' || l[b] == '+' || (l[b] == '-' && l[b + 1] >= '0' && l[b + 1] <= '9')) return 1;
   if (a && (DIGIT(l[a - 1]) || ((l[a - 1] == ',' || l[a - 1] == '.') && a > 1 && DIGIT(l[a - 2])))) return 1;
   if (DIGIT(l[b]) || ((l[b] == ',' || l[b] == '.') && DIGIT(l[b + 1]))) return 1;
 #undef DIGIT
