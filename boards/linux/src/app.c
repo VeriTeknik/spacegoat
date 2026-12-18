@@ -58,6 +58,9 @@ static struct {
   int covered; /* what the flow was last told: something of the board's own stands in front of the status screen */
   int menu_drawn;        /* the menu page drawn last (MENU_CLOSED: none) */
   int menu_presenting;   /* that page is new and not on the glass yet (sg_app_presented): its committing items wait */
+  uint32_t present_gen;  /* one more each time a screen or a menu page becomes new (sg_app_present_gen) */
+  int flow_was_presenting;
+  uint64_t flow_was_shown_at;
   uint64_t menu_sig;     /* what that page offered to choose, as drawn (menu_signature) */
   sg_press_clocks clocks; /* the input's clock and this one, and the last suspend between them */
   uint64_t menu_shown_ms; /* when that page was new on the glass: its committing items wait (sg_commit_too_soon) */
@@ -855,9 +858,12 @@ void sg_app_shown_anew(void) {
   sg_flow_shown_anew(&app.flow);
   /* The menu page on the glass is new again: from the moment it is presented. */
   app.menu_presenting = 1;
+  app.present_gen++;
 }
 
 int sg_app_presenting(void) { return app.flow.presenting || app.menu_presenting; }
+
+uint32_t sg_app_present_gen(void) { return app.present_gen; }
 
 void sg_app_presented(void) {
   uint64_t now = monotonic_ms();
@@ -1119,6 +1125,10 @@ void sg_app_turn(const sg_raw_input *input) {
   if (tones && app.config.tone) app.config.tone(tones);
 
   sg_flow_view_get(&app.flow, &tick, &app.view);
+  /* The flow's screen became new: it was not waiting to be presented, or it is another one since (a new shown_at). */
+  if (app.flow.presenting && (!app.flow_was_presenting || app.flow.shown_at_ms != app.flow_was_shown_at)) app.present_gen++;
+  app.flow_was_presenting = app.flow.presenting;
+  app.flow_was_shown_at = app.flow.shown_at_ms;
   /* The focus starts on the safe button of every screen, and goes back to it when the question changes: a
    * person who had moved it to "correct" for one name has not moved it for the next. */
   if (app.view.screen != app.last_screen || strcmp(app.focus_company, app.view.company ? app.view.company : "") != 0) app.focus_secondary = 0;
@@ -1130,7 +1140,10 @@ void sg_app_turn(const sg_raw_input *input) {
      * wait from then. So is a page whose items changed under the person (menu_signature). */
     int page = setup_on ? (int)MENU_CLOSED : (int)app.menu;
     uint64_t sig = menu_signature(page);
-    if (page != app.menu_drawn || sig != app.menu_sig) app.menu_presenting = 1;
+    if (page != app.menu_drawn || sig != app.menu_sig) {
+      app.menu_presenting = 1;
+      app.present_gen++;
+    }
     app.menu_drawn = page;
     app.menu_sig = sig;
   }

@@ -46,7 +46,7 @@ typedef struct {
   int clip_count, clip_all;
 } drm_out;
 
-static drm_out out = {-1, 0, 0, 0, {{0, 0, NULL}, {0, 0, NULL}}, 0, NULL, {1, -1, 0, 0, 0}, {{0, 0, 0, 0}}, 0, 0};
+static drm_out out = {-1, 0, 0, 0, {{0, 0, NULL}, {0, 0, NULL}}, 0, NULL, {1, -1, 0, 0, 0, 0, 0, 0}, {{0, 0, 0, 0}}, 0, 0};
 /* The buffers are blanked from a second thread and drawn, shown and given back from the first: never both at once.
  * Only the wait for a flip is outside the lock, so a blank never waits for the screen. */
 static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -107,7 +107,8 @@ static int must_wait(void) {
 }
 
 /* Until the flip that was asked for is on the screen, for 100 ms at most: 1 when it is (or none was out), 0 when the
- * wait ran out or the events could not be read. A flip still missing when the next frame is finished ends flipping. */
+ * wait ran out or the events could not be read. A flip still missing when the next frame is finished ends flipping.
+ * Whether a screen is presented is not this answer but the serial of the frame on the glass (sg_flip_presented). */
 static int wait_for_flip(void) {
   uint64_t until = now_ms() + FLIP_WAIT_MS;
   while (must_wait()) {
@@ -343,7 +344,25 @@ void sg_backend_drm_redrawn(void) {
   pthread_mutex_unlock(&out_lock);
 }
 
-int sg_backend_drm_shown(void) { return wait_for_flip(); }
+uint64_t sg_backend_drm_next_frame(void) {
+  uint64_t n;
+  pthread_mutex_lock(&out_lock);
+  n = out.flip.serial + 1;
+  pthread_mutex_unlock(&out_lock);
+  return n;
+}
+
+int sg_backend_drm_presented(uint64_t want) {
+  int p;
+  /* A flip out is waited for (100 ms at most): it may be the one that shows `want`. Its event is taken here or in
+   * any later wait; the glass is known by serial, so whichever sees it counts. */
+  (void)wait_for_flip();
+  pthread_mutex_lock(&out_lock);
+  /* No screen: nothing to wait for. */
+  p = out.fd < 0 ? 1 : sg_flip_presented(&out.flip, want);
+  pthread_mutex_unlock(&out_lock);
+  return p;
+}
 
 void sg_backend_drm_close(void) {
   int i;

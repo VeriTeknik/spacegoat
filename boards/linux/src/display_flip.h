@@ -8,9 +8,15 @@
  *   A flip the kernel refuses, or one still not seen when the next frame is finished, ends flipping for good: from
  *   then on a frame finished in the other buffer is copied onto the buffer on the glass, and one finished on the
  *   glass itself stays there: as a single buffer was drawn before. That never waits for the screen.
+ *
+ *   Every finished frame has a serial, one more than the frame before. What is on the glass is known by serial
+ *   (`glass`): the frame a flip showed, when the kernel says the flip came; a frame copied onto, or drawn on, the
+ *   buffer on the glass when no flip is out that could still put another buffer there. A screen is presented when
+ *   the glass holds the first frame drawn for it or a later one (sg_flip_presented): whichever wait or path saw it.
  */
 #ifndef SG_DISPLAY_FLIP_H
 #define SG_DISPLAY_FLIP_H
+#include <stdint.h>
 
 typedef enum {
   SG_SHOW_FLIP,    /* ask the kernel to show the finished buffer */
@@ -26,6 +32,9 @@ typedef struct {
   int copying;  /* flipping has ended: frames are copied */
   int copy_all; /* the buffer on the glass may not hold the frame before: the next copy is the whole frame */
   int blanked;  /* blanked from outside, and not yet drawn anew whole: no frame is shown until it is */
+  uint64_t serial;         /* the serial of the frame finished last; 0 before the first */
+  uint64_t pending_serial; /* the serial of the frame the flip out shows (pending >= 0) */
+  uint64_t glass;          /* the serial of the latest frame known to be on the glass; 0 when none is */
 } sg_flip;
 
 void sg_flip_init(sg_flip *f, int shown);
@@ -44,4 +53,7 @@ void sg_flip_copied(sg_flip *f);
 void sg_flip_blanked(sg_flip *f);
 /* Everything is drawn anew from the next frame on: frames are shown again. */
 void sg_flip_redrawn(sg_flip *f);
+/* Whether frame `want` (a serial) or a later one is on the glass: 1 it is; 0 not yet, but a flip that is out shows
+ * one (wait for it); -1 not, and nothing out will show one: a frame must be drawn again. */
+int sg_flip_presented(const sg_flip *f, uint64_t want);
 #endif

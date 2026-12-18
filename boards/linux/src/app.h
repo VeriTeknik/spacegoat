@@ -45,6 +45,9 @@ void sg_app_presented(void);
 /* 1 when what the last turn drew holds a screen or a menu page that is new, and sg_app_presented has not been called
  * for it: a board that has to wait for its frame to reach the glass waits only then. */
 int sg_app_presenting(void);
+/* One more each time a screen or a menu page becomes new: the first frame drawn after it changes is the one whose
+ * presentation sg_app_presented waits for (DRM: by frame serial, main_drm.c). */
+uint32_t sg_app_present_gen(void);
 /* The name of the screen last drawn, for tests and logs. */
 const char *sg_app_screen_name(void);
 /* What the last turn drew, for tests: "view <id>" when it drew that view ("status" or a card's id), "screen <name>"

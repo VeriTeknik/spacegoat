@@ -6,6 +6,76 @@
 static int failed, checked;
 #define CHECK(cond) do { checked++; if (!(cond)) { failed++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
 
+
+/* The display loop of main_drm.c, turn by turn, against a screen whose flips take `latency(n)` ms (n: the flip's
+ * number): the wait before a buffer is touched again and the wait after a frame are 100 ms at most, a turn sleeps
+ * 33 ms, LVGL draws into its two buffers in turn. A new screen is drawn on turn 0. `old_rule`: presented when the wait
+ * after the frame ended with no flip out (the rule before frame serials). Returns the turn the screen is presented
+ * on, or -1 when it is not in `turns` turns. */
+typedef unsigned (*latency_fn)(int n);
+static unsigned steady110(int n) { (void)n; return 110; }
+static unsigned one_slow(int n) { return n == 0 ? 150 : 16; }
+static unsigned steady16(int n) { (void)n; return 16; }
+
+static int loop_presents(latency_fn latency, int old_rule, int turns, int *copying_at_end) {
+  sg_flip f;
+  uint64_t t = 0, arrives = 0, want;
+  int flips = 0, next_buf = 0, redraw = 1, turn;
+  sg_flip_init(&f, 1);
+  want = f.serial + 1;
+  for (turn = 0; turn < turns; turn++) {
+    int confirmed;
+    if (redraw) {
+      /* flush_wait: the buffer is touched again only after the flip out came, 100 ms at most */
+      if (sg_flip_must_wait(&f)) {
+        if (arrives <= t + 100) {
+          if (arrives > t) t = arrives;
+          sg_flip_arrived(&f, f.pending);
+        } else {
+          t += 100;
+        }
+      }
+      /* the frame is finished: a flip that came is taken first */
+      if (f.pending >= 0 && arrives <= t) sg_flip_arrived(&f, f.pending);
+      {
+        int done = next_buf;
+        next_buf = 1 - next_buf;
+        if (sg_flip_frame(&f, done) == SG_SHOW_FLIP) {
+          (void)sg_flip_asked(&f, done, 1);
+          arrives = t + latency(flips++);
+        } else {
+          sg_flip_copied(&f);
+        }
+      }
+      redraw = 0;
+    }
+    /* the wait after the frame (sg_backend_drm_present) */
+    if (sg_flip_must_wait(&f)) {
+      if (arrives <= t + 100) {
+        if (arrives > t) t = arrives;
+        sg_flip_arrived(&f, f.pending);
+      } else {
+        t += 100;
+      }
+    }
+    if (old_rule) {
+      confirmed = !sg_flip_must_wait(&f);
+      if (!confirmed) redraw = 1;
+    } else {
+      int p = sg_flip_presented(&f, want);
+      confirmed = p == 1;
+      if (p < 0) redraw = 1;
+    }
+    if (confirmed) {
+      if (copying_at_end) *copying_at_end = f.copying;
+      return turn;
+    }
+    t += 33;
+  }
+  if (copying_at_end) *copying_at_end = f.copying;
+  return -1;
+}
+
 int main(void) {
   sg_flip f;
 
@@ -86,6 +156,60 @@ int main(void) {
   CHECK(sg_flip_asked(&f, 0, 1) == SG_SHOW_FLIPPED);
   sg_flip_arrived(&f, 0);
   CHECK(sg_flip_frame(&f, 1) == SG_SHOW_FLIP && !f.copying);
+
+  /* Frame serials: the glass is known by the frame on it. A flip shows the frame it was asked for when it comes. */
+  sg_flip_init(&f, 1);
+  CHECK(sg_flip_frame(&f, 0) == SG_SHOW_FLIP && f.serial == 1);
+  CHECK(sg_flip_asked(&f, 0, 1) == SG_SHOW_FLIPPED);
+  CHECK(sg_flip_presented(&f, 1) == 0); /* out, not yet seen: wait */
+  sg_flip_arrived(&f, 0);
+  CHECK(f.glass == 1 && sg_flip_presented(&f, 1) == 1);
+  CHECK(sg_flip_presented(&f, 2) == -1); /* a later screen needs a later frame */
+
+  /* A late flip of an older frame does not present a newer screen. Frame 1 (screen A) is flipped to and late; the
+   * screen changes to B, whose first frame is 2, drawn on the buffer on the glass while the flip of 1 is out. */
+  sg_flip_init(&f, 1);
+  CHECK(sg_flip_frame(&f, 0) == SG_SHOW_FLIP);
+  CHECK(sg_flip_asked(&f, 0, 1) == SG_SHOW_FLIPPED);
+  CHECK(sg_flip_frame(&f, 1) == SG_SHOW_ALREADY && f.copying && f.serial == 2);
+  CHECK(f.glass == 0 && sg_flip_presented(&f, 2) == -1); /* the flip of 1 can still put buffer 0 there */
+  sg_flip_arrived(&f, 0);
+  CHECK(f.glass == 1 && sg_flip_presented(&f, 2) == -1); /* A is on the glass, not B */
+  /* Copied onto the buffer on the glass with no flip out: B is there. */
+  CHECK(sg_flip_frame(&f, 1) == SG_SHOW_COPY && f.copy_all);
+  sg_flip_copied(&f);
+  CHECK(f.glass == 3 && sg_flip_presented(&f, 2) == 1);
+  /* The same while copying: a copy made while a flip is out is not on the glass yet. */
+  sg_flip_init(&f, 1);
+  CHECK(sg_flip_frame(&f, 0) == SG_SHOW_FLIP);
+  CHECK(sg_flip_asked(&f, 0, 1) == SG_SHOW_FLIPPED);
+  CHECK(sg_flip_frame(&f, 0) == SG_SHOW_COPY); /* into buffer 0 again, copied onto 1 */
+  sg_flip_copied(&f);
+  CHECK(f.glass == 0 && sg_flip_presented(&f, 2) == -1);
+
+  /* A flip that comes after a blank shows black: nothing is presented by it. */
+  sg_flip_init(&f, 1);
+  CHECK(sg_flip_frame(&f, 0) == SG_SHOW_FLIP);
+  CHECK(sg_flip_asked(&f, 0, 1) == SG_SHOW_FLIPPED);
+  sg_flip_blanked(&f);
+  CHECK(sg_flip_presented(&f, 1) == -1);
+  sg_flip_arrived(&f, 0);
+  CHECK(f.glass == 0 && sg_flip_presented(&f, 1) == -1);
+
+  /* The loop: flips that always take 110 ms present the screen within a few turns, and flipping goes on. Under the
+   * old rule (presented when the wait ended with no flip out) the screen was never presented. */
+  {
+    int copying = -1, at;
+    at = loop_presents(steady110, 0, 50, &copying);
+    CHECK(at >= 0 && at <= 3);
+    CHECK(copying == 0);
+    CHECK(loop_presents(steady110, 1, 50, NULL) == -1);
+    /* One flip slower than the wait, then quick ones: presented soon. */
+    at = loop_presents(one_slow, 0, 50, NULL);
+    CHECK(at >= 0 && at <= 3);
+    /* A screen that answers in time: presented on the turn it is drawn. */
+    CHECK(loop_presents(steady16, 0, 50, NULL) == 0);
+  }
 
   printf("%d checks, %d failed\n", checked, failed);
   return failed ? 1 : 0;
