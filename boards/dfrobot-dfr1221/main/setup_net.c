@@ -214,6 +214,10 @@ static void session(void *arg) {
         } else {
           sg_net_leave();
           failed = true;
+          /* Not tried any more: the network opens again, scanning the air first. Said now, so the screen offers
+           * Cancel and Reset again and a close is taken (sg_setup_net_close), not refused as if a network were still
+           * being tried. A close during that scan is seen before the network is handed out (close_asked, above). */
+          publish(SG_SETUP_NET_OPENING, "", failed, deadline);
         }
         sg_wipe(&entered, sizeof entered);
         reopen = true;
