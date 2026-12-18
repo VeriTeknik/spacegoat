@@ -15,7 +15,7 @@ static void cancel_or_reset(sg_ui_menu *m, sg_lang lang) {
   m->items[SG_SETUP_ITEM_CANCEL] = sg_text_of(lang, SG_T_RESET_NO);
   m->count = 2;
   m->focus = SG_SETUP_ITEM_CANCEL;
-  m->side_by_side = 1;
+  m->side_by_side = sg_ui_is_round();
 }
 
 const sg_ui_menu *sg_setup_menu(sg_lang lang, const sg_setup_net_state *state, const sg_setup_screen *screen) {

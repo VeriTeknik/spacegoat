@@ -267,7 +267,7 @@ static void describe(const sg_ui_frame *fr, model *m) {
     m->menu_count = fr->menu->count > SG_UI_MENU_ITEMS ? SG_UI_MENU_ITEMS : fr->menu->count;
     for (i = 0; i < m->menu_count; i++) put(m->menu_items[i], fr->menu->items[i]);
     m->menu_focus = fr->menu->focus;
-    m->menu_pair = fr->menu->side_by_side;
+    m->menu_pair = round_display && fr->menu->side_by_side; /* a pair row exists on a round display only */
     if (fr->menu->qr) put(m->menu_qr, fr->menu->qr);
     return;
   }
