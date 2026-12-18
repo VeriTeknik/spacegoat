@@ -585,6 +585,8 @@ static int whole_checks(lv_display_t *disp, const char *what, int w, int h) {
 /* A round display: everything drawn stands inside its circle (spec/device.md, section 10.3). Set while one is drawn,
  * with the pixels it is drawn into. */
 static int round_now;
+/* Points where a second tap after leaving would commit once the guard is over: the leave checks can fail. */
+static long leave_reach;
 static const uint8_t *rgb_now;
 
 /* Whether the point is inside the circle the display of that size holds. */
@@ -762,6 +764,126 @@ static int write_frame(lv_display_t *disp, const uint8_t *rgb, const char *dir, 
  * after it; the code's squares 4 px or more, so that a phone reads it from further away than the square's 3 px allowed.
  * Opening, closing and the note of a session that could not be opened are drawn by the board's own menu too. */
 #define ROUND_QR_MODULE_MIN 4
+/* ---- a second tap after leaving the board's own screen (spec/device.md 8.1, the guard of a committing button) ---- */
+
+#define LEAVE_STATUS "{\"v\":1,\"company\":{\"name\":\"Örnek Bilişim A.Ş.\"},\"headline\":{\"level\":\"calm\",\"label\":\"all_calm\"," \
+                     "\"count\":7,\"revision\":\"0000000000000001\",\"items\":[]},\"monitored\":{\"total\":7,\"reachable\":6,\"notLive\":0}," \
+                     "\"fresh\":true,\"showNames\":true,\"generatedAt\":\"2026-12-01T09:15:30.123Z\",\"nextPollSeconds\":15}"
+
+/* The real flow, driven to `want` (the company question, refused, or the reset question) as a device gets there. */
+static int flow_to(sg_flow *f, sg_flow_tick *t, sg_screen want) {
+  int i;
+  sg_flow_view v;
+  memset(t, 0, sizeof *t);
+  t->now_s = 1000;
+  t->mono_ms = 1000000;
+  t->wall_unix = 1796119500u;
+  t->clock_known = 1;
+  t->net_up = 1;
+  sg_flow_init(f, NULL, DEVICE_ID, want == SG_SCREEN_CONFIRM ? NULL : DEVICE_ID, flow_byte, NULL, 0);
+  for (i = 0; i < 200; i++) {
+    sg_job job = sg_flow_step(f, t);
+    if (job == SG_JOB_STATUS) {
+      sg_status_reply reply;
+      sg_flow_result res;
+      memset(&reply, 0, sizeof reply);
+      memset(&res, 0, sizeof res);
+      reply.transport = SG_TRANSPORT_OK;
+      reply.http_status = want == SG_SCREEN_REFUSED ? 401 : 200;
+      reply.body = want == SG_SCREEN_REFUSED ? NULL : LEAVE_STATUS;
+      reply.body_len = reply.body ? strlen(reply.body) : 0;
+      res.ok = 1;
+      res.status = &reply;
+      sg_flow_done(f, job, &res, t);
+    } else if (job != SG_JOB_NONE) {
+      sg_flow_result res;
+      memset(&res, 0, sizeof res);
+      res.ok = 1;
+      sg_flow_done(f, job, &res, t);
+    }
+    sg_flow_view_get(f, t, &v);
+    if (want == SG_SCREEN_RESET_CONFIRM && v.screen == SG_SCREEN_STATUS) return 1;
+    if (v.screen == want) return 1;
+    t->now_s += 15;
+    t->mono_ms += 15000;
+  }
+  return 0;
+}
+
+/* A tap on `box` of the board's own screen (a setup screen's "Cancel", a menu's "Close") takes it away; the flow's
+ * screen comes back, new to the person (the cover ends). A second tap at any point of that box, begun within the guard,
+ * commits nothing on the company question, the refused screen or the reset question (asked again from the setup
+ * screen's "Reset"). The same tap after the guard does commit somewhere: the check can fail. */
+static int leave_checks(const lv_area_t *box, sg_lang lang, const char *what, int w, int h, int *drawn) {
+  static const sg_screen screens[3] = {SG_SCREEN_CONFIRM, SG_SCREEN_REFUSED, SG_SCREEN_RESET_CONFIRM};
+  static const char *const names[3] = {"the company question", "refused", "the reset question"};
+  static sg_flow flow, copy;
+  int k, faults = 0;
+  for (k = 0; k < 3; k++) {
+    sg_flow_tick t;
+    sg_flow_view v;
+    sg_ui_frame frame;
+    int32_t x, y, soon = 0, late = 0, hx = -1, hy = -1;
+    if (!flow_to(&flow, &t, screens[k])) {
+      printf("THE FLOW DID NOT COME TO %s %dx%d %s\n", names[k], w, h, what);
+      faults++;
+      continue;
+    }
+    sg_flow_view_get(&flow, &t, &v);
+    /* The board's own screen in front, and taken away by the tap on `box`. */
+    sg_flow_cover(&flow, 1);
+    t.mono_ms += 3000;
+    sg_flow_view_get(&flow, &t, &v);
+    sg_flow_cover(&flow, 0);
+    if (screens[k] == SG_SCREEN_RESET_CONFIRM) sg_flow_ask_reset(&flow);
+    t.mono_ms += 40;
+    sg_flow_view_get(&flow, &t, &v);
+    if (v.screen != screens[k]) {
+      printf("THE FLOW SHOWS ANOTHER SCREEN THAN %s %dx%d %s\n", names[k], w, h, what);
+      faults++;
+      continue;
+    }
+    memset(&frame, 0, sizeof frame);
+    frame.view = &v;
+    frame.fingerprint = FP;
+    frame.lang = lang;
+    frame.dev_mode = 1;
+    frame.wall_unix = t.wall_unix;
+    sg_ui_draw(&frame);
+    (*drawn)++;
+    for (y = box->y1; y <= box->y2; y++)
+      for (x = box->x1; x <= box->x2; x++) {
+        int focus = 0, pass;
+        sg_input in = sg_press_meaning(SG_RAW_TOUCH, v.has_primary, v.has_secondary, sg_ui_button_at(x, y), &focus);
+        if (in == SG_IN_NONE) continue;
+        for (pass = 0; pass < 2; pass++) {
+          sg_flow_tick tap = t;
+          sg_job job;
+          int commits;
+          memcpy(&copy, &flow, sizeof copy);
+          tap.input = in;
+          tap.input_down_ms = flow.shown_at_ms + (pass ? SG_FLOW_COMMIT_GUARD_MS : SG_FLOW_COMMIT_GUARD_MS - 1u);
+          tap.mono_ms = tap.input_down_ms + 120u;
+          job = sg_flow_step(&copy, &tap);
+          commits = job == SG_JOB_WIPE_ALL || job == SG_JOB_STORE_CONFIRMED || job == SG_JOB_ERASE_PAIRING || copy.want_wipe ||
+                    copy.want_store_confirmed || copy.want_erase_pairing;
+          if (commits && !pass && !soon++) {
+            hx = x;
+            hy = y;
+          }
+          if (commits && pass) late++;
+        }
+      }
+    if (soon) {
+      printf("A SECOND TAP AFTER LEAVING COMMITS ON %s %dx%d %s: %d points, the first (%d, %d)\n", names[k], w, h, what, (int)soon,
+             (int)hx, (int)hy);
+      faults++;
+    }
+    leave_reach += late;
+  }
+  return faults;
+}
+
 static int round_device_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const char *dir, int *drawn) {
   int faults = 0, lang;
   if (!round_now) return 0;
@@ -939,6 +1061,8 @@ static int round_device_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, c
                  (int)hx, (int)hy);
           faults++;
         }
+        /* And whatever question the flow shows then, a second tap on Cancel's spot commits nothing within the guard. */
+        faults += leave_checks(&cancel_box, (sg_lang)lang, what, w, h, drawn);
       }
     }
   }
@@ -2857,6 +2981,24 @@ int main(int argc, char **argv) {
           fwrite(rgb, 3, (size_t)(w * h), f);
           fclose(f);
         }
+        if (s->menu == 1 || s->menu == 4 || s->menu == 5) {
+          /* What takes this board's own screen away ("Close" on the menu, "Cancel" on the setup screen), and a second
+           * tap at the same spot on the flow's screen that comes back. After the frame is written: it draws. */
+          lv_obj_t *choice[SG_UI_MENU_ITEMS];
+          unsigned c, n;
+          char what[96];
+          sg_ui_draw(&frame);
+          n = labels_named("choice", choice, SG_UI_MENU_ITEMS);
+          snprintf(what, sizeof what, "%s%s %s", lang == SG_LANG_EN ? "en" : "tr", dev ? " dev" : "", s->name);
+          for (c = 0; c < n && c < SG_UI_MENU_ITEMS; c++) {
+            const char *said = lv_label_get_text(choice[c]);
+            if (strcmp(said, sg_text_of((sg_lang)lang, s->menu == 1 ? SG_T_MENU_CLOSE : SG_T_RESET_NO)) == 0) {
+              lv_area_t box;
+              lv_obj_get_coords(lv_obj_get_parent(choice[c]), &box);
+              failures += leave_checks(&box, (sg_lang)lang, what, w, h, &drawn);
+            }
+          }
+        }
       }
     }
     failures += round_device_checks(disp, rgb, w, h, argc > 1 ? argv[1] : NULL, &drawn);
@@ -3050,6 +3192,11 @@ int main(int argc, char **argv) {
   }
   lvgl_said(320, 240, "the check's own screens", "no display");
   if (sg_lvgl_errors()) printf("LVGL LOGGED %u ERROR LINE(S) IN ALL\n", sg_lvgl_errors());
+  if (leave_reach == 0) {
+    /* Not one point where a tap after the guard commits: the leave checks would pass whatever the guard did. */
+    printf("THE LEAVE CHECKS CANNOT FAIL\n");
+    failures++;
+  }
   printf("%d screens drawn, %d do not fit\n", drawn, failures);
   return failures || sg_lvgl_errors() ? 1 : 0;
 }

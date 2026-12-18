@@ -516,6 +516,9 @@ static void turn(const sg_raw_input *input) {
   }
 
   fill_tick(&tick);
+  /* When the press began, on the same clock (the press reading is timed with mono_ms): a committing button takes
+   * none that began within its guard (spec/device.md 8.1). */
+  if (did) tick.input_down_ms = input->down_ms;
 
   /* A request that came back, or one the worker stopped waiting for. Its reply stays in the worker's buffers until
    * the flow has read it. */
@@ -657,6 +660,7 @@ static void read_finger(bool touch_ok) {
       sg_press_drop(&app.finger);
       if (woke) {
         sg_press_queue_blanked(&app.queue, now);
+        sg_flow_shown_anew(&app.flow); /* the screen is new to the person again */
         apply_backlight("lit by a touch");
       }
       return;
