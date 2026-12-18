@@ -90,6 +90,9 @@ sg_raw_input sg_finger_reading(sg_press *finger, sg_touch_silence *s, int readin
   sg_raw_input none = {SG_RAW_NONE, 0, 0, 0, 0};
   if (reading != SG_FINGER_UNKNOWN) {
     sg_raw_input in;
+    /* The finger a silence ended, read again before the glass was seen free: it may be the same finger, put down on a
+     * screen that may since have changed (an alert came in during the silence). It only ends itself. */
+    const int same_finger = s->await_up;
     /* A finger found lifted after a silence was last heard down when the silence began: it was held until then at
      * most, so a hold is measured to that moment, not to this reading. */
     const int lifted_unheard = s->unknown && reading == SG_FINGER_UP && finger->down;
@@ -104,7 +107,7 @@ sg_raw_input sg_finger_reading(sg_press *finger, sg_touch_silence *s, int readin
      * finds the glass free is that same finger's, and commits nothing; the reading that finds it free ends this. */
     if (in.kind != SG_RAW_NONE && unconfirmed) in.unconfirmed = 1;
     if (reading == SG_FINGER_UP) s->await_up = 0;
-    return in;
+    return same_finger ? none : in;
   }
   if (!s->unknown) {
     s->unknown = 1;
@@ -113,10 +116,11 @@ sg_raw_input sg_finger_reading(sg_press *finger, sg_touch_silence *s, int readin
   if (finger->down && now_ms >= s->unknown_since_ms && now_ms - s->unknown_since_ms >= SG_SLEEP_UNKNOWN_LIFT_MS) {
     /* No lift was seen: the press may answer a button that commits nothing, never one that commits; nor may the same
      * finger, read again, until a reading finds the glass free (await_up). */
+    const int same_finger = s->await_up;
     sg_raw_input in = sg_press_touch(finger, 0, finger->x, finger->y, s->unknown_since_ms);
     if (in.kind != SG_RAW_NONE) in.unconfirmed = 1;
     s->await_up = 1;
-    return in;
+    return same_finger ? none : in;
   }
   return none;
 }
@@ -126,7 +130,8 @@ sg_raw_input sg_finger_tick(sg_press *finger, const sg_touch_silence *s, uint64_
   sg_raw_input in;
   if (s->unknown) return none;
   in = sg_press_tick(finger, now_ms);
-  if (in.kind != SG_RAW_NONE && s->await_up) in.unconfirmed = 1;
+  /* Held, the finger a silence ended is no hold either (sg_finger_reading). */
+  if (s->await_up) return none;
   return in;
 }
 

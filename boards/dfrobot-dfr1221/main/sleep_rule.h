@@ -65,10 +65,11 @@ void sg_sleep_init(sg_sleep *s, uint64_t now_ms);
  * What the board cannot tell apart: the controller answers a bus fault and its own sleep (nothing on the glass) the
  * same way, so after SG_SLEEP_UNKNOWN_LIFT_MS of failed readings a finger that stayed down through a bus fault looks
  * like one that lifted. The board takes it as lifted, but not as seen to lift: until a reading finds the glass free,
- * whatever a finger does is unconfirmed (sg_finger_swallowed sets the press reading's `await_up`), so it never commits
- * (no erase, no "correct", no pair again, even on a question that came up during the silence); a tap that commits
- * nothing, a swipe and the setup hold still work. Keeping it the waking touch instead would throw away the person's
- * next real touch after every wake the controller sleeps through, the common case. */
+ * a finger read is taken as that same finger (sg_finger_swallowed sets the press reading's `await_up`), and it only
+ * ends itself: no tap (which would silence the reminders of an alert that came up during the silence), no swipe, no
+ * hold, nothing that commits. The cost: after a wake the controller sleeps through, the person's next touch ends only
+ * itself, and the touch after it acts (rereview 12 of 37: neither history can be told from the other, and the finger
+ * that stayed down must not answer a screen that changed under it). */
 int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke);
 /* After every turn: dark when sg_sleep_due says so for the time the screen has been quiet, lit at once otherwise (a
  * level that leaves calm lights it without a touch). The limit counts only while the facts are all quiet. */
@@ -100,8 +101,9 @@ sg_backlight_do sg_backlight_step(int light_off, int dark, int frame_sent);
  * after the guard (spec/device.md 8.1); and the time it is not heard from does not make it a hold. Only a controller
  * silent for SG_SLEEP_UNKNOWN_LIFT_MS has let it go, as for the touch that lit the screen: the press ends then as if
  * lifted where it was, when the silence began, marked `unconfirmed`: it never answers a committing button. Until a
- * reading then finds the glass free, the finger read again is taken as that same finger: what it does is unconfirmed
- * too. A finger found lifted after a shorter silence is taken as lifted when the silence began (no hold grows in it). */
+ * reading then finds the glass free, the finger read again is taken as that same finger, and it only ends itself: no
+ * input at all, its hold included (await_up). A finger found lifted after a shorter silence is taken as lifted when
+ * the silence began (no hold grows in it). */
 typedef struct {
   int unknown;               /* the readings since unknown_since_ms all failed */
   uint64_t unknown_since_ms;

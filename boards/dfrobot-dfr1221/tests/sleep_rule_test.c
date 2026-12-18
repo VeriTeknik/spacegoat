@@ -214,8 +214,10 @@ static void waking_touch_survives_a_failed_reading(void) {
 }
 
 /* The waking finger lifts and the controller goes to sleep without a reading that says so: every reading fails. That
- * silence is its lift once it has lasted SG_SLEEP_UNKNOWN_LIFT_MS, and the next touch is a touch, not still the waking
- * one. */
+ * silence is its lift once it has lasted SG_SLEEP_UNKNOWN_LIFT_MS. The glass was not seen free, so the next finger
+ * read may be the same one (stayed_down_through_a_fault_answers_nothing): it only ends itself, and the touch after it
+ * acts. Since rereview 12 of 37 the readings' two histories lose alike: a finger kept down through the fault does not
+ * answer a screen that may have changed under it. */
 static void silent_controller_ends_the_waking_touch(void) {
   rig r;
   rig_init(&r);
@@ -225,10 +227,14 @@ static void silent_controller_ends_the_waking_touch(void) {
   CHECK("silent controller: nothing taken while the waking touch lasted", r.taken == 0);
   run(&r, 100, SG_FINGER_DOWN);
   run(&r, 100, SG_FINGER_UP);
-  CHECK("silent controller: the next touch is one tap", r.taken == 1 && r.inputs[SG_RAW_TOUCH] == 1);
+  CHECK("silent controller: the next finger read ends only itself", r.taken == 0);
+  run(&r, 100, SG_FINGER_DOWN);
+  run(&r, 100, SG_FINGER_UP);
+  CHECK("silent controller: the touch after it is one tap", r.taken == 1 && r.inputs[SG_RAW_TOUCH] == 1);
   /* Rereview 11 of 37: the same with the light as the board has it, off on the dark glass and on after the waking
-   * touch. The silence ends the waking touch before any reading worked with the light on; a touch minutes later is
-   * a touch, not a second waking one. */
+   * touch. The silence ends the waking touch before any reading worked with the light on: a touch minutes later is not
+   * taken as a second waking one (it is the finger the silence ended, read again, which ends only itself), and the
+   * touch after it is one tap. */
   rig_init(&r);
   sg_sleep_backlight(&r.sleep, 0);
   go_dark(&r);
@@ -240,14 +246,18 @@ static void silent_controller_ends_the_waking_touch(void) {
   r.now += 3u * 60u * 1000u;
   run(&r, 100, SG_FINGER_DOWN);
   run(&r, 100, SG_FINGER_UP);
-  CHECK("silent controller, light on: a touch minutes later is one tap", r.taken == 1 && r.inputs[SG_RAW_TOUCH] == 1);
+  CHECK("silent controller, light on: a touch minutes later ends only itself", r.taken == 0);
+  run(&r, 100, SG_FINGER_DOWN);
+  run(&r, 100, SG_FINGER_UP);
+  CHECK("silent controller, light on: the touch after it is one tap", r.taken == 1 && r.inputs[SG_RAW_TOUCH] == 1);
 }
 
 /* The other history the controller's readings cannot tell from the one above (CodeRabbit on 37, sleep_rule.c:38 and
  * this test's line 224): the waking finger stays down through a second of bus faults and is read down again. The
- * board's choice (sleep_rule.h, sg_sleep_finger): it is taken as lifted, and the same finger read again is a new
- * touch on the lit screen. Its lift is one tap; held, it is the setup hold. */
-static void stayed_down_through_a_fault_is_a_new_touch(void) {
+ * board's choice (sleep_rule.h, sg_finger_reading; rereview 12 of 37): the silence ended its press, and until a
+ * reading finds the glass free the finger read again is that same finger: its lift answers nothing, held it is no
+ * hold. Lifted and put down again, it acts. */
+static void stayed_down_through_a_fault_answers_nothing(void) {
   rig r;
   rig_init(&r);
   go_dark(&r);
@@ -255,13 +265,16 @@ static void stayed_down_through_a_fault_is_a_new_touch(void) {
   run(&r, 2u * SG_SLEEP_UNKNOWN_LIFT_MS, SG_FINGER_UNKNOWN);
   run(&r, 100, SG_FINGER_DOWN);
   run(&r, 100, SG_FINGER_UP);
-  CHECK("stayed down (taken as lifted): one tap when it lifts", r.taken == 1 && r.inputs[SG_RAW_TOUCH] == 1);
+  CHECK("stayed down: its lift answers nothing", r.taken == 0);
   rig_init(&r);
   go_dark(&r);
   run(&r, 100, SG_FINGER_DOWN);
   run(&r, 2u * SG_SLEEP_UNKNOWN_LIFT_MS, SG_FINGER_UNKNOWN);
   run(&r, 5200, SG_FINGER_DOWN);
-  CHECK("stayed down (taken as lifted): the hold after five more seconds", r.inputs[SG_RAW_HOLD] == 1);
+  CHECK("stayed down: no hold after five more seconds", r.taken == 0);
+  run(&r, 100, SG_FINGER_UP);
+  run(&r, 5200, SG_FINGER_DOWN);
+  CHECK("stayed down: lifted and held again, the setup hold", r.inputs[SG_RAW_HOLD] == 1);
 }
 
 /* CodeRabbit on 37 (app_main.c:662): a press a silence ended on the lit screen leaves the glass "not found free"; the
@@ -310,7 +323,7 @@ static void status_401(sg_flow *f, sg_flow_tick *t) {
 }
 static sg_job flow_takes(sg_flow *f, sg_flow_tick *t, const sg_raw_input *in, uint64_t now) {
   t->mono_ms = now;
-  t->input = SG_IN_PRIMARY;
+  t->input = in->kind == SG_RAW_NONE ? SG_IN_NONE : SG_IN_PRIMARY; /* none taken: nothing reaches the flow */
   t->input_down_ms = in->down_ms;
   t->input_unconfirmed = in->unconfirmed;
   return sg_flow_step(f, t);
@@ -364,8 +377,7 @@ static void refused_during_the_outage_commits_nothing(void) {
     (void)sg_sleep_finger(&r.sleep, SG_FINGER_UP, r.now, &woke);
     in = sg_finger_reading(&r.finger, &r.silence, SG_FINGER_UP, 40, 300, r.now);
     now = r.now;
-    CHECK("refused in the outage: the same finger's lift is a touch", in.kind == SG_RAW_TOUCH);
-    CHECK("refused in the outage: and unconfirmed", in.unconfirmed);
+    CHECK("refused in the outage: the same finger's lift answers nothing", in.kind == SG_RAW_NONE);
     CHECK("refused in the outage: it does not erase the pairing", flow_takes(&flow, &t, &in, now) == SG_JOB_NONE &&
                                                                        !flow.want_erase_pairing);
     /* The glass was found free by that lift: the next tap is the person's. */
@@ -448,6 +460,40 @@ static void touch_during_the_successful_wake_wait_answers_nothing(void) {
   CHECK("lit all along: a touch acts", r.taken == 1);
 }
 
+/* Rereview 12 of 37 (Astra #2): the waking finger stays down through a second of bus faults right after the light
+ * came on, and an alert comes in meanwhile. The same finger is read down again and lifts: the glass was never seen
+ * free since the silence, so it is the finger the silence ended, and it only ends itself. It does not silence the
+ * alert's reminders, nor anything else the screen now shows; held, it is no hold. The next touch acts. */
+static void waking_finger_read_again_after_a_fault_answers_nothing(void) {
+  rig r;
+  rig_init(&r);
+  sg_sleep_backlight(&r.sleep, 0);
+  go_dark(&r);
+  sg_sleep_backlight(&r.sleep, 1);
+  run(&r, 100, SG_FINGER_DOWN);
+  sg_sleep_backlight(&r.sleep, 0);
+  r.facts.calm = 0; /* the alert, during the fault */
+  run(&r, 2u * SG_SLEEP_UNKNOWN_LIFT_MS, SG_FINGER_UNKNOWN);
+  run(&r, 100, SG_FINGER_DOWN);
+  run(&r, 100, SG_FINGER_UP);
+  CHECK("fault after the light: the same finger read again and lifted answers nothing", r.taken == 0);
+  step(&r, SG_FINGER_DOWN, 100, 100);
+  step(&r, SG_FINGER_UP, 100, 100);
+  CHECK("fault after the light: the next touch acts", r.taken == 1 && r.inputs[SG_RAW_TOUCH] == 1);
+  /* Held past a hold after the fault: no hold, no tap. */
+  rig_init(&r);
+  sg_sleep_backlight(&r.sleep, 0);
+  go_dark(&r);
+  sg_sleep_backlight(&r.sleep, 1);
+  run(&r, 100, SG_FINGER_DOWN);
+  sg_sleep_backlight(&r.sleep, 0);
+  r.facts.calm = 0;
+  run(&r, 2u * SG_SLEEP_UNKNOWN_LIFT_MS, SG_FINGER_UNKNOWN);
+  run(&r, 6000, SG_FINGER_DOWN);
+  run(&r, 100, SG_FINGER_UP);
+  CHECK("fault after the light: the same finger held answers nothing", r.taken == 0);
+}
+
 static void touch_keeps_it_lit(void) {
   rig r;
   rig_init(&r);
@@ -518,7 +564,7 @@ static void failed_reading_keeps_the_press(void) {
   in = sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 250, 200, 71320);
   CHECK("same finger: read down again, nothing yet", in.kind == SG_RAW_NONE);
   in = sg_finger_reading(&finger, &s, SG_FINGER_UP, 0, 0, 71450);
-  CHECK("same finger: its lift commits nothing", in.kind == SG_RAW_TOUCH && in.unconfirmed);
+  CHECK("same finger: its lift answers nothing", in.kind == SG_RAW_NONE);
   (void)sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 250, 200, 72000);
   in = sg_finger_reading(&finger, &s, SG_FINGER_UP, 0, 0, 72100);
   CHECK("same finger: the next press after the glass was free is the person's", in.kind == SG_RAW_TOUCH && !in.unconfirmed);
@@ -564,12 +610,13 @@ int main(void) {
   touch_keeps_it_lit();
   waking_touch_survives_a_failed_reading();
   silent_controller_ends_the_waking_touch();
-  stayed_down_through_a_fault_is_a_new_touch();
+  stayed_down_through_a_fault_answers_nothing();
   waking_lift_ends_an_old_silence();
   refused_during_the_outage_commits_nothing();
   backlight_waits_for_the_frame();
   touch_during_a_failed_wake_answers_nothing();
   touch_during_the_successful_wake_wait_answers_nothing();
+  waking_finger_read_again_after_a_fault_answers_nothing();
   failed_reading_keeps_the_press();
   printf("sleep_rule_test: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
