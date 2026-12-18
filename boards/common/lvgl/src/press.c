@@ -2,11 +2,12 @@
 #include "press.h"
 
 static sg_raw_input none(void) {
-  sg_raw_input in = {SG_RAW_NONE, 0, 0};
+  sg_raw_input in = {SG_RAW_NONE, 0, 0, 0};
   return in;
 }
-static sg_raw_input of(sg_raw_kind kind) {
-  sg_raw_input in = {kind, 0, 0};
+/* `down_ms`: when the press that made it began. */
+static sg_raw_input of(sg_raw_kind kind, uint64_t down_ms) {
+  sg_raw_input in = {kind, 0, 0, down_ms};
   return in;
 }
 
@@ -30,7 +31,7 @@ void sg_press_drop(sg_press *p) {
 sg_raw_input sg_press_tick(sg_press *p, uint64_t now_ms) {
   if (!p->down || p->spent || held_for(p, now_ms) < SG_PRESS_HOLD_MS) return none();
   p->spent = 1;
-  return of(SG_RAW_HOLD);
+  return of(SG_RAW_HOLD, p->since_ms);
 }
 
 sg_raw_input sg_press_keyboard(sg_press *hold_key, sg_key_class key, int value, uint64_t now_ms) {
@@ -40,16 +41,16 @@ sg_raw_input sg_press_keyboard(sg_press *hold_key, sg_key_class key, int value, 
       /* Five seconds is a hold even when sg_press_tick was not asked before the key came up. */
       int due = hold_key->down && !hold_key->spent && held_for(hold_key, now_ms) >= SG_PRESS_HOLD_MS;
       sg_press_drop(hold_key);
-      if (due) return of(SG_RAW_HOLD);
+      if (due) return of(SG_RAW_HOLD, hold_key->since_ms);
     }
     return none();
   }
   /* Only the moment a key goes down counts: a repeat is the same press. */
   if (value != 1) return none();
   switch (key) {
-    case SG_KEYC_FOCUS: return of(SG_RAW_FOCUS_NEXT);
-    case SG_KEYC_SELECT: return of(SG_RAW_SELECT);
-    case SG_KEYC_TAP: return of(SG_RAW_TAP);
+    case SG_KEYC_FOCUS: return of(SG_RAW_FOCUS_NEXT, now_ms);
+    case SG_KEYC_SELECT: return of(SG_RAW_SELECT, now_ms);
+    case SG_KEYC_TAP: return of(SG_RAW_TAP, now_ms);
     default: return none();
   }
 }
@@ -65,8 +66,8 @@ sg_raw_input sg_press_button(sg_press *button, int value, uint64_t now_ms) {
     sg_press_drop(button);
     if (!was_down || spent) return none();
     /* Five seconds is a hold even when sg_press_tick was not asked in time: it is never a choice. */
-    if (held >= SG_PRESS_HOLD_MS) return of(SG_RAW_HOLD);
-    return of(held < SG_PRESS_LONG_MS ? SG_RAW_BUTTON_SHORT : SG_RAW_BUTTON_LONG);
+    if (held >= SG_PRESS_HOLD_MS) return of(SG_RAW_HOLD, button->since_ms);
+    return of(held < SG_PRESS_LONG_MS ? SG_RAW_BUTTON_SHORT : SG_RAW_BUTTON_LONG, button->since_ms);
   }
   return none();
 }
@@ -83,7 +84,7 @@ sg_raw_input sg_press_touch(sg_press *finger, int down, int32_t x, int32_t y, ui
     return none();
   }
   {
-    sg_raw_input in = {SG_RAW_TOUCH, finger->x, finger->y};
+    sg_raw_input in = {SG_RAW_TOUCH, finger->x, finger->y, finger->since_ms};
     int was_down = finger->down, spent = finger->spent;
     uint64_t held = held_for(finger, now_ms);
     /* In screen pixels, as the caller placed them; only the two ends count, not the way between. */
@@ -92,8 +93,8 @@ sg_raw_input sg_press_touch(sg_press *finger, int down, int32_t x, int32_t y, ui
     sg_press_drop(finger);
     if (!was_down || spent) return none();
     /* Five seconds is a hold wherever the finger went: a swipe never stands in for it. */
-    if (held >= SG_PRESS_HOLD_MS) return of(SG_RAW_HOLD);
-    if (across >= SG_PRESS_SWIPE_PX && across > up_down) return of(dx < 0 ? SG_RAW_SWIPE_NEXT : SG_RAW_SWIPE_PREV);
+    if (held >= SG_PRESS_HOLD_MS) return of(SG_RAW_HOLD, finger->since_ms);
+    if (across >= SG_PRESS_SWIPE_PX && across > up_down) return of(dx < 0 ? SG_RAW_SWIPE_NEXT : SG_RAW_SWIPE_PREV, finger->since_ms);
     return in;
   }
 }

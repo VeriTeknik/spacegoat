@@ -56,7 +56,8 @@ static struct {
   sg_text fatal_text;
   int focus_secondary, finished, fatal_said;
   int covered; /* what the flow was last told: something of the board's own stands in front of the status screen */
-  int setup_had_screen; /* the setup network had the screen the turn before */
+  int menu_drawn;        /* the menu page drawn last (MENU_CLOSED: none) */
+  uint64_t menu_shown_ms; /* when that page was new on the glass: its committing items wait (sg_commit_too_soon) */
   char focus_company[SG_COMPANY_NAME_POINTS * 4 + 1];
   sg_screen last_screen;
   sg_flow_view view;
@@ -190,6 +191,13 @@ static uint64_t monotonic_ms(void) {
 #else
   clock_gettime(CLOCK_MONOTONIC, &ts);
 #endif
+  return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+/* The clock the inputs are read on (input_evdev.c, main_*.c). */
+static uint64_t press_clock_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
@@ -664,7 +672,8 @@ static const sg_ui_menu *menu_build(void) {
 
 /* What the person did while the menu was open. Nothing of it reaches the screen flow, except the one item that
  * asks the flow for its reset question. */
-static void menu_input(const sg_raw_input *raw, uint64_t now_ms) {
+/* `down_ms`: when the press began, on the clock of now_ms (0: not known, now_ms is taken). */
+static void menu_input(const sg_raw_input *raw, uint64_t now_ms, uint64_t down_ms) {
   int choose = -1;
   (void)menu_build(); /* the items as they stand, so that a choice is of what is there */
   switch (raw->kind) {
@@ -681,6 +690,12 @@ static void menu_input(const sg_raw_input *raw, uint64_t now_ms) {
   if (app.menu == MENU_WAIT_SECRET) return;
   app.menu_until_ms = now_ms + MENU_IDLE_MS;
   if (choose < 0 || choose >= app.menu_view.count) return;
+  /* An item that changes something takes no press that began within the guard of its page being new on the glass
+   * (spec/device.md 8.1): the network on or off, a new sender, removing one. Going between pages, the setup network,
+   * the reset question, back and close are at once. */
+  if ((app.menu_does[choose] == DO_NET || app.menu_does[choose] == DO_ADD || app.menu_does[choose] == DO_REMOVE) &&
+      sg_commit_too_soon(app.menu_shown_ms, down_ms ? down_ms : now_ms))
+    return;
   switch (app.menu_does[choose]) {
     case DO_NET: cards_say(app.net_open ? "net off" : "net on"); break;
     case DO_ADD:
@@ -812,6 +827,11 @@ const char *sg_app_screen_key(void) {
   return key;
 }
 
+void sg_app_shown_anew(void) {
+  sg_flow_shown_anew(&app.flow);
+  app.menu_shown_ms = monotonic_ms();
+}
+
 const char *sg_app_screen_name(void) {
   static const char *const names[] = {"starting", "no-network", "pairing", "connecting", "confirm", "status", "offline",
                                       "refused", "update-needed", "reset-confirm", "halt"};
@@ -941,6 +961,11 @@ void sg_app_turn(const sg_raw_input *input) {
   tick.net_up = net_up();
   (void)entropy(&jitter, sizeof jitter);
   tick.jitter = jitter;
+  /* When the press began: the input's clock is CLOCK_MONOTONIC, this one counts a suspend as well. */
+  if (input && input->kind != SG_RAW_NONE && input->down_ms) {
+    uint64_t press_now = press_clock_ms(), back = press_now > input->down_ms ? press_now - input->down_ms : 0;
+    tick.input_down_ms = tick.mono_ms > back ? tick.mono_ms - back : 1;
+  }
 
   /* A request that came back. The reply and its body stay where they are until the flow has read them. */
   pthread_mutex_lock(&work.lock);
@@ -968,10 +993,6 @@ void sg_app_turn(const sg_raw_input *input) {
     int did = input && input->kind != SG_RAW_NONE;
     setup_pump(tick.mono_ms);
     setup_on = setup_has_screen(tick.mono_ms);
-    /* The setup network took the screen: a reset question that stood before it is over. Leaving setup goes back to
-     * the device's own screen, never to "erase" (core.h, sg_flow_drop_reset; the round board's rule too). */
-    if (setup_on && !app.setup_had_screen) sg_flow_drop_reset(&app.flow);
-    app.setup_had_screen = setup_on;
     if (setup_on) {
       /* The setup network has the screen and the keys. Its one item closes it; nothing else is an answer to
        * anything, and a menu that was open is not open behind it. */
@@ -987,7 +1008,7 @@ void sg_app_turn(const sg_raw_input *input) {
       tick.input = SG_IN_NONE;
     } else if (app.menu != MENU_CLOSED) {
       /* The menu has the keys. Left alone for a minute, or waiting too long for a secret, it closes itself. */
-      if (did) menu_input(input, tick.mono_ms);
+      if (did) menu_input(input, tick.mono_ms, tick.input_down_ms);
       else if (tick.mono_ms >= app.menu_until_ms) {
         if (app.menu == MENU_WAIT_SECRET) app.menu = MENU_MAIN, app.menu_until_ms = tick.mono_ms + MENU_IDLE_MS;
         else menu_close();
@@ -1060,6 +1081,12 @@ void sg_app_turn(const sg_raw_input *input) {
   app.last_screen = app.view.screen;
   snprintf(app.focus_company, sizeof app.focus_company, "%s", app.view.company ? app.view.company : "");
   frame.menu = setup_on ? setup_build() : menu_build();
+  {
+    /* A menu page that is new on the glass: its committing items wait from now. */
+    int page = setup_on ? (int)MENU_CLOSED : (int)app.menu;
+    if (page != app.menu_drawn) app.menu_shown_ms = tick.mono_ms;
+    app.menu_drawn = page;
+  }
   if (draw_views(&tick, setup_on, frame.menu != NULL, view_turn)) return;
   frame.net_open = app.net_open;
   frame.view = &app.view;

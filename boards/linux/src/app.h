@@ -35,6 +35,9 @@ typedef struct {
 void sg_app_start(const sg_app_config *config);
 /* One turn of the loop; call it some thirty times a second. Never waits for the network. */
 void sg_app_turn(const sg_raw_input *input);
+/* What is on the glass was drawn again after it was black: the screen, and a menu page, are new to the person, and
+ * their committing buttons wait as for any new screen (spec/device.md 8.1). */
+void sg_app_shown_anew(void);
 /* The name of the screen last drawn, for tests and logs. */
 const char *sg_app_screen_name(void);
 /* What the last turn drew, for tests: "view <id>" when it drew that view ("status" or a card's id), "screen <name>"

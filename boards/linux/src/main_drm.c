@@ -218,7 +218,10 @@ int main(int argc, char **argv) {
     lv_timer_handler();
     /* Painted before the next input is read: an input is an answer to what is on the glass. */
     lv_refr_now(disp);
-    if (unblanked) sg_input_blanked();
+    if (unblanked) {
+      sg_input_blanked();
+      sg_app_shown_anew();
+    }
     /* A different screen is on the glass now: what was pressed before it was an answer to the one that went. */
     if (strcmp(sg_app_screen_key(), drawn) != 0) {
       snprintf(drawn, sizeof drawn, "%s", sg_app_screen_key());

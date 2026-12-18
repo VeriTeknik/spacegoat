@@ -95,7 +95,7 @@ int main(void) {
   {
     /* Inputs made before a screen was on the glass answer the screen that went, and are not taken; a hold is. */
     sg_press_queue q;
-    sg_raw_input select = {SG_RAW_SELECT, 0, 0}, touch = {SG_RAW_TOUCH, 7, 8}, hold = {SG_RAW_HOLD, 0, 0};
+    sg_raw_input select = {SG_RAW_SELECT, 0, 0, 0}, touch = {SG_RAW_TOUCH, 7, 8, 0}, hold = {SG_RAW_HOLD, 0, 0, 0};
     int i;
     memset(&q, 0, sizeof q);
     sg_press_queue_push(&q, select, 100);
@@ -117,7 +117,7 @@ int main(void) {
     /* The screen was black (the loop stood still and its watcher blanked it): nothing made before it was drawn again
      * is taken, a hold neither, also what is read from the kernel only later. */
     sg_press_queue q;
-    sg_raw_input select = {SG_RAW_SELECT, 0, 0}, hold = {SG_RAW_HOLD, 0, 0}, touch = {SG_RAW_TOUCH, 7, 8};
+    sg_raw_input select = {SG_RAW_SELECT, 0, 0, 0}, hold = {SG_RAW_HOLD, 0, 0, 0}, touch = {SG_RAW_TOUCH, 7, 8, 0};
     memset(&q, 0, sizeof q);
     sg_press_queue_push(&q, select, 100);
     sg_press_queue_push(&q, hold, 110);
@@ -357,6 +357,39 @@ int main(void) {
     CHECK(sg_press_meaning(SG_RAW_SWIPE_NEXT, 1, 1, 0, &focus) == SG_IN_NONE && focus == 0);
     CHECK(sg_press_meaning(SG_RAW_SWIPE_PREV, 1, 1, 0, &focus) == SG_IN_NONE && focus == 0);
     CHECK(sg_press_meaning(SG_RAW_SWIPE_NEXT, 0, 0, 0, &focus) == SG_IN_NONE);
+  }
+  /* Every input says when its press began (spec/device.md 8.1: a committing button waits for a press that began after
+   * its guard): a key when it went down, a button and a finger when they came down, not when they were lifted. */
+  {
+    sg_press k, b, f;
+    sg_raw_input in;
+    memset(&k, 0, sizeof k);
+    memset(&b, 0, sizeof b);
+    memset(&f, 0, sizeof f);
+    in = sg_press_keyboard(&k, SG_KEYC_SELECT, 1, 1234);
+    CHECK(in.kind == SG_RAW_SELECT && in.down_ms == 1234);
+    (void)sg_press_button(&b, 1, 2000);
+    in = sg_press_button(&b, 0, 2300);
+    CHECK(in.kind == SG_RAW_BUTTON_SHORT && in.down_ms == 2000);
+    (void)sg_press_button(&b, 1, 3000);
+    in = sg_press_button(&b, 0, 4500);
+    CHECK(in.kind == SG_RAW_BUTTON_LONG && in.down_ms == 3000);
+    (void)sg_press_touch(&f, 1, 50, 60, 5000);
+    (void)sg_press_touch(&f, 1, 52, 61, 5400);
+    in = sg_press_touch(&f, 0, 52, 61, 5900);
+    CHECK(in.kind == SG_RAW_TOUCH && in.down_ms == 5000);
+    (void)sg_press_touch(&f, 1, 200, 60, 7000);
+    (void)sg_press_touch(&f, 1, 100, 60, 7200);
+    in = sg_press_touch(&f, 0, 100, 60, 7300);
+    CHECK(in.kind == SG_RAW_SWIPE_NEXT && in.down_ms == 7000);
+    /* Through the queue as it was made. */
+    {
+      sg_press_queue q;
+      sg_raw_input t = {SG_RAW_TOUCH, 7, 8, 8800};
+      memset(&q, 0, sizeof q);
+      sg_press_queue_push(&q, t, 9000);
+      CHECK(sg_press_queue_pop(&q).down_ms == 8800);
+    }
   }
 
   printf("%d checks, %d failed\n", checked, failed);

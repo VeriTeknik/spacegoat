@@ -17,6 +17,8 @@ typedef enum {
   SG_RAW_SWIPE_NEXT,   /* a finger drawn across a touch screen from right to left */
   SG_RAW_SWIPE_PREV    /* and from left to right */
 } sg_raw_kind;
-typedef struct { sg_raw_kind kind; int32_t x, y; } sg_raw_input;
+/* `down_ms`: when the press that made it began (a key went down, a button or a finger came down), on the clock of the
+ * press times; 0 when not known. A committing button takes no press that began too soon (spec/device.md 8.1). */
+typedef struct { sg_raw_kind kind; int32_t x, y; uint64_t down_ms; } sg_raw_input;
 
 #endif

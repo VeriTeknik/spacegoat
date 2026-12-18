@@ -309,6 +309,9 @@ jobs:
         # Needs a clock the system calls synchronised: the display asks for no status otherwise, and the test says so.
         working-directory: boards/linux
         run: python3 tests/rotation_app_test.py build
+      - name: The menu in front of the reset question ends it, and closing the menu brings back the device's own screen
+        working-directory: boards/linux
+        run: python3 tests/menu_reset_app_test.py build
       - name: The device program builds (a real screen, input devices, sound)
         working-directory: boards/linux
         run: |
