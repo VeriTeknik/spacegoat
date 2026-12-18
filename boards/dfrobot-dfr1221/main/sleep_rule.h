@@ -32,17 +32,30 @@ int sg_sleep_wake_eats_touch(int was_dark);
  * `woke` is set).
  */
 typedef struct {
-  int dark;                /* the backlight is off */
-  int waking;              /* the finger that lit the screen is still on the glass */
-  uint64_t quiet_since_ms; /* since when the screen has had nothing to say and nobody touched it */
+  int dark;                  /* the backlight is off */
+  int waking;                /* the finger that lit the screen is still on the glass */
+  uint64_t quiet_since_ms;   /* since when the screen has had nothing to say and nobody touched it */
+  int unknown;               /* the readings since unknown_since_ms all failed */
+  uint64_t unknown_since_ms;
 } sg_sleep;
 
+/* What one reading of the touch controller said: the finger is off the glass, on it, or nothing (the reading failed:
+ * a bus error, or a controller that sleeps and does not answer, which it does only with nothing on the glass). */
+#define SG_FINGER_UP 0
+#define SG_FINGER_DOWN 1
+#define SG_FINGER_UNKNOWN (-1)
+/* While the waking touch is on the glass, readings that fail without a break for this long are taken as its lift: a
+ * controller that went to sleep has nothing on it. A shorter run of failures (one bus error under a finger that stays
+ * down) says nothing, and the touch is still the waking one. */
+#define SG_SLEEP_UNKNOWN_LIFT_MS 1000u
+
 void sg_sleep_init(sg_sleep *s, uint64_t now_ms);
-/* One reading of the finger (`down`: on the glass). Returns 1 when the reading goes on to the press reading, 0 when it
- * is the waking touch's: from the reading that lights a dark screen until the one that finds the finger lifted, so
- * that the touch is no tap, no swipe, no long press and no part of a hold. `woke` (may be NULL) is set to 1 on the
- * reading that lit the screen, else 0. */
-int sg_sleep_finger(sg_sleep *s, int down, uint64_t now_ms, int *woke);
+/* One reading of the finger (`reading`: SG_FINGER_UP, SG_FINGER_DOWN or SG_FINGER_UNKNOWN). Returns 1 when the reading
+ * goes on to the press reading (an unknown one as "off the glass"), 0 when it is the waking touch's: from the reading
+ * that lights a dark screen until one that finds the finger lifted (or SG_SLEEP_UNKNOWN_LIFT_MS of failed readings),
+ * so that the touch is no tap, no swipe, no long press and no part of a hold. A failed reading is never taken for the
+ * lift: the finger may still be down. `woke` (may be NULL) is set to 1 on the reading that lit the screen, else 0. */
+int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke);
 /* After every turn: dark when sg_sleep_due says so for the time the screen has been quiet, lit at once otherwise (a
  * level that leaves calm lights it without a touch). The limit counts only while the facts are all quiet. */
 void sg_sleep_turn(sg_sleep *s, const sg_sleep_facts *f, uint64_t now_ms, uint64_t limit_ms);

@@ -639,8 +639,9 @@ static void apply_backlight(const char *why) {
   ESP_LOGI(TAG, "screen %s", why);
 }
 
-/* What the finger did since the last look. A reading that fails counts as no finger on the glass: the controller
- * does not answer while it sleeps, which is when nothing touches it. */
+/* What the finger did since the last look. A reading that fails counts as no finger on the glass for the press
+ * reading: the controller does not answer while it sleeps, which is when nothing touches it. The sleep step is told it
+ * failed: under the finger that lit the screen it is not that finger's lift. */
 static void read_finger(bool touch_ok) {
   bool down = false, read_ok;
   int32_t x = 0, y = 0;
@@ -656,7 +657,7 @@ static void read_finger(bool touch_ok) {
     /* The finger that lit a dark screen answers nothing until it lifts: not a tap, not a swipe, not a part of a hold
      * (plan Review Focus 1). Nothing of it reaches the press reading. */
     int woke = 0;
-    if (!sg_sleep_finger(&app.sleep, down, now, &woke)) {
+    if (!sg_sleep_finger(&app.sleep, !read_ok ? SG_FINGER_UNKNOWN : down ? SG_FINGER_DOWN : SG_FINGER_UP, now, &woke)) {
       sg_press_drop(&app.finger);
       if (woke) {
         sg_press_queue_blanked(&app.queue, now);

@@ -2,7 +2,8 @@
 /*
  * Host check of when the screen goes dark (../main/sleep_rule.c, plan Review Focus 1 and 2): only while the status is
  * calm and no alert frame, pairing, setup network, menu or question is up, and only after the limit; a level that
- * leaves calm lights it again without a touch; and the touch that wakes a dark screen does nothing else.
+ * leaves calm lights it again without a touch; and the touch that wakes a dark screen does nothing else, also when a
+ * reading under it fails (a failed reading is not its lift; a controller silent for a second is).
  * The loop's step (sg_sleep_*) is run here as app_main.c runs it, a reading every 20 ms through the shared press
  * reading (../../common/lvgl/src/press.c), so what the person did is seen as the inputs the loop would take.
  * Build: from boards/dfrobot-dfr1221,
@@ -53,12 +54,14 @@ static void rig_init(rig *r) {
   sg_sleep_init(&r->sleep, r->now);
 }
 
-/* One turn: a reading of the finger, the input the turn takes, then the step's turn. */
-static void step(rig *r, int down, int32_t x, int32_t y) {
-  int woke = 0;
+/* One turn: a reading of the finger (SG_FINGER_UP, SG_FINGER_DOWN or SG_FINGER_UNKNOWN for one that failed), the
+ * input the turn takes, then the step's turn. As read_finger in app_main.c: a failed reading reaches the press
+ * reading as no finger on the glass. */
+static void step(rig *r, int reading, int32_t x, int32_t y) {
+  int woke = 0, down = reading == SG_FINGER_DOWN;
   sg_raw_input in;
   r->now += TURN_MS;
-  if (sg_sleep_finger(&r->sleep, down, r->now, &woke)) {
+  if (sg_sleep_finger(&r->sleep, reading, r->now, &woke)) {
     in = sg_press_touch(&r->finger, down, x, y, r->now);
     if (in.kind != SG_RAW_NONE) sg_press_queue_push(&r->queue, in, r->now);
     in = sg_press_tick(&r->finger, r->now);
@@ -182,6 +185,43 @@ static void never_dark_unless_calm(void) {
   CHECK("calm with the pairing code up: never dark in two idle hours", !r.ever_dark);
 }
 
+/* The finger that lit the screen stays down, and one reading under it fails (a bus error): that is not its lift, and
+ * the rest of the same touch is still the waking one. Five seconds later nothing has been held. */
+static void waking_touch_survives_a_failed_reading(void) {
+  rig r;
+  rig_init(&r);
+  go_dark(&r);
+  run(&r, 300, SG_FINGER_DOWN);
+  step(&r, SG_FINGER_UNKNOWN, 100, 100);
+  run(&r, 6000, SG_FINGER_DOWN);
+  run(&r, 200, SG_FINGER_UP);
+  CHECK("a failed reading under the waking finger: no hold", r.inputs[SG_RAW_HOLD] == 0);
+  CHECK("a failed reading under the waking finger: no input at all", r.taken == 0);
+  /* A few failed readings in a row, still under the second's limit: the same. */
+  rig_init(&r);
+  go_dark(&r);
+  run(&r, 300, SG_FINGER_DOWN);
+  run(&r, SG_SLEEP_UNKNOWN_LIFT_MS - 100u, SG_FINGER_UNKNOWN);
+  run(&r, 6000, SG_FINGER_DOWN);
+  run(&r, 200, SG_FINGER_UP);
+  CHECK("failed readings under the waking finger, short of the limit: no input", r.taken == 0);
+}
+
+/* The waking finger lifts and the controller goes to sleep without a reading that says so: every reading fails. That
+ * silence is its lift once it has lasted SG_SLEEP_UNKNOWN_LIFT_MS, and the next touch is a touch, not still the waking
+ * one. */
+static void silent_controller_ends_the_waking_touch(void) {
+  rig r;
+  rig_init(&r);
+  go_dark(&r);
+  run(&r, 100, SG_FINGER_DOWN);
+  run(&r, 2u * SG_SLEEP_UNKNOWN_LIFT_MS, SG_FINGER_UNKNOWN);
+  CHECK("silent controller: nothing taken while the waking touch lasted", r.taken == 0);
+  run(&r, 100, SG_FINGER_DOWN);
+  run(&r, 100, SG_FINGER_UP);
+  CHECK("silent controller: the next touch is one tap", r.taken == 1 && r.inputs[SG_RAW_TOUCH] == 1);
+}
+
 static void touch_keeps_it_lit(void) {
   rig r;
   rig_init(&r);
@@ -217,6 +257,8 @@ int main(void) {
   leaving_calm_lights_without_touch();
   never_dark_unless_calm();
   touch_keeps_it_lit();
+  waking_touch_survives_a_failed_reading();
+  silent_controller_ends_the_waking_touch();
   printf("sleep_rule_test: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

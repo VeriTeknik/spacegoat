@@ -15,14 +15,27 @@ void sg_sleep_init(sg_sleep *s, uint64_t now_ms) {
   s->dark = 0;
   s->waking = 0;
   s->quiet_since_ms = now_ms;
+  s->unknown = 0;
+  s->unknown_since_ms = now_ms;
 }
 
-int sg_sleep_finger(sg_sleep *s, int down, uint64_t now_ms, int *woke) {
+int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke) {
+  const int down = reading == SG_FINGER_DOWN;
   if (woke) *woke = 0;
+  if (reading != SG_FINGER_UNKNOWN) {
+    s->unknown = 0;
+  } else if (!s->unknown) {
+    s->unknown = 1;
+    s->unknown_since_ms = now_ms;
+  }
   if (down) s->quiet_since_ms = now_ms;
-  /* The waking touch, until a reading finds the finger lifted; that reading is its too (its lift is no tap). */
+  /* The waking touch, until a reading finds the finger lifted; that reading is its too (its lift is no tap). A reading
+   * that failed is not that one: the finger may still be down, and the next reading that works would start a press of
+   * it. Only a controller silent for SG_SLEEP_UNKNOWN_LIFT_MS has let it go. */
   if (s->waking) {
-    if (!down) s->waking = 0;
+    if (reading == SG_FINGER_UP) s->waking = 0;
+    else if (reading == SG_FINGER_UNKNOWN && now_ms >= s->unknown_since_ms && now_ms - s->unknown_since_ms >= SG_SLEEP_UNKNOWN_LIFT_MS)
+      s->waking = 0;
     return 0;
   }
   if (down && sg_sleep_wake_eats_touch(s->dark)) {
