@@ -520,6 +520,8 @@ static void turn(const sg_raw_input *input) {
   /* When the press began, on the same clock (the press reading is timed with mono_ms): a committing button takes
    * none that began within its guard (spec/device.md 8.1). */
   if (did) tick.input_down_ms = input->down_ms;
+  /* A press whose lift was not seen commits nothing (spec/device.md 8.1). */
+  if (did) tick.input_unconfirmed = input->unconfirmed;
 
   /* A request that came back, or one the worker stopped waiting for. Its reply stays in the worker's buffers until
    * the flow has read it. */

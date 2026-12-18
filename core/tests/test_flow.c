@@ -1485,6 +1485,38 @@ static void test_guard_counts_from_the_glass(void) {
       }
     }
   }
+  /* A press whose end the board did not see (a touch controller silent under the finger) commits nothing, however
+   * long after the guard it began; it still answers a button that commits nothing. */
+  for (which = 0; which < 3; which++) {
+    sg_input commit = rig_on_question(&r, which);
+    r.t.input_down_ms = r.f.shown_at_ms + 5000u;
+    r.t.mono_ms = r.t.input_down_ms + 1000u;
+    r.t.input_unconfirmed = 1;
+    r.t.input = commit;
+    CHECK(sg_flow_step(&r.f, &r.t) != job_of(which));
+    CHECK(!r.f.want_wipe && !r.f.want_store_confirmed && !r.f.want_erase_pairing);
+    if (which != 2) {
+      /* Cancel, "Not my company?": at once. */
+      sg_screen before = view(&r).screen;
+      r.t.input = SG_IN_PRIMARY;
+      (void)sg_flow_step(&r.f, &r.t);
+      CHECK(view(&r).screen != before);
+    }
+    r.t.input = SG_IN_NONE;
+    r.t.input_unconfirmed = 0;
+    r.t.input_down_ms = 0;
+    /* The same press seen to end commits. */
+    commit = rig_on_question(&r, which);
+    r.t.input_down_ms = r.f.shown_at_ms + 5000u;
+    r.t.mono_ms = r.t.input_down_ms + 1000u;
+    r.t.input = commit;
+    {
+      sg_job job = sg_flow_step(&r.f, &r.t);
+      CHECK(job == job_of(which) || r.f.want_wipe || r.f.want_store_confirmed || r.f.want_erase_pairing);
+    }
+    r.t.input = SG_IN_NONE;
+    r.t.input_down_ms = 0;
+  }
   /* Presented again with nothing new: the guard does not move. */
   (void)rig_on_question(&r, 0);
   {

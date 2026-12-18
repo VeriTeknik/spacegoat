@@ -103,7 +103,7 @@ int main(int argc, char **argv) {
 
   sg_app_start(&config);
   while (!sg_app_finished()) {
-    sg_raw_input input = {SG_RAW_NONE, 0, 0, 0};
+    sg_raw_input input = {SG_RAW_NONE, 0, 0, 0, 0};
     ssize_t n = input_open ? read(STDIN_FILENO, line + used, sizeof line - 1 - used) : -1;
     char *end;
     uint64_t sum;

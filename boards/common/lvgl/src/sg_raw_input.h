@@ -18,7 +18,14 @@ typedef enum {
   SG_RAW_SWIPE_PREV    /* and from left to right */
 } sg_raw_kind;
 /* `down_ms`: when the press that made it began (a key went down, a button or a finger came down), on the clock of the
- * press times; 0 when not known. A committing button takes no press that began too soon (spec/device.md 8.1). */
-typedef struct { sg_raw_kind kind; int32_t x, y; uint64_t down_ms; } sg_raw_input;
+ * press times; 0 when not known. A committing button takes no press that began too soon (spec/device.md 8.1).
+ * `unconfirmed`: 1 when the press was not seen to end (a touch controller that stopped answering under the finger):
+ * a committing button takes nothing from it (sg_flow_tick.input_unconfirmed). */
+typedef struct {
+  sg_raw_kind kind;
+  int32_t x, y;
+  uint64_t down_ms;
+  uint8_t unconfirmed;
+} sg_raw_input;
 
 #endif

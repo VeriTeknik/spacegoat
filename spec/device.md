@@ -350,6 +350,7 @@ What counts is when the press began (a key went down, a finger came down), not w
 A board that cannot tell takes the moment the input reached it, which is never earlier: the SDL window and the headless runner always, the CoreS3 for a press whose beginning it missed while a request held its loop.
 A press whose beginning cannot be placed on the board's clock is not taken: on Linux a press begun before a suspend (the input's clock stands still while the machine sleeps, the loop's does not).
 A reading of the touch controller that failed neither lifts a finger that is down nor starts it again with a later beginning; only a controller silent for a second has let it go (the DFR1221).
+A press whose end was not seen, like that one, is unconfirmed: it may answer a button that commits nothing, never one that commits, however late it began (`input_unconfirmed`, one rule in the flow).
 A second tap meant for the screen that went, at the same spot, so commits nothing; a press after a look works as always.
 A button that commits nothing is not held back, except on the CoreS3, whose reset question, company question and refused screen take no tap at all within 700 ms of being drawn.
 

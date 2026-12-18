@@ -2,12 +2,12 @@
 #include "press.h"
 
 static sg_raw_input none(void) {
-  sg_raw_input in = {SG_RAW_NONE, 0, 0, 0};
+  sg_raw_input in = {SG_RAW_NONE, 0, 0, 0, 0};
   return in;
 }
 /* `down_ms`: when the press that made it began. */
 static sg_raw_input of(sg_raw_kind kind, uint64_t down_ms) {
-  sg_raw_input in = {kind, 0, 0, down_ms};
+  sg_raw_input in = {kind, 0, 0, down_ms, 0};
   return in;
 }
 
@@ -84,7 +84,7 @@ sg_raw_input sg_press_touch(sg_press *finger, int down, int32_t x, int32_t y, ui
     return none();
   }
   {
-    sg_raw_input in = {SG_RAW_TOUCH, finger->x, finger->y, finger->since_ms};
+    sg_raw_input in = {SG_RAW_TOUCH, finger->x, finger->y, finger->since_ms, 0};
     int was_down = finger->down, spent = finger->spent;
     uint64_t held = held_for(finger, now_ms);
     /* In screen pixels, as the caller placed them; only the two ends count, not the way between. */

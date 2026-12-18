@@ -388,6 +388,9 @@ typedef struct {
   /* When the press that made `input` began, on the clock of mono_ms (a key: when it went down; a touch: when the
    * finger came down). 0: not known, and the step's own mono_ms is taken, which is never earlier. */
   uint64_t input_down_ms;
+  /* 1: the press that made `input` was not seen to end (the board lost track of it: a touch controller silent under
+   * the finger). It may answer a button that commits nothing, never one that commits (spec/device.md 8.1). */
+  int input_unconfirmed;
 } sg_flow_tick;
 
 /* A button that commits something (stores a confirmation, erases, pairs again) does not take a press that began

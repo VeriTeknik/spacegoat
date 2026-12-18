@@ -328,8 +328,9 @@ static void take_input(sg_flow *f, const sg_flow_tick *t) {
   if (f->shown != now_screen) return;
   /* A committing button takes no press that began within the guard of its question being put on the glass, and none
    * while a new question is not on the glass yet: handed out new (anew), or drawn but not presented (presenting). */
+  /* Nor a press whose end was not seen (input_unconfirmed). */
   if (commits(now_screen, t->input) &&
-      (f->anew || f->presenting || sg_commit_too_soon(f->shown_at_ms, t->input_down_ms ? t->input_down_ms : t->mono_ms)))
+      (t->input_unconfirmed || f->anew || f->presenting || sg_commit_too_soon(f->shown_at_ms, t->input_down_ms ? t->input_down_ms : t->mono_ms)))
     return;
   switch (now_screen) {
     case SG_SCREEN_RESET_CONFIRM:

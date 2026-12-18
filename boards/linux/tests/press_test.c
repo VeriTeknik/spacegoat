@@ -95,7 +95,7 @@ int main(void) {
   {
     /* Inputs made before a screen was on the glass answer the screen that went, and are not taken; a hold is. */
     sg_press_queue q;
-    sg_raw_input select = {SG_RAW_SELECT, 0, 0, 0}, touch = {SG_RAW_TOUCH, 7, 8, 0}, hold = {SG_RAW_HOLD, 0, 0, 0};
+    sg_raw_input select = {SG_RAW_SELECT, 0, 0, 0, 0}, touch = {SG_RAW_TOUCH, 7, 8, 0, 0}, hold = {SG_RAW_HOLD, 0, 0, 0, 0};
     int i;
     memset(&q, 0, sizeof q);
     sg_press_queue_push(&q, select, 100);
@@ -117,7 +117,7 @@ int main(void) {
     /* The screen was black (the loop stood still and its watcher blanked it): nothing made before it was drawn again
      * is taken, a hold neither, also what is read from the kernel only later. */
     sg_press_queue q;
-    sg_raw_input select = {SG_RAW_SELECT, 0, 0, 0}, hold = {SG_RAW_HOLD, 0, 0, 0}, touch = {SG_RAW_TOUCH, 7, 8, 0};
+    sg_raw_input select = {SG_RAW_SELECT, 0, 0, 0, 0}, hold = {SG_RAW_HOLD, 0, 0, 0, 0}, touch = {SG_RAW_TOUCH, 7, 8, 0, 0};
     memset(&q, 0, sizeof q);
     sg_press_queue_push(&q, select, 100);
     sg_press_queue_push(&q, hold, 110);
@@ -385,7 +385,7 @@ int main(void) {
     /* Through the queue as it was made. */
     {
       sg_press_queue q;
-      sg_raw_input t = {SG_RAW_TOUCH, 7, 8, 8800};
+      sg_raw_input t = {SG_RAW_TOUCH, 7, 8, 8800, 0};
       memset(&q, 0, sizeof q);
       sg_press_queue_push(&q, t, 9000);
       CHECK(sg_press_queue_pop(&q).down_ms == 8800);

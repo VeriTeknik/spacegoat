@@ -251,6 +251,7 @@ static void failed_reading_keeps_the_press(void) {
   CHECK("failed reading: still nothing", in.kind == SG_RAW_NONE);
   in = sg_finger_reading(&finger, &s, SG_FINGER_UP, 0, 0, 10900);
   CHECK("failed reading: the tap began when the finger came down", in.kind == SG_RAW_TOUCH && in.down_ms == 10200);
+  CHECK("failed reading: a lift that was seen is confirmed", !in.unconfirmed);
   CHECK("failed reading: its beginning is within the guard of a question shown at 10000", in.down_ms < 10000u + SG_FLOW_COMMIT_GUARD_MS);
   /* A controller silent for a second has let the finger go: a lift, where it was, from when it came down. */
   in = sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 100, 100, 20000);
@@ -260,6 +261,7 @@ static void failed_reading_keeps_the_press(void) {
   CHECK("silence: not yet a lift at 999 ms", in.kind == SG_RAW_NONE && finger.down);
   in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 21100);
   CHECK("silence: a lift after a second", in.kind == SG_RAW_TOUCH && in.down_ms == 20000 && in.x == 100 && !finger.down);
+  CHECK("silence: a lift nobody saw is unconfirmed (it commits nothing)", in.unconfirmed);
   /* Failed readings with nothing on the glass are nothing. */
   in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 30000);
   CHECK("silence: nothing without a finger", in.kind == SG_RAW_NONE);
@@ -271,7 +273,7 @@ static void failed_reading_keeps_the_press(void) {
   (void)sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 44200);
   CHECK("silence: no hold while silent", sg_finger_tick(&finger, &s, 45000).kind == SG_RAW_NONE);
   in = sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 45200);
-  CHECK("silence: the lift is a touch, not a hold", in.kind == SG_RAW_TOUCH && in.down_ms == 40000);
+  CHECK("silence: the lift is a touch, not a hold", in.kind == SG_RAW_TOUCH && in.down_ms == 40000 && in.unconfirmed);
   CHECK("silence: and nothing after it", sg_finger_tick(&finger, &s, 45300).kind == SG_RAW_NONE);
   /* Heard from again, still down: the same press, and its hold at five seconds. */
   memset(&s, 0, sizeof s);

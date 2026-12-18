@@ -68,7 +68,7 @@ int sg_sleep_dark(const sg_sleep *s);
  * starts a new press of it with a later beginning, which would let one finger put down on a new question answer it
  * after the guard (spec/device.md 8.1); and the time it is not heard from does not make it a hold. Only a controller
  * silent for SG_SLEEP_UNKNOWN_LIFT_MS has let it go, as for the touch that lit the screen: the press ends then as if
- * lifted where it was, when the silence began. */
+ * lifted where it was, when the silence began, marked `unconfirmed`: it never answers a committing button. */
 typedef struct {
   int unknown;               /* the readings since unknown_since_ms all failed */
   uint64_t unknown_since_ms;
