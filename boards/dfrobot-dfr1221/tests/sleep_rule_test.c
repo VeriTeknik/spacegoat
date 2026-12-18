@@ -298,13 +298,20 @@ static void failed_reading_keeps_the_press(void) {
   (void)sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 250, 200, 72000);
   in = sg_finger_reading(&finger, &s, SG_FINGER_UP, 0, 0, 72100);
   CHECK("same finger: the next press after the glass was free is the person's", in.kind == SG_RAW_TOUCH && !in.unconfirmed);
-  /* Silence from 4.5 s into a press, the finger found lifted at 5.1 s: lifted when the silence began, no hold. */
+  /* Silence from 4.5 s into a press, the finger found lifted at 5.1 s: lifted somewhere between, a touch or a hold.
+   * No hold is made of it, and the touch commits nothing: on "erase" a real hold must not become an erase. */
   memset(&s, 0, sizeof s);
   (void)sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 100, 100, 80000);
   (void)sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 84500);
-  CHECK("short silence: no hold in it", sg_finger_tick(&finger, &s, 85000).kind == SG_RAW_NONE);
+  CHECK("silence over the hold: no hold in it", sg_finger_tick(&finger, &s, 85000).kind == SG_RAW_NONE);
   in = sg_finger_reading(&finger, &s, SG_FINGER_UP, 0, 0, 85100);
-  CHECK("short silence: the lift is a touch, not a hold", in.kind == SG_RAW_TOUCH && in.down_ms == 80000 && !in.unconfirmed);
+  CHECK("silence over the hold: a touch, not a hold, and unconfirmed", in.kind == SG_RAW_TOUCH && in.down_ms == 80000 && in.unconfirmed);
+  /* A silence that ends before the hold: lifted when it began, a touch, confirmed. */
+  memset(&s, 0, sizeof s);
+  (void)sg_finger_reading(&finger, &s, SG_FINGER_DOWN, 100, 100, 90000);
+  (void)sg_finger_reading(&finger, &s, SG_FINGER_UNKNOWN, 0, 0, 92000);
+  in = sg_finger_reading(&finger, &s, SG_FINGER_UP, 0, 0, 92400);
+  CHECK("silence short of the hold: a touch to its start, confirmed", in.kind == SG_RAW_TOUCH && in.down_ms == 90000 && !in.unconfirmed);
 }
 
 int main(void) {

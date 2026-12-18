@@ -62,8 +62,12 @@ sg_raw_input sg_finger_reading(sg_press *finger, sg_touch_silence *s, int readin
     sg_raw_input in;
     /* A finger found lifted after a silence was last heard down when the silence began: it was held until then at
      * most, so a hold is measured to that moment, not to this reading. */
-    const uint64_t at = s->unknown && reading == SG_FINGER_UP && finger->down ? s->unknown_since_ms : now_ms;
-    const int unconfirmed = s->await_up;
+    const int lifted_unheard = s->unknown && reading == SG_FINGER_UP && finger->down;
+    const uint64_t at = lifted_unheard ? s->unknown_since_ms : now_ms;
+    /* Lifted somewhere in the silence, and the silence reaches the hold: it may have been a hold as well as a touch.
+     * Neither is known, so it is a touch that commits nothing. */
+    const int unconfirmed =
+        s->await_up || (lifted_unheard && !finger->spent && now_ms >= finger->since_ms && now_ms - finger->since_ms >= SG_PRESS_HOLD_MS);
     s->unknown = 0;
     in = sg_press_touch(finger, reading == SG_FINGER_DOWN, x, y, at);
     /* After a press the silence ended, the finger may never have left the glass: whatever it does before a reading
