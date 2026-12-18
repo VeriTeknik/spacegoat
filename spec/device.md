@@ -397,6 +397,7 @@ If the state changed before the input arrived (the name on the screen changed, a
 
 - Every way into the reset question is the primary input or a hold, and its "cancel" is the primary input: repeating the input that led there erases nothing.
 - The status keeps being read behind the reset question; "cancel" returns to whatever is true then.
+- A critical alert closes the reset question on a confirmed device. When a status read behind the question becomes critical, or its `count` grows while it is critical (the two events that sound in 7.6), the question is cancelled as if by "cancel" and the status screen is shown with that alert. A question opened while the level was already critical stays until one of those events. An "erase everything" already chosen is not stopped. On a device whose company is not confirmed yet no level is shown (7.4), so nothing closes the question there.
 
 ### 8.3 What is stored, and in which order
 
