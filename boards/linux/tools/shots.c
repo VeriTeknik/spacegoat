@@ -487,16 +487,31 @@ static void warm_pixels(const uint8_t *rgb, int w, int h, const lv_area_t *skip,
   }
 }
 
+/* Screenshots that could not be written whole (a disk that filled, a directory that is not there): each is a
+ * failure of the run, never a short file taken for a picture. */
+static int write_faults;
+
+/* One picture as a PPM file, checked to the end: the header, every pixel and the close. 0, or 1 when any of them
+ * failed (said on stderr). */
+static int write_ppm(const char *path, const uint8_t *rgb, int w, int h) {
+  FILE *f = fopen(path, "wb");
+  int ok;
+  if (!f) {
+    fprintf(stderr, "cannot write %s\n", path);
+    return 1;
+  }
+  ok = fprintf(f, "P6\n%d %d\n255\n", w, h) > 0;
+  ok = fwrite(rgb, 3, (size_t)(w * h), f) == (size_t)(w * h) && ok;
+  ok = fclose(f) == 0 && ok;
+  if (!ok) fprintf(stderr, "cannot write %s whole\n", path);
+  return ok ? 0 : 1;
+}
+
 static void save(const char *dir, const char *name, const uint8_t *rgb, int w, int h) {
   char path[512];
-  FILE *f;
   if (!dir) return;
   snprintf(path, sizeof path, "%s/%dx%d-%s.ppm", dir, w, h, name);
-  f = fopen(path, "wb");
-  if (!f) return;
-  fprintf(f, "P6\n%d %d\n255\n", w, h);
-  fwrite(rgb, 3, (size_t)(w * h), f);
-  fclose(f);
+  if (write_ppm(path, rgb, w, h)) write_faults++;
 }
 
 static lv_obj_t *the_one(lv_display_t *disp, const char *name, lv_area_t *a) {
@@ -585,8 +600,10 @@ static int whole_checks(lv_display_t *disp, const char *what, int w, int h) {
 /* A round display: everything drawn stands inside its circle (spec/device.md, section 10.3). Set while one is drawn,
  * with the pixels it is drawn into. */
 static int round_now;
-/* Points where a second tap after leaving would commit once the guard is over: the leave checks can fail. */
-static long leave_reach;
+/* Presses where a second one after leaving would commit once the guard is over, by what made them: a touch on the box,
+ * and the Enter key. Each must be found somewhere, or the leave checks could not fail for it: Enter alone reaching a
+ * committing button would hide a box no touch of which can commit. */
+static long leave_reach_touch, leave_reach_key;
 static const uint8_t *rgb_now;
 
 /* Whether the point is inside the circle the display of that size holds. */
@@ -745,16 +762,10 @@ static unsigned labels_named(const char *name, lv_obj_t **out, unsigned cap) {
 
 static int write_frame(lv_display_t *disp, const uint8_t *rgb, const char *dir, const char *name, int w, int h) {
   char path[512];
-  FILE *f;
   if (!dir) return 0;
   lv_refr_now(disp);
   snprintf(path, sizeof path, "%s/%dx%d-%s.ppm", dir, w, h, name);
-  f = fopen(path, "wb");
-  if (!f) { fprintf(stderr, "cannot write %s\n", path); return 1; }
-  fprintf(f, "P6\n%d %d\n255\n", w, h);
-  fwrite(rgb, 3, (size_t)(w * h), f);
-  fclose(f);
-  return 0;
+  return write_ppm(path, rgb, w, h);
 }
 
 /* The screens of a round board as the DFR1221 draws them: always in development mode (its storage is not encrypted),
@@ -843,9 +854,9 @@ static int leave_checks(const lv_area_t *box, sg_lang lang, const char *what, in
     sg_flow_view v;
     sg_ui_frame frame;
     sg_input ins[64];
+    unsigned char by_touch[64], by_key[64]; /* what made each of ins: a touch on the box, the Enter key */
     int32_t x, y;
     int n = 0, i, stage, focus;
-    long late = 0;
     if (!flow_to(&flow, &t, screens[k])) {
       printf("THE FLOW DID NOT COME TO %s %dx%d %s\n", names[k], w, h, what);
       faults++;
@@ -881,7 +892,15 @@ static int leave_checks(const lv_area_t *box, sg_lang lang, const char *what, in
     for (focus = 0; focus < 2; focus++) {
       int f = focus;
       sg_input in = sg_press_meaning(SG_RAW_SELECT, v.has_primary, v.has_secondary, 0, &f);
-      if (in != SG_IN_NONE) ins[n++] = in;
+      if (in == SG_IN_NONE) continue;
+      for (i = 0; i < n && ins[i] != in; i++) {
+      }
+      if (i == n) {
+        ins[n] = in;
+        by_touch[n] = 0;
+        by_key[n++] = 0;
+      }
+      by_key[i] = 1;
     }
     for (y = box->y1; y <= box->y2; y++)
       for (x = box->x1; x <= box->x2; x++) {
@@ -890,7 +909,13 @@ static int leave_checks(const lv_area_t *box, sg_lang lang, const char *what, in
         if (in == SG_IN_NONE) continue;
         for (i = 0; i < n && ins[i] != in; i++) {
         }
-        if (i == n && n < (int)(sizeof ins / sizeof ins[0])) ins[n++] = in;
+        if (i == n) {
+          if (n == (int)(sizeof ins / sizeof ins[0])) continue;
+          ins[n] = in;
+          by_key[n] = 0;
+          by_touch[n++] = 0;
+        }
+        by_touch[i] = 1;
       }
     for (stage = 0; stage < 3; stage++) {
       sg_flow_tick at = t;
@@ -909,10 +934,12 @@ static int leave_checks(const lv_area_t *box, sg_lang lang, const char *what, in
           printf("A SECOND PRESS AFTER LEAVING COMMITS ON %s %s %dx%d %s: input %d\n", names[k], stages[stage], w, h, what, (int)ins[i]);
           faults++;
         }
-        if (stage == 2 && leave_commits(&flow, &at, ins[i], t.mono_ms + 300u + SG_FLOW_COMMIT_GUARD_MS)) late++;
+        if (stage == 2 && leave_commits(&flow, &at, ins[i], t.mono_ms + 300u + SG_FLOW_COMMIT_GUARD_MS)) {
+          if (by_touch[i]) leave_reach_touch++;
+          if (by_key[i]) leave_reach_key++;
+        }
       }
     }
-    leave_reach += late;
   }
   return faults;
 }
@@ -3018,14 +3045,9 @@ int main(int argc, char **argv) {
         if (argc > 1 && dev) continue;
         if (argc > 1) {
           char path[512];
-          FILE *f;
           lv_refr_now(disp);
           snprintf(path, sizeof path, "%s/%dx%d-%s-%02d-%s.ppm", argv[1], w, h, lang == SG_LANG_EN ? "en" : "tr", (int)i, s->name);
-          f = fopen(path, "wb");
-          if (!f) { fprintf(stderr, "cannot write %s\n", path); return 2; }
-          fprintf(f, "P6\n%d %d\n255\n", w, h);
-          fwrite(rgb, 3, (size_t)(w * h), f);
-          fclose(f);
+          if (write_ppm(path, rgb, w, h)) return 2;
         }
         if (s->menu == 1 || s->menu == 4 || s->menu == 5) {
           /* What takes this board's own screen away ("Close" on the menu, "Cancel" on the setup screen), and a second
@@ -3239,11 +3261,17 @@ int main(int argc, char **argv) {
   }
   lvgl_said(320, 240, "the check's own screens", "no display");
   if (sg_lvgl_errors()) printf("LVGL LOGGED %u ERROR LINE(S) IN ALL\n", sg_lvgl_errors());
-  if (leave_reach == 0) {
-    /* Not one point where a tap after the guard commits: the leave checks would pass whatever the guard did. */
-    printf("THE LEAVE CHECKS CANNOT FAIL\n");
+  if (leave_reach_touch == 0) {
+    /* Not one point of a box where a tap after the guard commits: the touch half of the leave checks would pass
+     * whatever the guard did. */
+    printf("THE LEAVE CHECKS CANNOT FAIL FOR A TOUCH\n");
+    failures++;
+  }
+  if (leave_reach_key == 0) {
+    printf("THE LEAVE CHECKS CANNOT FAIL FOR THE ENTER KEY\n");
     failures++;
   }
   printf("%d screens drawn, %d do not fit\n", drawn, failures);
-  return failures || sg_lvgl_errors() ? 1 : 0;
+  if (write_faults) printf("%d screenshots could not be written whole\n", write_faults);
+  return failures || write_faults || sg_lvgl_errors() ? 1 : 0;
 }
