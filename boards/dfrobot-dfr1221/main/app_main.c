@@ -683,6 +683,8 @@ static void keep_touch_awake(bool read_ok, int woke, uint64_t now) {
   bool changed;
   esp_err_t err;
   if (woke) sg_touch_keeper_forget(&app.touch_keeper);
+  /* A lit controller silent for a while may have reset and lost the setting: written again at the next answer. */
+  sg_touch_keeper_heard(&app.touch_keeper, !sg_sleep_dark(&app.sleep), read_ok, now);
   want = sg_touch_keeper_want(&app.touch_keeper, !sg_sleep_dark(&app.sleep), read_ok, now);
   if (want < 0) return;
   changed = !app.touch_keeper.known || app.touch_keeper.awake != want;

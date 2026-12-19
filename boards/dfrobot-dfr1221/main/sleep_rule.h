@@ -98,7 +98,9 @@ sg_backlight_do sg_backlight_step(int light_off, int dark, int frame_sent);
  * starts a new press of it with a later beginning, which would let one finger put down on a new question answer it
  * after the guard (spec/device.md 8.1); and the time it is not heard from does not make it a hold. Only a controller
  * silent for SG_SLEEP_UNKNOWN_LIFT_MS has let it go, as for the touch that lit the screen: the controller is kept
- * awake while the screen is lit, so that silence is a fault and the finger may still be down. The press ends then and
+ * awake while the screen is lit, so that silence is a fault and the finger may still be down. The silence is measured
+ * before every reading, the one that works included: a reading that reaches the second ends the press as a failed one
+ * would, whether it finds the finger down again or lifted. The press ends then and
  * answers nothing, not even a tap that commits nothing. Until a reading finds the glass free (the awake controller
  * reports no finger at the next reading that works), the finger read again is taken as that same finger, and it only
  * ends itself: no input at all, its hold included (await_up). A finger found lifted after a shorter silence is taken
@@ -139,7 +141,17 @@ typedef struct {
   int awake;           /* what was read back: auto-sleep off */
   uint64_t checked_ms; /* when it was last read back */
   unsigned failures;   /* writes or read-backs that failed since the last that worked */
+  int silent;          /* the readings since silent_since_ms all failed */
+  uint64_t silent_since_ms;
 } sg_touch_keeper;
+/* While lit, readings that fail without a break for this long say the controller may have reset (and lost the
+ * setting, going to sleep under a finger it never saw lift): what was read back before is forgotten, so the first
+ * reading that works writes the setting again at once, not at the next SG_TOUCH_AWAKE_RECHECK_MS. One bus error is
+ * shorter; a sleeping controller is longer. */
+#define SG_TOUCH_KEEPER_SILENT_MS 100u
+/* Every reading, before sg_touch_keeper_want: whether it was answered (`reading_worked`), with the screen lit by the
+ * decision (`lit`). */
+void sg_touch_keeper_heard(sg_touch_keeper *k, int lit, int reading_worked, uint64_t now_ms);
 /* What to write this turn: 1 auto-sleep off (lit), 0 on (dark), -1 nothing. `lit`: the screen is lit by the decision
  * (sg_sleep_dark false); `reading_worked`: this turn's reading of the controller was answered. */
 int sg_touch_keeper_want(const sg_touch_keeper *k, int lit, int reading_worked, uint64_t now_ms);
