@@ -89,7 +89,7 @@ static struct {
   /* The finger, and what it did, until a turn takes it. */
   sg_press finger;
   sg_press_queue queue;
-  sg_touch_silence silence; /* failed readings of the touch controller under the finger */
+  sg_touch_silence silence; /* an unanswered reading ended the press; nothing until the glass is found free */
   sg_touch_keeper touch_keeper; /* the controller kept awake while the screen is lit (sleep_rule.h) */
   /* Sleep: whether the screen is dark and the finger that lit it is still down (sleep_rule.h), and whether the
    * backlight was last set off. */
@@ -683,11 +683,12 @@ static void keep_touch_awake(bool read_ok, int woke, uint64_t now) {
   bool changed;
   esp_err_t err;
   if (woke) sg_touch_keeper_forget(&app.touch_keeper);
-  /* A lit controller silent for a while may have reset and lost the setting: written again at the next answer. */
-  sg_touch_keeper_heard(&app.touch_keeper, !sg_sleep_dark(&app.sleep), read_ok, now);
+  /* A lit controller that did not answer may have reset and lost the setting: written again at the next answer. */
+  sg_touch_keeper_heard(&app.touch_keeper, !sg_sleep_dark(&app.sleep), read_ok);
   want = sg_touch_keeper_want(&app.touch_keeper, !sg_sleep_dark(&app.sleep), read_ok, now);
   if (want < 0) return;
-  changed = !app.touch_keeper.known || app.touch_keeper.awake != want;
+  /* Logged when the setting changes, not on the rewrite after each unanswered reading. */
+  changed = app.touch_keeper.awake != want;
   err = sg_touch_set_awake(want == 1);
   if (err != ESP_OK) {
     sg_touch_keeper_done(&app.touch_keeper, want, 0, now);
@@ -702,9 +703,10 @@ static void keep_touch_awake(bool read_ok, int woke, uint64_t now) {
   if (changed) ESP_LOGI(TAG, "touch controller: auto-sleep %s", want ? "off (lit)" : "on (dark)");
 }
 
-/* What the finger did since the last look. A reading that fails says nothing about a finger that is down, to the
- * press reading as to the sleep step: only a controller silent for a second has let it go (sg_finger_reading). The
- * controller is kept awake while the screen is lit, so there that silence is a fault. */
+/* What the finger did since the last look. A press the controller did not answer for, even once, does nothing: a
+ * failed reading under it ends it with no input, and the finger answers nothing until a reading finds the glass free
+ * (sg_finger_reading, sg_sleep_finger). The controller is kept awake while the screen is lit, so that comes at its next
+ * answer after the lift. */
 static void read_finger(bool touch_ok) {
   bool down = false, read_ok;
   int32_t x = 0, y = 0;
@@ -726,8 +728,8 @@ static void read_finger(bool touch_ok) {
     keep_touch_awake(read_ok, woke, now);
     if (!pass) {
       sg_press_drop(&app.finger);
-      /* Still a reading of the glass: its lift ends a press a silence left "not found free" before the screen went
-       * dark. */
+      /* Still a reading of the glass: one that finds it free ends await_up, and a waking touch an unanswered reading
+       * ended sets it. */
       sg_finger_swallowed(&app.silence, &app.sleep, reading);
       if (woke) {
         sg_press_queue_blanked(&app.queue, now);
