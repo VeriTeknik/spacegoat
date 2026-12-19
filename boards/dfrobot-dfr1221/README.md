@@ -30,7 +30,7 @@ Touch is read from register 0x02, five bytes: the number of fingers, then X and 
 Touch is read every 20 ms and given its meaning by the shared press reading (`boards/common/lvgl/src/press.c`): a tap, a swipe that turns the views, and a 5-second hold that opens the setup network, as on the CoreS3.
 A reading the touch controller does not answer says nothing about a finger that is down; under the finger that lit a dark screen it counts as neither up nor down (see "Ground, boot screen, sleep and tones").
 The controller sleeps by itself when nothing touches it and then answers no reading, so while the screen is lit its auto-sleep is off (register 0xFE, DisAutoSleep, written non-zero and read back): a lift is then a reading that finds no finger, and a silence is a fault on the bus.
-A start of the controller (the I2C bus and the device on it) that fails is tried again every 1.5 seconds until it works (`sg_touch_starter`), logged at the first failure of a run and at the start that ends it, so one failure at boot does not leave the device without touch until it restarts; once open, the controller is set up as the screen has it.
+A start of the controller (the I2C bus and the device on it) that fails is tried again every 1.5 seconds until it works (`sg_touch_starter`), logged at the first failure of a run and at the start that ends it, so one failure at boot does not leave the device without touch until it restarts; once open, the controller is set up as the screen has it, and a finger already on the glass, which no reading saw come down, answers nothing until a reading finds the glass free (`sg_touch_opened`; also at the first start, where the controller's first answer finds the glass free when nobody touches it).
 While the screen is dark the register is 0 again and the controller sleeps; a touch wakes it, its reading lights the screen, and that reading turns auto-sleep off again.
 The setting is written at start, again on every wake and checked again every 10 seconds while lit (the controller may reset and lose it; any unanswered reading while lit forgets what was read back, so it is written again at the next answer), only on a turn whose reading the controller answered; a write or read-back that fails is logged (`touch controller: auto-sleep ... not confirmed`, at the first of a run and then once in a hundred) and tried again (`sg_touch_keeper`, `main/sleep_rule.h`).
 A finger already on the glass when a question appears (the company, the reset) answers nothing on it: it came down on another screen (`sg_question_is_new` and `sg_turn_spend_finger` in `main/turn_rule.c`).
@@ -38,18 +38,19 @@ A finger already on the glass when a question appears (the company, the reset) a
 The loop never waits on the network.
 The worker (`main/worker.c`) sends the hub requests and sets the clock on two FreeRTOS tasks of its own, on the second core:
 
-- the hub lane runs the enrollment request, the status request and the clock, and is waited for as long as each takes, as on every board;
+- the hub lane runs the enrollment request, the status request and the clock, and the loop stops waiting for it `SG_HUB_LANE_BOUND_MS` (30 s) after it was handed out: the enrollment and status requests each have a 20-second budget (`SG_HUB_EXCHANGE_BUDGET_MS`, what the Linux board gives them) and the clock waits 15 seconds, with 10 seconds left for what a budget cannot cut (the name lookup, the secure channel's setup);
 - the views lane runs the views request, and the loop stops waiting for it `SG_HUBVIEWS_TIMEOUT_S` (5 s) after it was handed out.
 
 `sg_hub_views` bounds what it answers to those 5 seconds but not how long the call takes: a name lookup, a handshake or a peer that trickles its answer can hold it longer.
-At the deadline the flow is told the request did not get through and goes on to its next job on the hub lane; whatever the late call brings back is dropped, and a new views request is refused until it has returned.
+At the deadline the flow is told the request did not get through (on either lane) and goes on; whatever the late call brings back is dropped, and a new request on that lane is refused until it has returned.
+No request is waited for without end (every flow job ends within a time the board sets): a hub that keeps a request open or trickles its answer no longer holds up the setup network, which waits for no request the loop still waits on, or an erase chosen on the reset question, which goes out once the flow's job is done.
 The rule is `main/worker_lane.c`, without FreeRTOS, and `tests/worker_lane_test.c` checks it on the host.
 
 A request that does not get through is tried again later, and the wait doubles each time, as on every board (the core's rule).
 The enrollment request waits 10 seconds after the first failure, then 20, 40 and so on up to 5 minutes, and starts from 10 seconds again only after an answer the hub accepted (`core/src/sg_enroll.c`).
 The views request does the same from 60 seconds up to 10 minutes, and starts again after an answer it read (`core/src/sg_flow.c`).
 Each wait has up to a quarter of itself added at random.
-A views request the worker refuses, because the late one has not returned, counts as one that did not get through: its wait doubles like any other.
+A request the worker refuses, because the late one on its lane has not returned, counts as one that did not get through: its wait doubles like any other.
 
 The setup network (`main/setup_net.c`) runs on a task of its own, the CoreS3 board's session with the screen taken out, and the loop draws how it stands as a menu (`main/setup_menu.c`): while it opens or is open, "Cancel" closes it and "Reset" asks the core's reset question (spec/device.md section 6), as the CoreS3's setup screen has its reset button.
 The two stand side by side, so that the code keeps its 4 px squares, and "Reset" is on the left: where the reset question has its "cancel", so that a second tap on it erases nothing (spec/device.md section 8; shots checks every point of the button).
@@ -113,7 +114,7 @@ From this directory:
 ```sh
 cc -Wall -Wextra -Werror -I main tests/worker_lane_test.c main/worker_lane.c -o /tmp/worker_lane_test && /tmp/worker_lane_test
 cc -std=c11 -Wall -Wextra -Werror -I main -I ../common/lvgl/src -I ../../core/include -I ../../core/third_party/monocypher tests/sleep_rule_test.c main/sleep_rule.c ../common/lvgl/src/press.c ../../core/src/*.c ../../core/third_party/monocypher/*.c -lm -o /tmp/sleep_rule_test && /tmp/sleep_rule_test
-cc -std=c11 -Wall -Wextra -Werror -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs -I ../common/lvgl/src -I ../../core/include -I ../../core/third_party/monocypher tests/turn_rule_test.c main/turn_rule.c ../common/lvgl/src/press.c ../../core/src/*.c ../../core/third_party/monocypher/*.c -lm -o /tmp/turn_rule_test && /tmp/turn_rule_test
+cc -std=c11 -Wall -Wextra -Werror -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs -I ../common/lvgl/src -I ../../core/include -I ../../core/third_party/monocypher tests/turn_rule_test.c main/turn_rule.c main/worker_lane.c ../common/lvgl/src/press.c ../../core/src/*.c ../../core/third_party/monocypher/*.c -lm -o /tmp/turn_rule_test && /tmp/turn_rule_test
 cc -std=c11 -Wall -Wextra -Werror -I tests/stubs -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs -I ../../core/include -I ../../core/third_party/monocypher tests/setup_net_test.c main/setup_net.c ../esp-common/sg_esp/wifi_pair.c ../../core/src/*.c ../../core/third_party/monocypher/*.c -lm -o /tmp/setup_net_test && /tmp/setup_net_test
 ```
 

@@ -153,3 +153,8 @@ sg_touch_start_note sg_touch_starter_done(sg_touch_starter *s, int ok, uint64_t 
   s->next_ms = now_ms + SG_TOUCH_START_RETRY_MS;
   return ++s->failures == 1u ? SG_TOUCH_START_FAILING : SG_TOUCH_START_QUIET;
 }
+
+void sg_touch_opened(sg_touch_silence *s, sg_press *finger) {
+  sg_press_drop(finger);
+  s->await_up = 1;
+}

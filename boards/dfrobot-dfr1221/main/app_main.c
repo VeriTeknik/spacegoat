@@ -115,7 +115,7 @@ static uint64_t mono_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); 
  */
 #if CONFIG_SG_DEV_INPUT_TRACE
 static struct {
-  unsigned reads_ok, reads_failed, failed_down, slow_turns;
+  unsigned reads_ok, reads_failed, failed_down, slow_turns, unavailable;
   uint64_t worst_turn_ms;
   bool last_read_ok, have, running, wanted, closing, on, note;
   int phase;
@@ -173,13 +173,16 @@ static void trace_setup(bool on) {
 }
 
 /* One reading of the controller, and what it made of the finger. */
-static void trace_finger(bool read_ok, bool down, bool was_down, uint64_t since_ms, sg_raw_input made, uint64_t now) {
-  if (read_ok) trace.reads_ok++;
+static void trace_finger(bool touch_ok, bool read_ok, bool down, bool was_down, uint64_t since_ms, sg_raw_input made,
+                         uint64_t now) {
+  /* A turn with the controller not open read nothing: counted apart, not as a failed reading. */
+  if (!touch_ok) trace.unavailable++;
+  else if (read_ok) trace.reads_ok++;
   else trace.reads_failed++;
   /* A controller asleep fails every reading, so failures alone say nothing: the first after a reading that worked does. */
-  if (!read_ok && trace.last_read_ok)
+  if (touch_ok && !read_ok && trace.last_read_ok)
     ESP_LOGI(TAG, "trace: touch readings fail from here (%s)", esp_err_to_name(sg_touch_trace_last()));
-  trace.last_read_ok = read_ok;
+  if (touch_ok) trace.last_read_ok = read_ok;
   /* A press the controller did not answer for does nothing (sg_finger_reading): it is cancelled, not lifted. */
   if (!read_ok && was_down) {
     trace.failed_down++;
@@ -212,11 +215,11 @@ static void trace_minute(void) {
   unsigned bus, outside;
   esp_err_t last_bus;
   sg_touch_trace_take(&bus, &last_bus, &outside);
-  ESP_LOGI(TAG, "trace: touch readings %u ok, %u failed (%u I2C, last %s; %u outside the panel; %u with the finger down); "
-                "slowest turn %llu ms, %u over 100 ms",
-           trace.reads_ok, trace.reads_failed, bus, esp_err_to_name(last_bus), outside, trace.failed_down,
+  ESP_LOGI(TAG, "trace: touch readings %u ok, %u failed (%u I2C, last %s; %u outside the panel; %u with the finger down), "
+                "%u turns with the controller not open; slowest turn %llu ms, %u over 100 ms",
+           trace.reads_ok, trace.reads_failed, bus, esp_err_to_name(last_bus), outside, trace.failed_down, trace.unavailable,
            (unsigned long long)trace.worst_turn_ms, trace.slow_turns);
-  trace.reads_ok = trace.reads_failed = trace.failed_down = trace.slow_turns = 0;
+  trace.reads_ok = trace.reads_failed = trace.failed_down = trace.slow_turns = trace.unavailable = 0;
   trace.worst_turn_ms = 0;
 }
 #define TRACE(call) call
@@ -400,7 +403,8 @@ static void do_job(sg_job job) {
     case SG_JOB_ENROLL:
     case SG_JOB_STATUS:
     case SG_JOB_VIEWS:
-      /* Refused only while a views call given up on has not returned: this one did not get through. */
+      /* Refused only while a call given up on (views, or a hub request past SG_HUB_LANE_BOUND_MS) has not returned:
+       * this one did not get through. */
       if (!sg_worker_submit(job)) finish(job, job != SG_JOB_CLOCK);
       break;
     case SG_JOB_STORE_CODE: finish(job, sg_store_set(SG_KEY_CODE, sg_flow_code(&app.flow), SG_CODE_LEN) == ESP_OK); break;
@@ -725,6 +729,8 @@ static void open_touch(uint64_t now) {
     case SG_TOUCH_START_OPENED:
       break;
   }
+  /* A finger already down was never seen to come down: nothing is taken until a reading finds the glass free. */
+  sg_touch_opened(&app.silence, &app.finger);
   if (failed) ESP_LOGW(TAG, "touch controller opened after %u failed starts", failed);
   {
     /* Just reset: auto-sleep is on. Set as the screen has it now, and read back. */
@@ -775,7 +781,7 @@ static void read_finger(bool touch_ok) {
     }
   }
   in = sg_finger_reading(&app.finger, &app.silence, !read_ok ? SG_FINGER_UNKNOWN : down ? SG_FINGER_DOWN : SG_FINGER_UP, x, y, now);
-  TRACE(trace_finger(read_ok, down, was_down, since_ms, in, now));
+  TRACE(trace_finger(touch_ok, read_ok, down, was_down, since_ms, in, now));
   if (in.kind != SG_RAW_NONE) sg_press_queue_push(&app.queue, in, now);
   in = sg_finger_tick(&app.finger, &app.silence, now);
   TRACE(if (in.kind != SG_RAW_NONE) ESP_LOGI(TAG, "trace: held 5 s: hold"));

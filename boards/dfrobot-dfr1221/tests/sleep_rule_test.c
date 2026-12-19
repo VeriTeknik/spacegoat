@@ -59,6 +59,7 @@ typedef struct {
   unsigned taken;
   unsigned unconfirmed; /* inputs taken whose end was not seen */
   int ever_dark;
+  sg_raw_input last; /* the last input the loop took */
 } rig;
 
 static void rig_init(rig *r) {
@@ -88,6 +89,7 @@ static void step(rig *r, int reading, int32_t x, int32_t y) {
   in = sg_press_queue_pop(&r->queue);
   if (in.kind != SG_RAW_NONE) {
     r->taken++;
+    r->last = in;
     if (in.unconfirmed) r->unconfirmed++;
     if ((unsigned)in.kind < 16u) r->inputs[in.kind]++;
   }
@@ -397,6 +399,105 @@ static void refused_during_the_outage_commits_nothing(void) {
     CHECK("refused in the outage: and pairs again", flow_takes(&flow, &t, &in, r.now) == SG_JOB_ERASE_PAIRING);
   }
 }
+
+
+#ifndef SG_TEST_NO_OPENED
+/* Re-review 17 of 37 (Astra #1): touch cannot be opened at boot; meanwhile a finger comes down, the hub refuses the
+ * device and "Pair again" is drawn under it. Touch opens with the finger still down, held past five seconds, then
+ * lifted. That finger was never seen to come down: nothing is taken (no erase of the pairing, no hold, and on a
+ * critical alert no silencing). The next press, after the glass was found free, is the person's. */
+static void finger_held_across_touch_opening_answers_nothing(void) {
+  static sg_flow flow;
+  sg_flow_tick t;
+  sg_flow_view v;
+  sg_flow_result clock;
+  sg_raw_input in;
+  rig r;
+  int k;
+  memset(&t, 0, sizeof t);
+  t.now_s = 1000;
+  t.wall_unix = 1796120100u;
+  t.clock_known = 1;
+  t.net_up = 1;
+  sg_flow_init(&flow, NULL, "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9", "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9", random_byte, NULL, 0);
+  rig_init(&r);
+  t.mono_ms = r.now;
+  CHECK("opened under a finger: a status request out", sg_flow_step(&flow, &t) == SG_JOB_STATUS);
+  /* Touch not open: every turn reads nothing (read_finger(false)). */
+  run(&r, 500, SG_FINGER_UNKNOWN);
+  t.mono_ms = r.now;
+  status_401(&flow, &t);
+  for (k = 0; k < 4 && sg_flow_step(&flow, &t) != SG_JOB_CLOCK; k++) {
+  }
+  memset(&clock, 0, sizeof clock);
+  clock.ok = 1;
+  sg_flow_done(&flow, SG_JOB_CLOCK, &clock, &t);
+  CHECK("opened under a finger: asked again", sg_flow_step(&flow, &t) == SG_JOB_STATUS);
+  status_401(&flow, &t);
+  (void)sg_flow_step(&flow, &t);
+  sg_flow_view_get(&flow, &t, &v);
+  CHECK("opened under a finger: Pair again on the glass", v.screen == SG_SCREEN_REFUSED);
+  sg_flow_presented(&flow, t.mono_ms);
+  run(&r, 2u * SG_FLOW_COMMIT_GUARD_MS, SG_FINGER_UNKNOWN);
+  /* Touch opens; the finger is on "Pair again" and lifted a second later: whatever the loop took goes to the flow. */
+  sg_touch_opened(&r.silence, &r.finger);
+  r.taken = 0;
+  memset(&r.last, 0, sizeof r.last);
+  {
+    uint64_t at;
+    for (at = r.now + 1000; r.now < at;) step(&r, SG_FINGER_DOWN, 40, 300);
+    step(&r, SG_FINGER_UP, 40, 300);
+    run(&r, 40, SG_FINGER_UP);
+  }
+  CHECK("opened under a finger: its lift is no tap", r.taken == 0);
+  CHECK("opened under a finger: the pairing stays",
+        (r.taken == 0 || flow_takes(&flow, &t, &r.last, r.now) != SG_JOB_ERASE_PAIRING) && !flow.want_erase_pairing);
+  /* Held past a hold: no hold either. */
+  sg_touch_opened(&r.silence, &r.finger);
+  r.taken = 0;
+  run(&r, 5200, SG_FINGER_DOWN);
+  run(&r, 100, SG_FINGER_UP);
+  CHECK("opened under a finger: held, nothing taken", r.taken == 0 && r.inputs[SG_RAW_HOLD] == 0);
+  /* The glass was found free: the next press is the person's and pairs again. */
+  r.now += 300;
+  (void)sg_finger_reading(&r.finger, &r.silence, SG_FINGER_DOWN, 40, 300, r.now);
+  r.now += 100;
+  in = sg_finger_reading(&r.finger, &r.silence, SG_FINGER_UP, 40, 300, r.now);
+  CHECK("opened under a finger: the next press is taken", in.kind == SG_RAW_TOUCH);
+  CHECK("opened under a finger: and pairs again", flow_takes(&flow, &t, &in, r.now) == SG_JOB_ERASE_PAIRING);
+
+  /* The same on a critical alert: the finger held across the opening and lifted silences nothing. */
+  rig_init(&r);
+  r.facts.calm = 0;
+  run(&r, 2000, SG_FINGER_UNKNOWN);
+  sg_touch_opened(&r.silence, &r.finger);
+  run(&r, 300, SG_FINGER_DOWN);
+  run(&r, 100, SG_FINGER_UP);
+  CHECK("opened under a finger, alert: nothing taken", r.taken == 0);
+  run(&r, 100, SG_FINGER_DOWN);
+  run(&r, 100, SG_FINGER_UP);
+  CHECK("opened under a finger, alert: the next touch acts", r.taken == 1 && r.inputs[SG_RAW_TOUCH] == 1);
+
+  /* Nothing on the glass when it opens: the first reading finds it free, and the first touch acts. */
+  rig_init(&r);
+  sg_touch_opened(&r.silence, &r.finger);
+  step(&r, SG_FINGER_UP, 0, 0);
+  run(&r, 100, SG_FINGER_DOWN);
+  run(&r, 100, SG_FINGER_UP);
+  CHECK("opened with the glass free: the first touch acts", r.taken == 1);
+
+  /* Opened while dark: the finger is the waking touch, as before, and the touch after it acts. */
+  rig_init(&r);
+  go_dark(&r);
+  sg_touch_opened(&r.silence, &r.finger);
+  run(&r, 300, SG_FINGER_DOWN);
+  run(&r, 100, SG_FINGER_UP);
+  CHECK("opened while dark: lit, nothing taken", !sg_sleep_dark(&r.sleep) && r.taken == 0);
+  run(&r, 100, SG_FINGER_DOWN);
+  run(&r, 100, SG_FINGER_UP);
+  CHECK("opened while dark: the next touch acts", r.taken == 1);
+}
+#endif
 
 /* Rereview 8 of 37 (Astra #9): the light comes on only once the panel has taken the wake frame; a frame not taken in
  * time keeps it off and the next turn asks again; dark turns it off at once. */
@@ -943,6 +1044,9 @@ int main(void) {
   stayed_down_through_a_fault_answers_nothing();
   waking_lift_ends_an_old_silence();
   refused_during_the_outage_commits_nothing();
+#ifndef SG_TEST_NO_OPENED
+  finger_held_across_touch_opening_answers_nothing();
+#endif
   backlight_waits_for_the_frame();
   touch_during_a_failed_wake_answers_nothing();
   touch_during_the_successful_wake_wait_answers_nothing();

@@ -67,8 +67,8 @@ static EXT_RAM_BSS_ATTR struct {
   char body[SG_HUB_VIEWS_BUF];
 } views;
 
-/* The job the last sg_worker_take returned for the views lane, given up on: no reply. */
-static bool views_gave_up;
+/* The job the last sg_worker_take returned, given up on: no reply (the views lane, or the hub lane). */
+static bool views_gave_up, hub_gave_up;
 
 static uint64_t now_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
 
@@ -77,6 +77,7 @@ static void hub_loop(void *arg) {
   for (;;) {
     sg_job job;
     uint32_t ticket;
+    int keep;
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     xSemaphoreTake(lock, portMAX_DELAY);
     job = hub.job;
@@ -88,9 +89,18 @@ static void hub_loop(void *arg) {
     else continue;
     sg_wipe(hub.code, sizeof hub.code);
     xSemaphoreTake(lock, portMAX_DELAY);
-    /* Unbounded: the answer is always kept. */
-    (void)sg_lane_finish(&hub.lane, ticket, now_ms());
+    keep = sg_lane_finish(&hub.lane, ticket, now_ms());
+    if (!keep) {
+      /* Late: the loop stopped waiting for it and told the flow it failed; no one reads these buffers. Wiped here,
+       * under the lock, so that the next request finds them empty. */
+      sg_wipe(hub.enroll_body, sizeof hub.enroll_body);
+      sg_wipe(hub.status_body, sizeof hub.status_body);
+      sg_wipe(&hub.enroll, sizeof hub.enroll);
+      sg_wipe(&hub.status, sizeof hub.status);
+      hub.clock_ok = 0;
+    }
     xSemaphoreGive(lock);
+    if (!keep) ESP_LOGW(TAG, "hub: an answer past its %u s dropped", (unsigned)(SG_HUB_LANE_BOUND_MS / 1000u));
   }
 }
 
@@ -156,7 +166,8 @@ bool sg_worker_submit(sg_job job) {
   }
   if (job != SG_JOB_ENROLL && job != SG_JOB_STATUS && job != SG_JOB_CLOCK) return false;
   xSemaphoreTake(lock, portMAX_DELAY);
-  ticket = sg_lane_submit(&hub.lane, now_ms(), 0);
+  /* Bounded (SG_HUB_LANE_BOUND_MS): a request the hub keeps open, a reply it trickles, ends for the flow as failed. */
+  ticket = sg_lane_submit(&hub.lane, now_ms(), SG_HUB_LANE_BOUND_MS);
   if (ticket) {
     hub.ticket = ticket;
     hub.job = job;
@@ -174,9 +185,16 @@ sg_job sg_worker_take(void) {
   sg_job job = SG_JOB_NONE;
   uint64_t now = now_ms();
   xSemaphoreTake(lock, portMAX_DELAY);
-  if (sg_lane_take(&hub.lane, now) == SG_LANE_ANSWER) {
-    job = hub.job;
-  } else {
+  hub_gave_up = false;
+  switch (sg_lane_take(&hub.lane, now)) {
+    case SG_LANE_ANSWER: job = hub.job; break;
+    case SG_LANE_GAVE_UP:
+      job = hub.job;
+      hub_gave_up = true;
+      break;
+    case SG_LANE_NOTHING: break;
+  }
+  if (job == SG_JOB_NONE) {
     sg_lane_taken taken = sg_lane_take(&views.lane, now);
     if (taken != SG_LANE_NOTHING) {
       job = SG_JOB_VIEWS;
@@ -185,11 +203,15 @@ sg_job sg_worker_take(void) {
   }
   xSemaphoreGive(lock);
   if (job == SG_JOB_VIEWS && views_gave_up) ESP_LOGW(TAG, "views: no answer within %u s, given up", (unsigned)SG_HUBVIEWS_TIMEOUT_S);
+  if (hub_gave_up) ESP_LOGW(TAG, "hub: no answer within %u s, given up", (unsigned)(SG_HUB_LANE_BOUND_MS / 1000u));
   return job;
 }
 
 void sg_worker_result(sg_job job, sg_flow_result *out) {
   memset(out, 0, sizeof *out);
+  /* Given up on: the request failed (the flow backs off as for no network). The buffers belong to the call that is
+   * still running. */
+  if (job != SG_JOB_VIEWS && hub_gave_up) return;
   out->ok = 1;
   switch (job) {
     case SG_JOB_ENROLL: out->enroll = &hub.enroll; break;
@@ -209,6 +231,11 @@ void sg_worker_wipe(sg_job job) {
       sg_wipe(&views.reply, sizeof views.reply);
     }
     views_gave_up = false;
+    return;
+  }
+  if (hub_gave_up) {
+    /* The late call's task wipes them when it returns. */
+    hub_gave_up = false;
     return;
   }
   sg_wipe(hub.enroll_body, sizeof hub.enroll_body);

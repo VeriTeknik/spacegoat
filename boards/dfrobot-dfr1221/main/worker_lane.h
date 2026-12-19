@@ -5,7 +5,8 @@
  * (tests/worker_lane_test.c) runs the same file.
  *
  * A lane carries one request at a time. The loop submits it; the lane's task runs it and says when its call
- * returned; the loop takes the result. A lane with a bound gives up on a request at its deadline: the loop is told
+ * returned; the loop takes the result. Every request has a bound (spec: every flow job ends within a board-defined
+ * time), and the lane gives up on it at its deadline: the loop is told
  * once that there was no answer, the call that is still running is late, and whatever it brings back is dropped by
  * the task itself. A late call keeps the lane busy until it returns: a new request is refused meanwhile, so that a
  * late answer can never be taken for the answer to a newer request, and the two never share a buffer.
@@ -25,7 +26,7 @@ typedef enum {
 typedef struct {
   sg_lane_state state;
   uint32_t ticket;      /* the request out: a new number for every request */
-  uint64_t deadline_ms; /* when the loop stops waiting; 0: never */
+  uint64_t deadline_ms; /* when the loop stops waiting */
 } sg_lane;
 
 typedef enum {
@@ -35,9 +36,14 @@ typedef enum {
 } sg_lane_taken;
 
 void sg_lane_init(sg_lane *l);
-/* From the loop. Only an idle lane takes a request. `bound_ms` 0: the loop waits for as long as the call takes.
- * Returns the request's ticket (never 0), or 0 when the lane is busy: a request out, an answer not taken, or a late
- * call still running. */
+/* The hub lane's bound (enroll, status, clock): the exchange's own budget (SG_HUB_EXCHANGE_BUDGET_MS, 20 s, what the
+ * Linux board gives the same requests) and the clock's wait (15 s) both fit, with 10 s for what a budget cannot cut
+ * (the name lookup, the secure channel's setup). A hub that trickles its answer past it is no answer: the flow is
+ * told the request failed and backs off, and the setup network and a reset are no longer held up by it. */
+#define SG_HUB_LANE_BOUND_MS 30000u
+/* From the loop. Only an idle lane takes a request, and only with a bound (`bound_ms` 0 is refused: no request is
+ * waited for without end). Returns the request's ticket (never 0), or 0 when the lane is busy (a request out, an
+ * answer not taken, or a late call still running) or no bound was given. */
 uint32_t sg_lane_submit(sg_lane *l, uint64_t now_ms, uint32_t bound_ms);
 /* From the task, when the call for `ticket` returned. 1: keep the answer, the loop takes it. 0: it is late (the
  * deadline passed, or the loop already gave up, or the ticket is not the request out): the task wipes its buffers,

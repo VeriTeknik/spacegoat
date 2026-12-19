@@ -218,7 +218,7 @@ void sg_hub_enroll(const sg_identity *id, const char *code, sg_enroll_reply *rep
   body_len = sg_enroll_body(public_key, code, body, sizeof body);
   if (body_len == 0) return;
   exchange(id, "enroll", HTTP_METHOD_POST, "POST", ENROLL_PATH, CONFIG_SG_HUB_URL ENROLL_PATH, "device-enroll", body, body_len,
-           body_buf, SG_ENROLL_BODY_MAX, 0, &result);
+           body_buf, SG_ENROLL_BODY_MAX, SG_HUB_EXCHANGE_BUDGET_MS, &result);
   sg_wipe(body, sizeof body);
   reply->transport = result.transport;
   if (result.transport != SG_TRANSPORT_OK) return;
@@ -236,7 +236,7 @@ void sg_hub_status(const sg_identity *id, const char *device_id, sg_status_reply
   body_buf[0] = 0;
   if (sg_device_principal(device_id, principal) != 0) return;
   exchange(id, "status", HTTP_METHOD_GET, "GET", SG_STATUS_PATH, CONFIG_SG_HUB_URL SG_STATUS_PATH, principal, NULL, 0, body_buf,
-           SG_STATUS_BODY_MAX, 0, &result);
+           SG_STATUS_BODY_MAX, SG_HUB_EXCHANGE_BUDGET_MS, &result);
   reply->transport = result.transport;
   if (result.transport != SG_TRANSPORT_OK) return;
   reply->http_status = result.http_status;

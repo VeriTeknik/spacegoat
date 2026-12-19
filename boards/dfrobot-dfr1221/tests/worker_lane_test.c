@@ -96,15 +96,26 @@ static void old_ticket_never_taken(void) {
   CHECK(sg_lane_take(&l, 400) == SG_LANE_ANSWER);
 }
 
-static void unbounded_waits(void) {
+/* Re-review 17 of 37: no request is waited for without end. A lane refuses a request without a bound, and the hub
+ * lane's request (SG_HUB_LANE_BOUND_MS) that has not returned after an hour was given up on at its bound: said once,
+ * not waited on, its late answer dropped, and the lane free again when it returns. */
+static void no_request_waits_without_end(void) {
   sg_lane l;
   uint32_t t;
   sg_lane_init(&l);
-  t = sg_lane_submit(&l, 1000, 0);
-  CHECK(sg_lane_take(&l, 1000u + 3600u * 1000u) == SG_LANE_NOTHING);
+  CHECK(sg_lane_submit(&l, 1000, 0) == 0);
+  CHECK(!sg_lane_waiting(&l) && !sg_lane_running(&l));
+  t = sg_lane_submit(&l, 1000, SG_HUB_LANE_BOUND_MS);
+  CHECK(t != 0);
+  CHECK(sg_lane_take(&l, 1000u + SG_HUB_LANE_BOUND_MS - 1u) == SG_LANE_NOTHING);
   CHECK(sg_lane_waiting(&l));
-  CHECK(sg_lane_finish(&l, t, 1000u + 3600u * 1000u) == 1);
-  CHECK(sg_lane_take(&l, 1000u + 3600u * 1000u) == SG_LANE_ANSWER);
+  CHECK(sg_lane_take(&l, 1000u + SG_HUB_LANE_BOUND_MS) == SG_LANE_GAVE_UP);
+  CHECK(sg_lane_take(&l, 1000u + 3600u * 1000u) == SG_LANE_NOTHING);
+  CHECK(!sg_lane_waiting(&l) && sg_lane_running(&l));
+  CHECK(sg_lane_submit(&l, 1000u + 3600u * 1000u, SG_HUB_LANE_BOUND_MS) == 0);
+  CHECK(sg_lane_finish(&l, t, 1000u + 3600u * 1000u) == 0);
+  CHECK(sg_lane_take(&l, 1000u + 3600u * 1000u) == SG_LANE_NOTHING);
+  CHECK(sg_lane_submit(&l, 1000u + 3600u * 1000u, SG_HUB_LANE_BOUND_MS) != 0);
 }
 
 /* Review focus: a views call that never returns does not hold the status up. */
@@ -120,7 +131,7 @@ static void status_flows_beside_a_stuck_views_call(void) {
   CHECK(sg_lane_take(&views, 5000) == SG_LANE_GAVE_UP);
   /* Ten minutes of status reads every 15 s while the views call is still in its name lookup. */
   for (now = 5000; now < 600000; now += 15000) {
-    s = sg_lane_submit(&status, now, 0);
+    s = sg_lane_submit(&status, now, SG_HUB_LANE_BOUND_MS);
     CHECK(s != 0);
     CHECK(sg_lane_finish(&status, s, now + 800) == 1);
     if (sg_lane_take(&status, now + 800) == SG_LANE_ANSWER) answers++;
@@ -139,7 +150,7 @@ int main(void) {
   gave_up_once_then_late_dropped();
   finished_past_deadline_is_late();
   old_ticket_never_taken();
-  unbounded_waits();
+  no_request_waits_without_end();
   status_flows_beside_a_stuck_views_call();
   printf("worker_lane_test: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;

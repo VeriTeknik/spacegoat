@@ -15,7 +15,7 @@
  * Build: from boards/dfrobot-dfr1221,
  *   cc -std=c11 -Wall -Wextra -Werror -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs \
  *     -I ../common/lvgl/src -I ../../core/include -I ../../core/third_party/monocypher tests/turn_rule_test.c \
- *     main/turn_rule.c ../common/lvgl/src/press.c, every ../../core/src .c and ../../core/third_party/monocypher .c, -lm \
+ *     main/turn_rule.c main/worker_lane.c ../common/lvgl/src/press.c, every ../../core/src .c and ../../core/third_party/monocypher .c, -lm \
  *     -o /tmp/turn_rule_test && /tmp/turn_rule_test
  */
 #include <stdio.h>
@@ -23,6 +23,7 @@
 
 #include "press.h"
 #include "turn_rule.h"
+#include "worker_lane.h"
 
 static int failures, checks;
 
@@ -48,6 +49,7 @@ typedef struct {
   unsigned starts, closes, resets, faults, flow_steps;
   bool on;
   bool worker_busy;  /* a request to the hub is out: the start waits */
+  bool worker_running; /* a call is still running, given up on or not */
   bool shown;        /* the setup screen was on the glass the turn before (app.setup_shown) */
   bool tap;          /* a tap is taken this turn, not on an item */
   unsigned flow_taps; /* taps the turn gave the flow */
@@ -109,7 +111,7 @@ static void turn(rig *r, int item) {
     r->faults++;
     return; /* the turn stops before the flow */
   }
-  if (sg_setup_gate_may_start(&r->gate, &r->st, r->worker_busy, false, r->now)) {
+  if (sg_setup_gate_may_start(&r->gate, &r->st, r->worker_busy, r->worker_running, r->now)) {
     bool ok = fake_start(r);
     sg_setup_gate_started(&r->gate, ok, &r->st, r->now);
   }
@@ -461,7 +463,90 @@ static void lit_again_starts_from_the_status(void) {
   CHECK("lit again: then the turn goes on", strcmp(sg_rotation_showing(&rot, SG_LEVEL_CALM, 1, t + 9100, 0, &live), "hub-a") == 0);
 }
 
+
+/* ---- re-review 17 of 37 (Sourcery #4/#5): a hub request that never ends holds nothing up ---- */
+
+/* The hub lane as worker.c submits it. Built with SG_TEST_OLD_HUB_LANE (against 1d45b37's worker_lane.c) it is the
+ * unbounded lane of before. */
+#ifdef SG_TEST_OLD_HUB_LANE
+#define HUB_BOUND 0u
+#else
+#define HUB_BOUND SG_HUB_LANE_BOUND_MS
+#endif
+
+/* The worker's part of a turn: the hub lane looked at, and a request given up on told to the flow as failed (as
+ * sg_worker_take and sg_worker_result do). Returns 1 on the turn it gave up. */
+static int hub_turn(rig *r, sg_lane *hub) {
+  int gave_up = sg_lane_take(hub, r->now) == SG_LANE_GAVE_UP;
+  if (gave_up) {
+    sg_flow_result failed;
+    memset(&failed, 0, sizeof failed);
+    r->t.mono_ms = r->now;
+    sg_flow_done(&r->flow, SG_JOB_STATUS, &failed, &r->t);
+  }
+  r->worker_busy = sg_lane_waiting(hub) != 0;
+  r->worker_running = sg_lane_running(hub) != 0;
+  return gave_up;
+}
+
+static void stuck_hub_request_holds_nothing_up(void) {
+  rig r;
+  sg_lane hub;
+  uint64_t asked;
+  unsigned gave_up = 0;
+  sg_job job;
+  /* The setup network, held for while a status request is stuck (a hub that trickles its answer). */
+  rig_init(&r, true);
+  sg_lane_init(&hub);
+  r.t.mono_ms = r.now;
+  CHECK("stuck hub: a status request out", sg_flow_step(&r.flow, &r.t) == SG_JOB_STATUS);
+  CHECK("stuck hub: submitted", sg_lane_submit(&hub, r.now, HUB_BOUND) != 0 || HUB_BOUND == 0);
+  if (HUB_BOUND == 0) (void)sg_lane_submit(&hub, r.now, 0);
+  sg_setup_gate_hold(&r.gate, &r.st, r.now);
+  asked = r.now;
+  while (r.now < asked + 3600u * 1000u && r.starts == 0) {
+    gave_up += (unsigned)hub_turn(&r, &hub);
+    turn(&r, -1);
+  }
+  CHECK("stuck hub: given up once", gave_up == 1);
+  CHECK("stuck hub: the setup network opens", r.starts == 1);
+  CHECK("stuck hub: within the bound and the late-call wait",
+        r.now <= asked + SG_HUB_LANE_BOUND_MS + SG_SETUP_LATE_CALL_WAIT_MS + 2u * TURN_MS);
+  /* The late call returns: dropped, and the lane takes the next request. */
+  CHECK("stuck hub: a late answer is dropped", sg_lane_finish(&hub, hub.ticket, r.now) == 0);
+  CHECK("stuck hub: nothing handed over for it", sg_lane_take(&hub, r.now) == SG_LANE_NOTHING);
+  CHECK("stuck hub: the lane takes a new request", sg_lane_submit(&hub, r.now, HUB_BOUND) != 0);
+
+  /* The reset question, answered "erase" while the status request is stuck: the erase goes out once the request is
+   * given up on. */
+  rig_init(&r, true);
+  sg_lane_init(&hub);
+  r.t.mono_ms = r.now;
+  CHECK("stuck hub, reset: a status request out", sg_flow_step(&r.flow, &r.t) == SG_JOB_STATUS);
+  if (sg_lane_submit(&hub, r.now, HUB_BOUND) == 0) (void)sg_lane_submit(&hub, r.now, 0);
+  sg_flow_ask_reset(&r.flow);
+  CHECK("stuck hub, reset: the question is up", flow_screen(&r) == SG_SCREEN_RESET_CONFIRM);
+  sg_flow_presented(&r.flow, r.now);
+  r.now += 2u * SG_FLOW_COMMIT_GUARD_MS;
+  r.t.mono_ms = r.now;
+  r.t.input = SG_IN_SECONDARY;
+  r.t.input_down_ms = r.now - 100u;
+  job = sg_flow_step(&r.flow, &r.t);
+  r.t.input = SG_IN_NONE;
+  CHECK("stuck hub, reset: erase chosen, nothing out yet", job == SG_JOB_NONE);
+  asked = r.now;
+  while (r.now < asked + 3600u * 1000u && job != SG_JOB_WIPE_ALL) {
+    r.now += TURN_MS;
+    (void)hub_turn(&r, &hub);
+    r.t.mono_ms = r.now;
+    job = sg_flow_step(&r.flow, &r.t);
+  }
+  CHECK("stuck hub, reset: the erase goes out", job == SG_JOB_WIPE_ALL);
+  CHECK("stuck hub, reset: once the request is given up on", r.now <= asked + SG_HUB_LANE_BOUND_MS + 2u * TURN_MS);
+}
+
 int main(void) {
+  stuck_hub_request_holds_nothing_up();
   start_failure_said_once();
   start_failure_dismissed();
   start_failure_without_a_session();

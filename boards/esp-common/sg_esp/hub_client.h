@@ -3,6 +3,12 @@
 #define SG_HUB_CLIENT_H
 #include "sg/core.h"
 
+/* The whole of an enrollment or a status request: each blocking step starts with at most what is left of it, and an
+ * answer not complete within it is no answer (transport NETWORK). 20 s, what the Linux board gives the same requests
+ * (boards/linux/src/hub.c). The name lookup and the secure channel's setup can still run past it, so a caller that
+ * must not wait (the DFR1221's worker) owns the hard bound (SG_HUB_LANE_BOUND_MS). */
+#define SG_HUB_EXCHANGE_BUDGET_MS 20000u
+
 /* One byte more than the core reads, so that a longer body is seen as longer. */
 #define SG_HUB_BODY_BUF (SG_ENROLL_BODY_MAX + 1)
 

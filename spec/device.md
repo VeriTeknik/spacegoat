@@ -398,6 +398,7 @@ A press the touch controller did not answer for, even once, does nothing (the DF
 A reading that fails while a finger is down ends that press with no input of any kind: no tap, no swipe, no hold, nothing that commits and nothing that silences an alert's reminders, since the finger may still be on the glass and the screen may have changed under it.
 Until a reading finds the glass free, a finger read again is taken as that same finger and does nothing either, its hold included; a reading that finds no finger always ends this, and the controller, kept awake while the screen is lit (8.5), reports one at its next answer after the lift.
 No time decides any of it: one unanswered reading is enough, and a fault of any length is treated alike.
+A finger already on the glass when the controller is opened (at start, or when a start that failed is tried again) was never seen to come down: it is taken the same way, and nothing is taken until a reading finds the glass free.
 The flow still has one rule for a touch that is `input_unconfirmed` (it may answer a button that commits nothing, never one that commits); the DFR1221 no longer gives one.
 A second tap meant for the screen that went, at the same spot, so commits nothing; a press after a look works as always.
 A button that commits nothing is not held back, on every board: the CoreS3 matches the press to its button first and holds back only a button that commits (`boards/m5stack-cores3/main/touch_pick.h`).

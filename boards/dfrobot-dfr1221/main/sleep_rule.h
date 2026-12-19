@@ -154,4 +154,11 @@ typedef enum { SG_TOUCH_START_QUIET, SG_TOUCH_START_FAILING, SG_TOUCH_START_OPEN
 /* SG_TOUCH_START_FAILING for the first failure of a run, SG_TOUCH_START_OPENED for a start that works (the loop then
  * sets the controller up as at boot), SG_TOUCH_START_QUIET for a failure that is not the first. */
 sg_touch_start_note sg_touch_starter_done(sg_touch_starter *s, int ok, uint64_t now_ms);
+/* The controller was just opened (every SG_TOUCH_START_OPENED, the first at boot included): a finger already on the
+ * glass came down while no reading could see it, on a screen that may since have changed ("Pair again", an alert). It
+ * is taken as a press the controller did not answer for: no press is held, and nothing is taken until a reading finds
+ * the glass free (`await_up`). The controller, just reset and kept awake, reports no finger at its first answer when
+ * there is none, so this costs nothing then. A dark screen's waking touch is still the waking touch (sg_sleep_finger),
+ * and its lift ends this as well. */
+void sg_touch_opened(sg_touch_silence *s, sg_press *finger);
 #endif

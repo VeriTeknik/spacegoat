@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "worker_lane.h"
 
-static int past(const sg_lane *l, uint64_t now_ms) { return l->deadline_ms != 0 && now_ms >= l->deadline_ms; }
+static int past(const sg_lane *l, uint64_t now_ms) { return now_ms >= l->deadline_ms; }
 
 void sg_lane_init(sg_lane *l) {
   l->state = SG_LANE_IDLE;
@@ -10,12 +10,10 @@ void sg_lane_init(sg_lane *l) {
 }
 
 uint32_t sg_lane_submit(sg_lane *l, uint64_t now_ms, uint32_t bound_ms) {
-  if (l->state != SG_LANE_IDLE) return 0;
+  if (l->state != SG_LANE_IDLE || bound_ms == 0) return 0;
   /* Never 0: 0 is "refused". */
   if (++l->ticket == 0) l->ticket = 1;
-  l->deadline_ms = bound_ms ? now_ms + bound_ms : 0;
-  /* A deadline of 0 would mean "never": a bound that lands on it is one millisecond later. */
-  if (bound_ms && l->deadline_ms == 0) l->deadline_ms = 1;
+  l->deadline_ms = now_ms + bound_ms;
   l->state = SG_LANE_OUT;
   return l->ticket;
 }
