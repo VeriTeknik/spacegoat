@@ -819,3 +819,22 @@ fn a_ready_process_that_stops_answering_is_found_and_started_again() {
         .is_some_and(|pid| pid != first)));
     supervisor.stop();
 }
+
+/// TEMPORARY measurement for the back-off flake: how long the pre-start binary check takes on this machine.
+#[test]
+fn zz_measure_restart_overhead() {
+    let setup = setup(serde_json::json!({}));
+    let size = std::fs::metadata(setup.state.join(BIN_DIR).join(SERVER_FILE)).unwrap().len();
+    let mut ms = Vec::new();
+    for _ in 0..5 {
+        let at = Instant::now();
+        verify_binary(&setup.state, &setup.pin).unwrap();
+        ms.push(at.elapsed().as_millis());
+    }
+    let at = Instant::now();
+    let supervisor = start(&setup, budget(8 * GIB, 0), readings(10, 10 * GIB));
+    assert!(wait_for(Duration::from_secs(10), || !starts(&setup.records).is_empty()));
+    let first = at.elapsed().as_millis();
+    supervisor.stop();
+    panic!("MEASURE binary {size} bytes; verify_binary ms {ms:?}; start() to first record {first} ms");
+}
