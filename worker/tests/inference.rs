@@ -824,7 +824,9 @@ fn a_ready_process_that_stops_answering_is_found_and_started_again() {
 #[test]
 fn zz_measure_restart_overhead() {
     let setup = setup(serde_json::json!({}));
-    let size = std::fs::metadata(setup.state.join(BIN_DIR).join(SERVER_FILE)).unwrap().len();
+    let size = std::fs::metadata(setup.state.join(BIN_DIR).join(SERVER_FILE))
+        .unwrap()
+        .len();
     let mut ms = Vec::new();
     for _ in 0..5 {
         let at = Instant::now();
