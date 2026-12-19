@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The product image: its own partition table (partitions.csv). A development image on a device that keeps another
+# table adds sdkconfig.dev (README, "Development image").
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# 8 MB of octal PSRAM. LVGL's fonts and caches take memory from the C library's allocator, which reaches it.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+# Internal memory is about 340 KB, and the radio, the setup network's server, the secure channel's buffers and the
+# draw buffers (panel.c, internal and DMA capable by their own request) all need it. Everything that may live in PSRAM
+# goes there:
+# - every C library allocation tries PSRAM first, whatever its size (LVGL's objects, TinyTTF's glyph caches, small
+#   strings). What must be internal asks for it (task stacks and FreeRTOS objects, DMA buffers), and 32 KB stay held
+#   for those requests (CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL, its default).
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
+# - the radio's and the IP stack's buffers, internal only when PSRAM is full.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# That switch also raises two radio defaults (esp_wifi/Kconfig): the static receive buffers from 10 to 16, internal
+# and DMA capable at about 1.6 KB each, and the block-ack receive window from 6 to 16, for throughput. Both are held
+# at their earlier values, the ones the device ran with: a display that polls a hub needs no throughput, and the
+# Kconfig help asks for at least as many static buffers as the window is wide (10 >= 6).
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
+CONFIG_ESP_WIFI_RX_BA_WIN=6
+# - the secure channel's record buffers and certificate parsing (two channels can be open at once).
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# - .bss marked for it: the IP stack's and the radio's own, and this board's large buffers (EXT_RAM_BSS_ATTR in
+#   main/, main/linker.lf for the screen layer's).
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# LVGL draws on this task, and a TrueType glyph is rasterised on its stack.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=20480
+CONFIG_FREERTOS_HZ=1000
+# Certificate validity dates are checked only with this on; without it an expired certificate is accepted.
+CONFIG_MBEDTLS_HAVE_TIME_DATE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+# The WiFi driver keeps no copy of the network name and password in its own storage (see ../esp-common/sg_esp/net.c).
+CONFIG_ESP_WIFI_NVS_ENABLED=n
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# The setup network names itself as the name server in its DHCP answers; the form is found through it.
+CONFIG_LWIP_DHCPS_ADD_DNS=y

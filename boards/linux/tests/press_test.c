@@ -95,7 +95,7 @@ int main(void) {
   {
     /* Inputs made before a screen was on the glass answer the screen that went, and are not taken; a hold is. */
     sg_press_queue q;
-    sg_raw_input select = {SG_RAW_SELECT, 0, 0}, touch = {SG_RAW_TOUCH, 7, 8}, hold = {SG_RAW_HOLD, 0, 0};
+    sg_raw_input select = {SG_RAW_SELECT, 0, 0, 0, 0}, touch = {SG_RAW_TOUCH, 7, 8, 0, 0}, hold = {SG_RAW_HOLD, 0, 0, 0, 0};
     int i;
     memset(&q, 0, sizeof q);
     sg_press_queue_push(&q, select, 100);
@@ -117,7 +117,7 @@ int main(void) {
     /* The screen was black (the loop stood still and its watcher blanked it): nothing made before it was drawn again
      * is taken, a hold neither, also what is read from the kernel only later. */
     sg_press_queue q;
-    sg_raw_input select = {SG_RAW_SELECT, 0, 0}, hold = {SG_RAW_HOLD, 0, 0}, touch = {SG_RAW_TOUCH, 7, 8};
+    sg_raw_input select = {SG_RAW_SELECT, 0, 0, 0, 0}, hold = {SG_RAW_HOLD, 0, 0, 0, 0}, touch = {SG_RAW_TOUCH, 7, 8, 0, 0};
     memset(&q, 0, sizeof q);
     sg_press_queue_push(&q, select, 100);
     sg_press_queue_push(&q, hold, 110);
@@ -358,6 +358,108 @@ int main(void) {
     CHECK(sg_press_meaning(SG_RAW_SWIPE_PREV, 1, 1, 0, &focus) == SG_IN_NONE && focus == 0);
     CHECK(sg_press_meaning(SG_RAW_SWIPE_NEXT, 0, 0, 0, &focus) == SG_IN_NONE);
   }
+  /* Every input says when its press began (spec/device.md 8.1: a committing button waits for a press that began after
+   * its guard): a key when it went down, a button and a finger when they came down, not when they were lifted. */
+  {
+    sg_press k, b, f;
+    sg_raw_input in;
+    memset(&k, 0, sizeof k);
+    memset(&b, 0, sizeof b);
+    memset(&f, 0, sizeof f);
+    in = sg_press_keyboard(&k, SG_KEYC_SELECT, 1, 1234);
+    CHECK(in.kind == SG_RAW_SELECT && in.down_ms == 1234);
+    (void)sg_press_button(&b, 1, 2000);
+    in = sg_press_button(&b, 0, 2300);
+    CHECK(in.kind == SG_RAW_BUTTON_SHORT && in.down_ms == 2000);
+    (void)sg_press_button(&b, 1, 3000);
+    in = sg_press_button(&b, 0, 4500);
+    CHECK(in.kind == SG_RAW_BUTTON_LONG && in.down_ms == 3000);
+    (void)sg_press_touch(&f, 1, 50, 60, 5000);
+    (void)sg_press_touch(&f, 1, 52, 61, 5400);
+    in = sg_press_touch(&f, 0, 52, 61, 5900);
+    CHECK(in.kind == SG_RAW_TOUCH && in.down_ms == 5000);
+    (void)sg_press_touch(&f, 1, 200, 60, 7000);
+    (void)sg_press_touch(&f, 1, 100, 60, 7200);
+    in = sg_press_touch(&f, 0, 100, 60, 7300);
+    CHECK(in.kind == SG_RAW_SWIPE_NEXT && in.down_ms == 7000);
+    /* Through the queue as it was made. */
+    {
+      sg_press_queue q;
+      sg_raw_input t = {SG_RAW_TOUCH, 7, 8, 8800, 0};
+      memset(&q, 0, sizeof q);
+      sg_press_queue_push(&q, t, 9000);
+      CHECK(sg_press_queue_pop(&q).down_ms == 8800);
+    }
+  }
+
+  /* Rereview 12 of 37: after a suspend the loop's clock runs 1000.4 ms ahead, and each clock is read in whole
+   * milliseconds. Enter goes down at 5000.1 on the presses' clock (5000); the moved focus is presented at 5000.2
+   * (6000.6 on the loop's: 6000); the next turn reads 5033.8 and 6034.2 (5033, 6034). Moved to the loop's clock the
+   * press must not land after the millisecond of the presentation. */
+  {
+    sg_press_clocks c;
+    uint64_t at;
+    memset(&c, 0, sizeof c);
+    CHECK(!sg_press_clocks_turn(&c, 6000, 5000));
+    CHECK(!sg_press_clocks_turn(&c, 6034, 5033));
+    CHECK(sg_press_clocks_down(&c, 6034, 5033, 5000, &at) == 0 && at <= 6000);
+    CHECK(sg_press_focus_refuses(SG_RAW_SELECT, 0, 6000, at, 6034));
+    /* On the presses' own clock, as the app compares it: the same millisecond, refused. */
+    CHECK(sg_press_focus_refuses(SG_RAW_SELECT, 0, 5000, 5000, 5033));
+    /* The guard of a committing button, counted from 6000 (the screen presented at 6000.6): a press at 5699.7 on the
+     * presses' clock (5699) is 699.5 ms after it, too soon. The turn reads 5733.8 and 6734.2. */
+    CHECK(!sg_press_clocks_turn(&c, 6734, 5733));
+    CHECK(sg_press_clocks_down(&c, 6734, 5733, 5699, &at) == 0 && sg_commit_too_soon(6000, at));
+  }
+  /* A press timed on a clock that stands still while the machine sleeps, moved to the loop's clock, which does not. */
+  {
+    sg_press_clocks c;
+    uint64_t at;
+    memset(&c, 0, sizeof c);
+    /* The question is on the glass at 10000 on both clocks (the loop's runs 5000 ahead from boot). */
+    CHECK(!sg_press_clocks_turn(&c, 15000, 10000));
+    CHECK(!sg_press_clocks_turn(&c, 15033, 10033));
+    /* A finger on "erase" 200 ms after it appeared, lifted at 10250, and the turn comes at once: 200 ms after, less the
+     * millisecond the two clocks' readings may differ by. */
+    CHECK(sg_press_clocks_down(&c, 15251, 10251, 10200, &at) == 0 && at == 15199);
+    CHECK(sg_commit_too_soon(15000, at));
+    /* The same finger, and the machine sleeps two seconds before the turn reads it: not taken at all. Moved by how
+     * long ago it began, it would seem to have begun 2.2 s after the question, past the guard. */
+    CHECK(sg_press_clocks_turn(&c, 17251, 10251));
+    CHECK(sg_press_clocks_down(&c, 17251, 10251, 10200, &at) == -1);
+    /* Not the next turn either, nor its release a little later: it began before the sleep. */
+    CHECK(!sg_press_clocks_turn(&c, 17284, 10284));
+    CHECK(sg_press_clocks_down(&c, 17284, 10284, 10200, &at) == -1);
+    /* A press begun after the sleep is taken, at its moment on the loop's clock (a millisecond early, as above). */
+    CHECK(sg_press_clocks_down(&c, 17400, 10400, 10300, &at) == 0 && at == 17299);
+    /* Not known when it began: 0. A clock read a millisecond apart is no sleep. */
+    CHECK(sg_press_clocks_down(&c, 17400, 10400, 0, &at) == 0 && at == 0);
+    CHECK(!sg_press_clocks_turn(&c, 17434, 10433));
+    CHECK(!sg_press_clocks_turn(&c, 17466, 10466));
+  }
+
+  /* Rereview 8 of 37: an input in the turn the board's own screen leaves the glass is that screen's. */
+  CHECK(sg_press_board_screen_had_it(1, 0));
+  /* Enter and the one button's long press choose by the focus; nothing else does. */
+  CHECK(sg_press_selects_by_focus(SG_RAW_SELECT));
+  CHECK(sg_press_selects_by_focus(SG_RAW_BUTTON_LONG));
+  CHECK(!sg_press_selects_by_focus(SG_RAW_TOUCH));
+  CHECK(!sg_press_selects_by_focus(SG_RAW_FOCUS_NEXT));
+  CHECK(!sg_press_selects_by_focus(SG_RAW_TAP));
+  /* A selection by the focus waits for the moved focus, and takes no press begun before it was on the glass. */
+  CHECK(sg_press_focus_refuses(SG_RAW_SELECT, 1, 0, 0, 5000));
+  CHECK(sg_press_focus_refuses(SG_RAW_SELECT, 0, 5000, 4999, 6000));
+  CHECK(sg_press_focus_refuses(SG_RAW_BUTTON_LONG, 0, 5000, 3000, 6000));
+  /* Rereview 11 of 37: begun in the millisecond the frame was presented (5000.1 down, 5000.8 shown) may be before it. */
+  CHECK(sg_press_focus_refuses(SG_RAW_SELECT, 0, 5000, 5000, 6000));
+  CHECK(sg_press_focus_refuses(SG_RAW_BUTTON_LONG, 0, 5000, 5000, 6000));
+  CHECK(!sg_press_focus_refuses(SG_RAW_SELECT, 0, 5000, 5001, 6000));
+  CHECK(!sg_press_focus_refuses(SG_RAW_BUTTON_LONG, 0, 5000, 5001, 6000));
+  CHECK(!sg_press_focus_refuses(SG_RAW_SELECT, 0, 5000, 0, 6000));
+  CHECK(!sg_press_focus_refuses(SG_RAW_TOUCH, 1, 5000, 3000, 6000));
+  CHECK(sg_press_board_screen_had_it(0, 1));
+  CHECK(sg_press_board_screen_had_it(1, 1));
+  CHECK(!sg_press_board_screen_had_it(0, 0));
 
   printf("%d checks, %d failed\n", checked, failed);
   return failed ? 1 : 0;

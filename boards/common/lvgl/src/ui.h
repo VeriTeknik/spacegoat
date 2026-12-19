@@ -24,6 +24,9 @@ typedef struct {
   const char *items[SG_UI_MENU_ITEMS];
   int count, focus;
   const char *qr; /* not NULL: this text as a QR code beside the lines (the setup network, for a phone to read) */
+  /* On a round display, a menu of two items: the two on one line, the first on the left half of the circle and the
+   * second on the right, in the small letters. Elsewhere nothing. */
+  int side_by_side;
 } sg_ui_menu;
 
 typedef struct {
@@ -38,12 +41,22 @@ typedef struct {
   const sg_ui_menu *menu; /* not NULL: the menu is on the screen */
   int net_open;           /* cards from the network are on: said on every screen */
   sg_text halt_text;   /* on the "stopped" screen: a text of the board's own in place of the reason; 0: none */
+  sg_text no_network_hint; /* on the "no network" screen: how this board gets a network; 0: the host's (its
+                              operating system sets the network up) */
 } sg_ui_frame;
 
 /* A round display (called before sg_ui_create; 0, the default: a rectangular one). Everything is then drawn inside the
- * largest square the circle holds, centred: sg_ui_root is that square and sg_ui_size its side. The square and the
- * screen around it are transparent, so that a board may draw beneath them on LVGL's bottom layer. */
+ * circle, centred on the screen, with letters sized by the circle's diameter. The screens take the whole circle:
+ * sg_ui_root is the circle's square, and every line of their column is as wide as the circle is where that line
+ * stands. The views take the circle as well and are drawn as dials (view_draw.c, "a round display: the dial"): sg_ui_root
+ * is the same square while they draw. The root and the screen around it are transparent, so that a board may draw
+ * beneath them on LVGL's bottom layer. */
 void sg_ui_set_round(int round);
+int sg_ui_is_round(void);
+/* Whether "erase everything" also erases the network the device saved for itself: the reset question then says so
+ * (SG_T_RESET_BODY, the DFR1221); otherwise it names the key and the pairing (SG_T_RESET_BODY_HOST: Linux, whose
+ * network is the machine's). */
+void sg_ui_set_reset_erases_network(int on);
 /* `ttf` must stay valid for as long as the display does. Returns 0, or -1 when the font cannot be used. */
 int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len);
 /* Builds the screen again only when something on it changed. */
@@ -83,12 +96,17 @@ typedef enum { SG_UI_OWNER_NONE, SG_UI_OWNER_SCREENS, SG_UI_OWNER_VIEWS } sg_ui_
 /* Takes the screen for `who`. 1 when it was not `who`'s: it is empty now, and everything is to be built again. */
 int sg_ui_take(sg_ui_owner who);
 lv_obj_t *sg_ui_root(void);
-/* Empties the root and gives it its own look again (black; on a round display the transparent square in the circle):
- * what a drawer does first on every build. */
+/* Empties the root and gives it its own look again (black; on a round display transparent, and where it stands for
+ * whoever now draws: the circle for the screens, the views' rectangle in it for the views): what a drawer does first
+ * on every build. */
 void sg_ui_clean_root(void);
+/* The root's size for whoever now draws (on a round display the views' room is not the screens'). */
 void sg_ui_size(int32_t *w, int32_t *h);
 /* `n` pixels of a 320x240 display, at this display's size. */
 int32_t sg_ui_px(int32_t n);
+/* On a round display: how wide a box centred on the circle may be from row y1 to row y2 of the root and still stand
+ * inside the circle, less `inset` on each side; 0 on a rectangular one. */
+int32_t sg_ui_round_chord(int32_t y1, int32_t y2, int32_t inset);
 typedef enum { SG_UI_FONT_SMALL, SG_UI_FONT_TEXT, SG_UI_FONT_TITLE, SG_UI_FONT_BIG, SG_UI_FONT_TINY } sg_ui_font_role;
 /* `density` 0: the usual sizes; anything else: the smaller ones. */
 const lv_font_t *sg_ui_font(int density, sg_ui_font_role role);
@@ -125,4 +143,17 @@ void sg_backend_drm_blank(void);
 /* After a blank: the screen is drawn anew whole from the next frame, which may be shown again. Until this is called,
  * no frame finished after the blank is shown. */
 void sg_backend_drm_redrawn(void);
+/* The serial the next finished frame will have: the first frame of a screen that is new from now. */
+uint64_t sg_backend_drm_next_frame(void);
+/* Whether frame `want` or a later one is on the glass, after waiting for a flip that is out (100 ms at most): 1 it
+ * is; 0 not yet, a flip that is out shows one; -1 not, and the screen must be drawn again (display_flip.h). */
+int sg_backend_drm_presented(uint64_t want);
+/* What sg_backend_drm_tend found. */
+#define SG_DRM_LATE_FLIP 1 /* a flip given up on came after all: what was counted as presented may not have been on
+                            * the glass, so the screen is new again and drawn again (sg_flip_take_revoked) */
+#define SG_DRM_GAVE_UP 2   /* a flip out for FLIP_LOST_MS was given up on: what it was to show is drawn again */
+/* Reads what the kernel has to say, without waiting, and gives up on a flip out too long: called on every turn, also
+ * while nothing waits to be presented, so that neither a late flip nor a lost one goes unseen on a screen that stands
+ * still or shows only a moved focus. A mask of SG_DRM_*; 0 when nothing happened. */
+int sg_backend_drm_tend(void);
 #endif

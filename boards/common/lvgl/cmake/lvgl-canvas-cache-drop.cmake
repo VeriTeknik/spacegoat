@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# A fix to LVGL v9.6.0, the release pinned in CMakeLists.txt, made to its sources before they are built:
+# A fix to LVGL v9.6.0, the release pinned in lvgl-pin.cmake, made to its sources before they are built:
 #   cmake -DLVGL=<LVGL source directory> [-DCHECK=1] -P lvgl-canvas-cache-drop.cmake
 # lv_canvas_destructor (src/widgets/canvas/lv_canvas.c) drops `&canvas->draw_buf` from the image cache: the address of
 # the pointer field, not the buffer. lv_image_src_get_type then reads the first byte of that field, the low byte of the

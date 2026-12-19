@@ -202,6 +202,8 @@ int main(int argc, char **argv) {
   sg_app_start(&config);
   notify("READY=1");
 
+  uint32_t present_gen = sg_app_present_gen();
+  uint64_t present_want = sg_backend_drm_next_frame();
   while (!stopping && !sg_app_finished()) {
     sg_raw_input input = sg_input_poll();
     uint32_t now;
@@ -213,11 +215,39 @@ int main(int argc, char **argv) {
       input.kind = SG_RAW_NONE;
       sg_ui_forget();
       sg_backend_drm_redrawn();
+      /* The screen and a menu page are new to the person again, from the frame drawn below. */
+      sg_app_shown_anew();
+    }
+    /* A page flip given up on (backend_drm.c) that came after all: what the person saw may not be what was counted as
+     * presented. Read on every turn, also while nothing waits to be presented: the screen is new again (its guard
+     * starts again once it is back on the glass, and its committing buttons wait until then) and is drawn again. */
+    /* A flip out too long is given up on here too, not only while a new screen waits: a moved focus, or a frame of a
+     * screen that stands, is drawn again and copied (and presented, should it be waited for). */
+    {
+      const int drm = sg_backend_drm_tend();
+      if (drm & SG_DRM_LATE_FLIP) sg_app_shown_anew();
+      if (drm) lv_obj_invalidate(lv_screen_active());
     }
     sg_app_turn(&input);
+    /* A screen or menu page new since the last turn: presented once the first frame drawn for it, or a later one, is
+     * on the glass (spec/device.md 8.1). LVGL draws from here on (lv_timer_handler may already). */
+    if (sg_app_present_gen() != present_gen) {
+      present_gen = sg_app_present_gen();
+      present_want = sg_backend_drm_next_frame();
+    }
     lv_timer_handler();
     /* Painted before the next input is read: an input is an answer to what is on the glass. */
     lv_refr_now(disp);
+    /* A new screen on the screen, not only asked for: the guard of a committing button counts from here
+     * (spec/device.md 8.1), and the whole screen drawn again after a blank. Other frames are not waited for. */
+    if (sg_app_presenting()) {
+      /* Known by the serial of the frame on the glass, not by whether this wait ended in time: a late flip seen in the
+       * next turn's waits presents it as well. Not yet: its committing buttons stay refused. Nothing out that would
+       * show it (a flip of an older frame, or a copy made while one was out): the screen is drawn again. */
+      const int p = sg_backend_drm_presented(present_want);
+      if (p > 0) sg_app_presented();
+      else if (p < 0) lv_obj_invalidate(lv_screen_active());
+    }
     if (unblanked) sg_input_blanked();
     /* A different screen is on the glass now: what was pressed before it was an answer to the one that went. */
     if (strcmp(sg_app_screen_key(), drawn) != 0) {

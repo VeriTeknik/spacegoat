@@ -23,14 +23,25 @@
  */
 void sg_view_draw(const sg_view *v, sg_level status_level, const char *company, float t, unsigned progress, unsigned index, unsigned count);
 /* Forgets where the particles stand and what was drawn: the next sg_view_draw builds everything and puts every
- * particle at its point at once. */
+ * particle at its point at once. Every copy this layer kept of a view's texts and numbers (the company's name, its
+ * services' names, figures) is wiped: a board calls it whenever another screen stands, so that a company whose data
+ * the core dropped (spec/device.md 7.5) leaves nothing behind here. */
 void sg_view_forget(void);
+/* For tests: 1 when `needle` (bytes) is in any of the copies sg_view_forget wipes. */
+int sg_view_cache_holds(const char *needle);
+/* For tests: 1 when every copy sg_view_forget wipes is all zero bytes (the figures too, which no needle finds). */
+int sg_view_cache_empty(void);
 /* Up to two lines of the board's own that stand on every view until they are set again, each whole on a line of its
  * own across the top, in the attention colour, as the board's other screens draw them: that storage is not
  * protected (a development build) and that cards from the network are on (spec/device.md, section 9.5, "every
  * screen says so"). NULL or "": none. Copied; at most SG_VIEW_NOTICE_MAX bytes of each are kept. */
 #define SG_VIEW_NOTICE_MAX 160
 void sg_view_set_notices(const char *first, const char *second);
+/* On a round display, where a view is a dial with no room for a sentence across its top: 1 puts a small "!" in the
+ * attention colour on every view, across from the status dot, for a development build whose words the board's other
+ * screens carry (sg_ui_frame.dev_mode). A notice of section 9.5 is never one of these: it goes to
+ * sg_view_set_notices and is said in words. 0 (the default): none. Nothing on a rectangular display. */
+void sg_view_set_dev_mark(int on);
 /* For tests: where body or node `k` of the view last drawn stands on the screen, as far as its particles reach, as
  * x1, y1, x2, y2; 0 when that view has no such body or node. */
 int sg_view_shape_box(unsigned k, int32_t box[4]);

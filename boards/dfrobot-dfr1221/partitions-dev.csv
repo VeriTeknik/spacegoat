@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The development device's own table, as read from it (16.12.2026) and decoded with gen_esp32part.py: a development
+# image runs in app0 and this table is never written. The image must fit app0 (3584K).
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,   20K
+otadata,  data, ota,      0xe000,   8K
+app0,     app,  ota_0,    0x10000,  3584K
+app1,     app,  ota_1,    0x390000, 3584K
+spiffs,   data, spiffs,   0x710000, 5M
+model,    data, spiffs,   0xc10000, 3968K
+coredump, data, coredump, 0xff0000, 64K

@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+menu "SpaceGoat DFR1221"
+
+# The hub origin, the time server and storage's options are the shared platform's: boards/esp-common/sg_esp/Kconfig.
+
+config SG_BACKLIGHT_LEVEL
+    int "Backlight level (1 to 255)"
+    range 1 255
+    default 155
+    help
+        The panel's backlight while the screen is on (PWM duty out of 255).
+
+config SG_DEV_INPUT_TRACE
+    bool "DEVELOPMENT: log the finger, where each input went, and the setup session"
+    default n
+    depends on !SG_SECURE_STORAGE
+    help
+        Writes to the console each time a finger comes down or lifts, each input the loop takes and where it sends
+        it, each input the queue drops, every change in how the setup session stands, and once a minute how many
+        touch readings failed and the slowest turn.
+        Positions, kinds, phases and times only: never a password, a network name or a menu line.
+        For finding out why a tap on the setup screen is not taken; never in a build that leaves your desk.
+
+choice SG_DEV_AMP_ENABLE
+    prompt "DEVELOPMENT: the level that turns the speaker amplifier on (GPIO48)"
+    default SG_DEV_AMP_ENABLE_HIGH
+    depends on !SG_SECURE_STORAGE
+    help
+        Which level of GPIO48 turns the board's I2S amplifier on is not in its documents. High is the first guess;
+        low is the other, for a device run that hears nothing. A build without this option (a product build) drives
+        it high.
+
+config SG_DEV_AMP_ENABLE_HIGH
+    bool "High"
+
+config SG_DEV_AMP_ENABLE_LOW
+    bool "Low"
+
+endchoice
+
+config SG_DEV_BOOT_TONE
+    bool "DEVELOPMENT: play the ready tone at every start"
+    default n
+    depends on !SG_SECURE_STORAGE
+    help
+        Plays the ready tone (SG_FLOW_TONE_READY) once the amplifier is up, so that a device run tells at once
+        whether the board's speaker sounds. The product plays tones only when the screen flow asks for them.
+
+endmenu

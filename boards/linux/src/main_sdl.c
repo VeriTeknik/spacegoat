@@ -94,6 +94,7 @@ int main(int argc, char **argv) {
     sg_app_turn(&input);
     /* Painted before the next key is read: a key is an answer to what is on the glass, not to what is about to be. */
     lv_refr_now(disp);
+    sg_app_presented();
     SDL_Delay(30);
   }
   fprintf(stderr, "sg: the device was erased; start it again to begin as a new device\n");

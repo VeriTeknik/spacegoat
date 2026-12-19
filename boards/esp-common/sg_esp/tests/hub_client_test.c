@@ -3,7 +3,8 @@
  * Host check of the views request (sg_hub_views) against a stand-in HTTP client that plays one scripted answer and
  * keeps what it was asked: that it is signed as the status request, that every status passes through, that a reply
  * not received whole is no answer, and that a body past SG_HUBVIEWS_BODY_MAX arrives one byte longer and is refused,
- * never cut to the bound. One status request checks that sg_hub_status still sends what it sent.
+ * never cut to the bound. The status and enroll requests check that they still send what they sent, within
+ * SG_HUB_EXCHANGE_BUDGET_MS.
  *   cc -Wall -Wextra -Werror -DCONFIG_SG_HUB_URL='"https://hub.example.invalid"' -I tests/stubs -I . \
  *     -I ../../../core/include -I ../../../core/third_party/monocypher tests/hub_client_test.c hub_client.c \
  *     ../../../core/src/[all .c files] ../../../core/third_party/monocypher/monocypher.c \
@@ -54,7 +55,8 @@ static struct {
   int content_type;
   size_t sent;
   int set_timeouts, fetches, reads;
-  int over_budget;        /* a timeout set past what was left of the views budget */
+  int over_budget;        /* a timeout set past what was left of the call's budget */
+  uint32_t budget_ms;     /* that budget: the views budget unless a test says otherwise */
   esp_http_client_event_t ev;
   http_event_handle_cb handler;
   void *user_data;
@@ -72,6 +74,7 @@ static void script(int status, const char *body, size_t len) {
   http.body = body;
   http.body_len = len;
   http.fail_after = (size_t)-1;
+  http.budget_ms = SG_HUBVIEWS_TIMEOUT_S * 1000u;
   now_us = 0;
 }
 
@@ -100,7 +103,7 @@ esp_err_t esp_http_client_set_header(esp_http_client_handle_t client, const char
 }
 
 esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t client, int timeout_ms) {
-  int64_t left_ms = (int64_t)SG_HUBVIEWS_TIMEOUT_S * 1000 - now_us / 1000;
+  int64_t left_ms = (int64_t)http.budget_ms - now_us / 1000;
   (void)client;
   http.set_timeouts++;
   if (timeout_ms <= 0 || timeout_ms > left_ms + 1) http.over_budget++;
@@ -238,7 +241,8 @@ int main(void) {
     http.retry_after = "120";
     views(SG_HUBVIEWS_PATH "tr", &r);
     CHECK(r.http_status == statuses[i]);
-    CHECK(r.body == buf && r.body_len == 2);
+    /* A 401 is decided by its status line: its body is not read (spec/device.md 7.7), so it comes with none. */
+    CHECK(r.body == buf && r.body_len == (statuses[i] == 401 ? 0u : 2u));
     CHECK(http.redirects_off && http.inits == 1); /* a redirect is passed on, never followed */
   }
 
@@ -259,6 +263,35 @@ int main(void) {
   CHECK(r.http_status == 0 && r.body == NULL && r.body_len == 0);
   for (i = 0; i < sizeof buf; i++) CHECK(buf[i] == 0); /* what was read of it is wiped */
   script(200, BODY_V1, sizeof BODY_V1 - 1);
+  http.cut_short = 1;
+  views(SG_HUBVIEWS_PATH "tr", &r);
+  CHECK(r.http_status == 0 && r.body == NULL && r.body_len == 0);
+
+  /* A 401 whose body is cut short, or cannot be read, is still a 401: the body of a 401 is never read (spec/device.md
+   * sections 3, 7.2 and 7.7), so the views, the status and the enrollment request all see the refusal. */
+  for (i = 0; i < 2; i++) {
+    static char status_buf[SG_HUB_STATUS_BUF], enroll_buf[SG_HUB_BODY_BUF];
+    sg_status_reply s;
+    sg_enroll_reply e;
+    script(401, "{\"error\":\"unauthorized\"}", 26);
+    if (i) http.fail_after = 0;
+    else http.cut_short = 1;
+    views(SG_HUBVIEWS_PATH "tr", &r);
+    CHECK(r.http_status == 401 && r.body == buf && r.body_len == 0);
+    CHECK(http.reads == 0 && http.inits == http.cleanups);
+    script(401, "{\"error\":\"unauthorized\"}", 26);
+    if (i) http.fail_after = 0;
+    else http.cut_short = 1;
+    sg_hub_status(&id, DEVICE_ID, &s, status_buf);
+    CHECK(s.transport == SG_TRANSPORT_OK && s.http_status == 401 && s.body_len == 0);
+    script(401, "{\"error\":\"unauthorized\"}", 26);
+    if (i) http.fail_after = 0;
+    else http.cut_short = 1;
+    sg_hub_enroll(&id, "ACDEFGHJ", &e, enroll_buf);
+    CHECK(e.transport == SG_TRANSPORT_OK && e.http_status == 401 && e.body_len == 0);
+  }
+  /* Any other status cut short is still no answer. */
+  script(403, "{\"error\":\"forbidden\"}", 23);
   http.cut_short = 1;
   views(SG_HUBVIEWS_PATH "tr", &r);
   CHECK(r.http_status == 0 && r.body == NULL && r.body_len == 0);
@@ -319,6 +352,17 @@ int main(void) {
   http.headers_us = 6000000;
   views(SG_HUBVIEWS_PATH "tr", &r);
   CHECK(r.http_status == 0 && r.body == NULL && http.reads == 0);
+  /* A 401 is decided from its headers alone, but only within the budget: one whose headers arrive past it is no
+   * answer, like the 200 above. */
+  script(401, "", 0);
+  http.headers_us = 6000000;
+  views(SG_HUBVIEWS_PATH "tr", &r);
+  CHECK(r.http_status == 0 && r.body == NULL && r.body_len == 0 && http.reads == 0 && http.inits == http.cleanups);
+  /* The same 401 within it is a 401. */
+  script(401, "", 0);
+  http.headers_us = 1000000;
+  views(SG_HUBVIEWS_PATH "tr", &r);
+  CHECK(r.http_status == 401 && r.body_len == 0 && http.reads == 0);
   free(big);
 
   /* Nothing is sent for a path that is not a views path, one too long to send whole, or a device id that is not one. */
@@ -353,18 +397,45 @@ int main(void) {
   CHECK(http.inits == 0 && r.http_status == 0 && r.body == NULL);
   net_station = 1;
 
-  /* The status request, unchanged: its path, its signature, its body bound and its Retry-After. */
+  /* The status request: its path, its signature, its body bound and its Retry-After, and SG_HUB_EXCHANGE_BUDGET_MS
+   * over the whole exchange, so that the worker's lane (SG_HUB_LANE_BOUND_MS) never waits on it without end. */
   {
-    static char status_buf[SG_HUB_STATUS_BUF];
+    static char status_buf[SG_HUB_STATUS_BUF], enroll_buf[SG_HUB_BODY_BUF];
     sg_status_reply s;
+    sg_enroll_reply e;
     script(429, "{}", 2);
+    http.budget_ms = SG_HUB_EXCHANGE_BUDGET_MS;
     http.retry_after = "42";
     sg_hub_status(&id, DEVICE_ID, &s, status_buf);
     CHECK(s.transport == SG_TRANSPORT_OK && s.http_status == 429 && s.retry_after_s == 42);
     CHECK(s.body == status_buf && s.body_len == 2);
     CHECK(strcmp(http.url, HUB SG_STATUS_PATH) == 0);
-    check_signed(SG_STATUS_PATH, 10000); /* its own per-operation limit, unchanged */
-    CHECK(http.set_timeouts == 0);       /* and no budget */
+    check_signed(SG_STATUS_PATH, 10000);                   /* each step still at most 10 s */
+    CHECK(http.set_timeouts > 0 && http.over_budget == 0); /* and none with more than is left of the whole */
+    /* A hub that answers within the budget, however slowly, is heard. */
+    script(200, "{}", 2);
+    http.budget_ms = SG_HUB_EXCHANGE_BUDGET_MS;
+    http.open_us = 8000000;
+    http.headers_us = 8000000;
+    sg_hub_status(&id, DEVICE_ID, &s, status_buf);
+    CHECK(s.transport == SG_TRANSPORT_OK && s.http_status == 200 && s.body_len == 2);
+    CHECK(http.over_budget == 0);
+    /* Headers past it: no answer, whatever they say. */
+    script(200, "{}", 2);
+    http.budget_ms = SG_HUB_EXCHANGE_BUDGET_MS;
+    http.open_us = 8000000;
+    http.headers_us = 13000000;
+    sg_hub_status(&id, DEVICE_ID, &s, status_buf);
+    CHECK(s.http_status != 200 && s.body_len == 0);
+    CHECK(http.over_budget == 0 && http.inits == http.cleanups);
+    /* Enrolling has the same budget. */
+    script(200, "{}", 2);
+    http.budget_ms = SG_HUB_EXCHANGE_BUDGET_MS;
+    http.open_us = 8000000;
+    http.headers_us = 13000000;
+    sg_hub_enroll(&id, "ACDEFGHJ", &e, enroll_buf);
+    CHECK(e.http_status != 200 && e.body_len == 0);
+    CHECK(http.timeout_ms == 10000 && http.set_timeouts > 0 && http.over_budget == 0);
     big = malloc(SG_STATUS_BODY_MAX + 10);
     memset(big, ' ', SG_STATUS_BODY_MAX + 10);
     script(200, big, SG_STATUS_BODY_MAX + 10);
