@@ -9,7 +9,7 @@ The contract is [`spec/device.md`](../../spec/device.md).
 > **Status: development.**
 > It makes its key, joins a network through its setup network, asks to be paired and shows the code and the fingerprint.
 > Once paired it asks the person to confirm the company on the device, then reads the company's status and shows it.
-> It has run against a test service only.
+> It runs in-house against VeriTeknik's own hub service; it is not offered to customers.
 > **Do not hand a device with this firmware to anyone:** see "Known limits".
 
 ## Build
