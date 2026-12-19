@@ -8,7 +8,8 @@
 #include "esp_err.h"
 #include "sdkconfig.h"
 
-/* Resets the controller and opens the I2C bus to it. */
+/* Resets the controller and opens the I2C bus to it. May be called again after it failed: what the last call opened is
+ * closed first. It does not talk to the controller (readings say whether it answers). */
 esp_err_t sg_touch_start(void);
 /* One reading. `down`: a finger is on the glass; `x` and `y` (0 to 359, panel pixels) are set only then. False on an
  * I2C error (a controller in its low-power state does not answer) or a point outside the panel; nothing is logged. */

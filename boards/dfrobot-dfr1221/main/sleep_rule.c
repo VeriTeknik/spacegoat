@@ -140,3 +140,16 @@ void sg_touch_keeper_forget(sg_touch_keeper *k) { k->known = 0; }
 void sg_touch_keeper_heard(sg_touch_keeper *k, int lit, int reading_worked) {
   if (lit && !reading_worked) k->known = 0;
 }
+
+int sg_touch_starter_due(const sg_touch_starter *s, uint64_t now_ms) { return !s->open && now_ms >= s->next_ms; }
+
+sg_touch_start_note sg_touch_starter_done(sg_touch_starter *s, int ok, uint64_t now_ms) {
+  if (ok) {
+    s->open = 1;
+    s->failures = 0;
+    return SG_TOUCH_START_OPENED;
+  }
+  s->open = 0;
+  s->next_ms = now_ms + SG_TOUCH_START_RETRY_MS;
+  return ++s->failures == 1u ? SG_TOUCH_START_FAILING : SG_TOUCH_START_QUIET;
+}

@@ -134,4 +134,24 @@ int sg_touch_keeper_want(const sg_touch_keeper *k, int lit, int reading_worked, 
 void sg_touch_keeper_done(sg_touch_keeper *k, int wrote, int ok, uint64_t now_ms);
 /* The screen woke (or the controller was reset): the setting is written again whatever was read before. */
 void sg_touch_keeper_forget(sg_touch_keeper *k);
+
+/*
+ * Opening the touch controller (sg_touch_start), until it is open. A start that fails (the bus cannot be made, the
+ * device not added) is tried again every SG_TOUCH_START_RETRY_MS, never given up on: one failure at boot must not
+ * leave the device without touch until it restarts. Its failures are counted apart from failed readings and from the
+ * keeper's: the loop logs the first of a run and the start that ends it, not every try.
+ */
+#define SG_TOUCH_START_RETRY_MS 1500u
+typedef struct {
+  int open;          /* the last start worked; readings go to the controller */
+  uint64_t next_ms;  /* when to try again */
+  unsigned failures; /* starts that failed since the last that worked */
+} sg_touch_starter;
+/* Whether to call sg_touch_start now: not open, and the time to try again has come (at once the first time). */
+int sg_touch_starter_due(const sg_touch_starter *s, uint64_t now_ms);
+/* What became of the start: what the loop logs. */
+typedef enum { SG_TOUCH_START_QUIET, SG_TOUCH_START_FAILING, SG_TOUCH_START_OPENED } sg_touch_start_note;
+/* SG_TOUCH_START_FAILING for the first failure of a run, SG_TOUCH_START_OPENED for a start that works (the loop then
+ * sets the controller up as at boot), SG_TOUCH_START_QUIET for a failure that is not the first. */
+sg_touch_start_note sg_touch_starter_done(sg_touch_starter *s, int ok, uint64_t now_ms);
 #endif

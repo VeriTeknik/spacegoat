@@ -892,6 +892,28 @@ static void keeper_writes_and_checks(void) {
 }
 #endif
 
+
+#ifndef SG_TEST_NO_STARTER
+/* Re-review 16 of 37: a start of the touch controller that fails at boot is tried again, every
+ * SG_TOUCH_START_RETRY_MS, until it works; only the first failure of a run is logged, and the start that ends it. */
+static void touch_start_is_tried_again(void) {
+  sg_touch_starter st;
+  int k;
+  memset(&st, 0, sizeof st);
+  CHECK("start: due at boot", sg_touch_starter_due(&st, 1000));
+  CHECK("start: the first failure is logged", sg_touch_starter_done(&st, 0, 1000) == SG_TOUCH_START_FAILING);
+  CHECK("start: not open, readings stay off", !st.open);
+  CHECK("start: not tried again at once", !sg_touch_starter_due(&st, 1000 + SG_TOUCH_START_RETRY_MS - 1u));
+  CHECK("start: tried again after the wait", sg_touch_starter_due(&st, 1000 + SG_TOUCH_START_RETRY_MS));
+  for (k = 0; k < 5; k++)
+    CHECK("start: a failure that is not the first is quiet",
+          sg_touch_starter_done(&st, 0, 1000 + (uint64_t)(k + 1) * SG_TOUCH_START_RETRY_MS) == SG_TOUCH_START_QUIET);
+  CHECK("start: failures counted", st.failures == 6u);
+  CHECK("start: it works, opened", sg_touch_starter_done(&st, 1, 20000) == SG_TOUCH_START_OPENED && st.open && st.failures == 0u);
+  CHECK("start: open, never tried again", !sg_touch_starter_due(&st, 99999999));
+}
+#endif
+
 int main(void) {
   sg_sleep_facts calm = {1, 0, 0, 0, 0};
   assert(sg_sleep_due(&calm, 600000, 600000));
@@ -934,6 +956,9 @@ int main(void) {
   controller_reset_is_rewritten_at_the_next_answer();
   opposite_swipes_around_a_missed_lift(0);
   opposite_swipes_around_a_missed_lift(1);
+#ifndef SG_TEST_NO_STARTER
+  touch_start_is_tried_again();
+#endif
 #ifndef SG_TEST_NO_KEEPER
   keeper_writes_and_checks();
 #endif

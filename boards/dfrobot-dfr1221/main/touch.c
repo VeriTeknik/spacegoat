@@ -22,7 +22,20 @@
  * answering (spec/device.md 8.5, sg_touch_keeper in sleep_rule.h). */
 #define REG_DIS_AUTO_SLEEP 0xFE
 
+static i2c_master_bus_handle_t bus;
 static i2c_master_dev_handle_t dev;
+
+/* What a start that failed, or the one before a new start, left open. */
+static void touch_close(void) {
+  if (dev) {
+    (void)i2c_master_bus_rm_device(dev);
+    dev = NULL;
+  }
+  if (bus) {
+    (void)i2c_del_master_bus(bus);
+    bus = NULL;
+  }
+}
 
 #if CONFIG_SG_DEV_INPUT_TRACE
 static unsigned trace_bus_errors, trace_outside;
@@ -43,7 +56,10 @@ esp_err_t sg_touch_trace_last(void) { return trace_last; }
 
 esp_err_t sg_touch_start(void) {
   const gpio_config_t reset = {.pin_bit_mask = 1ULL << PIN_RESET, .mode = GPIO_MODE_OUTPUT};
-  esp_err_t err = gpio_config(&reset);
+  esp_err_t err;
+  /* Tried again after a failure (sg_touch_starter): whatever the last try opened is closed first. */
+  touch_close();
+  err = gpio_config(&reset);
   if (err != ESP_OK) return err;
   gpio_set_level(PIN_RESET, 0);
   vTaskDelay(pdMS_TO_TICKS(10));
@@ -58,16 +74,22 @@ esp_err_t sg_touch_start(void) {
       .glitch_ignore_cnt = 7,
       .flags.enable_internal_pullup = true,
   };
-  i2c_master_bus_handle_t bus;
   err = i2c_new_master_bus(&bus_config, &bus);
-  if (err != ESP_OK) return err;
+  if (err != ESP_OK) {
+    bus = NULL;
+    return err;
+  }
   const i2c_device_config_t dev_config = {
       .dev_addr_length = I2C_ADDR_BIT_LEN_7,
       .device_address = ADDRESS,
       .scl_speed_hz = BUS_HZ,
   };
   err = i2c_master_bus_add_device(bus, &dev_config, &dev);
-  if (err != ESP_OK) return err;
+  if (err != ESP_OK) {
+    dev = NULL;
+    touch_close();
+    return err;
+  }
   /* While the screen is dark the controller sleeps when nothing touches it and does not answer then; the driver would
    * log every such poll as an error. The caller sees each failed reading in the return value. */
   esp_log_level_set("i2c.master", ESP_LOG_NONE);
