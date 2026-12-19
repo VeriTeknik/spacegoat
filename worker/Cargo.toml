@@ -70,3 +70,10 @@ codegen-units = 1
 panic = "abort"
 strip = true
 overflow-checks = true
+
+# The worker hashes the model server's binary (tens of MB) before every start, and the tests do it on every
+# restart. Unoptimized, sha2 takes about 150 ms for an 8 MB debug binary on a CI runner and several times that when
+# the tests run in parallel, which is what the back-off test was measuring instead of the back-off. Optimizing only
+# this crate in test and debug builds leaves the release profile unchanged.
+[profile.dev.package.sha2]
+opt-level = 3

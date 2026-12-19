@@ -9,8 +9,8 @@ The principle is simple: you cannot fix what you cannot see.
 > Nothing here is ready for production use.
 > This repository holds the protocol, its test vectors, a first hub agent (`hub/`) and the portable core of a display device (`core/`).
 > The agent signs, queues and delivers events, but it observes a simulated network only: it has no real network observer and no display yet, and it has not run on a real board or against a real hub service.
-> The display device core makes a device key, signs requests, decides how to ask to be paired, reads a company's status and decides what of it may be shown; it is tested on a host. A first firmware runs it on one development board (`boards/m5stack-cores3/`), against a test service only: it has not run against a real hub service.
-> The same core runs as a Linux display device (`boards/linux/`), installed by hand on a Raspberry Pi. Its updater is tested on a host, and the Linux image it updates (`images/`) is built and started in an emulator (QEMU): no hardware model has an image yet (see [Models](#models)).
+> The display device core makes a device key, signs requests, decides how to ask to be paired, reads a company's status and decides what of it may be shown; it is tested on a host. A first firmware runs it on one development board (`boards/m5stack-cores3/`), and has been paired with VeriTeknik's own hub service since December 2026, for in-house use only.
+> The same core runs as a Linux display device (`boards/linux/`), installed by hand on a Raspberry Pi, and is used in-house against the same hub service. Its updater is tested on a host, and the Linux image it updates (`images/`) is built and started in an emulator (QEMU): no hardware model has an image yet (see [Models](#models)).
 
 ## Why open source
 
