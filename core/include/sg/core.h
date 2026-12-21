@@ -473,6 +473,9 @@ typedef struct {
    * And the same as it stood when the reset question was opened: a critical alert beyond it closes the question. */
   uint8_t shown_critical, reset_from_critical;
   uint32_t shown_count, reset_from_count;
+  /* What the frame handed out last shows, made shown_* once the board says it is on the glass. */
+  uint8_t drawn_critical, drawn_pending;
+  uint32_t drawn_count;
 } sg_flow;
 
 /*

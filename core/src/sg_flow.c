@@ -294,6 +294,12 @@ int sg_flow_input_began_on_shown(const sg_flow *f, uint64_t down_ms) {
 }
 
 void sg_flow_presented(sg_flow *f, uint64_t now_ms) {
+  /* What the status screen showed is what reached the glass, not what was handed out (spec/device.md 8.2). */
+  if (f->drawn_pending) {
+    f->shown_critical = f->drawn_critical;
+    f->shown_count = f->drawn_count;
+    f->drawn_pending = 0;
+  }
   if (!f->presenting) return;
   f->presenting = 0;
   if (now_ms > f->shown_at_ms) f->shown_at_ms = now_ms;
@@ -531,8 +537,12 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
        * Only on a body read just now: a failed read keeps the last one, which said nothing new. */
       if (f->asking_reset && f->status.reads != reads && f->status.confirmed && f->status.have && f->status.view == SG_SVIEW_STATUS &&
           f->status.body.level == SG_LEVEL_CRITICAL &&
-          (!f->reset_from_critical || f->status.body.count > f->reset_from_count))
+          (!f->reset_from_critical || f->status.body.count > f->reset_from_count)) {
         sg_flow_drop_reset(f);
+        /* The status screen is new to the person: a finger still down from the question (a hold ending in this very
+         * turn) answers nothing until it is drawn and on the glass. */
+        f->anew = 1;
+      }
       break;
     }
     case SG_JOB_STORE_CONFIRMED:
@@ -642,7 +652,19 @@ void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
   }
   /* What the person is looking at when the next input comes, and since when it is new to them: another screen, another
    * name on the company question, or the flow's screen back on the glass after the board's own (sg_flow_shown_anew). */
-  if (f->anew || f->shown != out->screen ||
+  /* What the status screen will show once this frame is on the glass: any other screen of the device's own shows no
+   * level; the reset question keeps what stood before it, and so does a board's cover (what the person saw is what
+   * stood before it). A critical alert that comes or goes, or grows, on the status screen is a new screen too. */
+  int level_new = 0;
+  if (!f->covered && out->screen != SG_SCREEN_RESET_CONFIRM) {
+    const uint8_t crit = out->screen == SG_SCREEN_STATUS && f->status.body.level == SG_LEVEL_CRITICAL;
+    const uint32_t count = out->screen == SG_SCREEN_STATUS ? f->status.body.count : 0;
+    level_new = crit != f->shown_critical || (crit && count != f->shown_count);
+    f->drawn_critical = crit;
+    f->drawn_count = count;
+    f->drawn_pending = 1;
+  }
+  if (f->anew || f->shown != out->screen || (out->screen == SG_SCREEN_STATUS && level_new) ||
       (out->screen == SG_SCREEN_CONFIRM && strcmp(f->shown_company, f->status.body.company) != 0)) {
     /* The guard runs from when the board says the frame is on the glass (sg_flow_presented); until then, nothing. */
     f->shown_at_ms = t->mono_ms;
@@ -650,16 +672,6 @@ void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
   }
   f->anew = 0;
   f->shown = out->screen;
-  /* What the status screen shows, kept while the reset question stands in front of it; any other screen of the
-   * device's own showed no level. Not while the board covers it: what the person saw is what stood before the cover. */
-  if (f->covered) {
-  } else if (out->screen == SG_SCREEN_STATUS) {
-    f->shown_critical = f->status.body.level == SG_LEVEL_CRITICAL;
-    f->shown_count = f->status.body.count;
-  } else if (out->screen != SG_SCREEN_RESET_CONFIRM) {
-    f->shown_critical = 0;
-    f->shown_count = 0;
-  }
   if (out->screen == SG_SCREEN_CONFIRM) memcpy(f->shown_company, f->status.body.company, sizeof f->shown_company);
   else sg_wipe(f->shown_company, sizeof f->shown_company);
   f->shown_until_s = (out->screen == SG_SCREEN_STATUS || out->screen == SG_SCREEN_CONFIRM) ? sg_status_shown_until(&f->status) : 0;

@@ -1169,6 +1169,60 @@ static void test_a_hold_begun_on_a_closed_reset_question_answers_nothing(void) {
   CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
 }
 
+/* A hold that ends in the very turn a critical read closed the reset question, before anything new was drawn, answers
+ * nothing: the status screen is new to the person (spec/device.md 8.1, 8.2). */
+static void test_a_hold_in_the_turn_the_alert_closes_the_question_answers_nothing(void) {
+  rig r;
+  uint64_t down;
+  rig_reading(&r, CALM);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  look(&r);
+  down = r.t.mono_ms;
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT); /* closes the question; nothing drawn since */
+  CHECK(!r.f.asking_reset);
+  CHECK(!sg_flow_input_began_on_shown(&r.f, down));
+  r.t.input_down_ms = down;
+  r.t.input = SG_IN_HOLD;
+  sg_flow_step(&r.f, &r.t);
+  r.t.input = SG_IN_NONE;
+  r.t.input_down_ms = 0;
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+}
+
+/* What the reset question remembers of the status screen is what reached the glass: a critical frame handed out but
+ * not presented yet is not something the person saw (spec/device.md 8.2). */
+static void test_the_reset_question_remembers_what_was_on_the_glass(void) {
+  rig r;
+  sg_flow_view v;
+  rig_reading(&r, CALM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  sg_flow_view_get(&r.f, &r.t, &v); /* the critical frame, drawn, not on the glass */
+  CHECK_INT(v.screen, SG_SCREEN_STATUS);
+  CHECK(r.f.presenting);            /* a critical alert on the status screen is a new screen */
+  CHECK(!r.f.shown_critical);
+  sg_flow_ask_reset(&r.f);          /* the board's menu, opened before the frame reached the glass */
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_TWO); /* the same count: the person has not seen it yet, so it closes the question */
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  /* Presented, the critical frame is what the person saw: the same count no longer closes it. */
+  CHECK(r.f.shown_critical);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_TWO);
+  step(&r);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+}
+
 /* spec/device.md 8.1: a committing button takes no press that began within SG_FLOW_COMMIT_GUARD_MS of its question
  * being new on the glass; a button that commits nothing is not held back. */
 static void test_committing_buttons_wait_for_a_look(void) {
@@ -2913,6 +2967,8 @@ void test_flow(void) {
   test_a_failed_read_does_not_close_the_reset_question();
   test_a_tap_before_the_screen_is_presented_answers_nothing();
   test_a_hold_begun_on_a_closed_reset_question_answers_nothing();
+  test_a_hold_in_the_turn_the_alert_closes_the_question_answers_nothing();
+  test_the_reset_question_remembers_what_was_on_the_glass();
   test_committing_buttons_wait_for_a_look();
   test_guard_counts_from_the_glass();
   test_status_keeps_being_read_behind_the_reset_question();
