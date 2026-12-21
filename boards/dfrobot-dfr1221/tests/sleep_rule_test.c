@@ -8,10 +8,11 @@
  * treated the same way by the press reading (sg_finger_reading): a failed reading neither lifts it nor starts it again.
  * The loop's step (sg_sleep_*) is run here as app_main.c runs it, a reading every 20 ms through the shared press
  * reading (../../common/lvgl/src/press.c), so what the person did is seen as the inputs the loop would take.
- * Build: from boards/dfrobot-dfr1221,
+ * Build and run, from boards/dfrobot-dfr1221:
  *   cc -std=c11 -Wall -Wextra -Werror -I main -I ../common/lvgl/src -I ../../core/include \
- *     -I ../../core/third_party/monocypher tests/sleep_rule_test.c main/sleep_rule.c ../common/lvgl/src/press.c, every
- *     ../../core/src .c and ../../core/third_party/monocypher .c, -lm -o /tmp/sleep_rule_test && /tmp/sleep_rule_test
+ *     -I ../../core/third_party/monocypher tests/sleep_rule_test.c main/sleep_rule.c ../common/lvgl/src/press.c \
+ *     $(find ../../core/src ../../core/third_party/monocypher -name '*.c') -lm -o /tmp/sleep_rule_test \
+ *     && /tmp/sleep_rule_test
  */
 #include <stdio.h>
 #include <string.h>
