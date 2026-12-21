@@ -288,6 +288,11 @@ void sg_flow_drop_reset(sg_flow *f) { f->asking_reset = f->want_wipe = 0; }
 
 void sg_flow_shown_anew(sg_flow *f) { f->anew = 1; }
 
+int sg_flow_input_began_on_shown(const sg_flow *f, uint64_t down_ms) {
+  if (f->anew || f->presenting) return 0;
+  return !down_ms || down_ms >= f->shown_at_ms;
+}
+
 void sg_flow_presented(sg_flow *f, uint64_t now_ms) {
   if (!f->presenting) return;
   f->presenting = 0;
@@ -337,14 +342,15 @@ static void lapse(sg_flow *f, const sg_flow_tick *t) {
 static void take_input(sg_flow *f, const sg_flow_tick *t) {
   sg_screen now_screen = screen_of(f, t->now_s, t->net_up, NULL);
   if (t->input == SG_IN_NONE || f->halted || f->finished) return;
+  /* An input that began before the screen it ends on was new began on another one: it answers nothing here, not even
+   * a tap that would silence reminders or a hold (an input begun on the reset question that a critical alert closed,
+   * 8.2). Nor one that ends while the screen is not on the glass yet: handed out new, or drawn but not presented. */
+  if (!sg_flow_input_began_on_shown(f, t->input_down_ms)) return;
   if (t->input == SG_IN_HOLD) {
     if (f->hold_resets) open_reset(f);
     return;
   }
   if (f->shown != now_screen) return;
-  /* An input that began before the screen it ends on was new began on another one: it answers nothing here, not even
-   * a tap that would silence reminders (an input begun on the reset question that a critical alert closed, 8.2). */
-  if (t->input_down_ms && t->input_down_ms < f->shown_at_ms) return;
   /* A committing button takes no press that began within the guard of its question being put on the glass, and none
    * while a new question is not on the glass yet: handed out new (anew), or drawn but not presented (presenting). */
   /* Nor a press whose end was not seen (input_unconfirmed). */
@@ -511,6 +517,7 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       unsigned events;
       lost.transport = SG_TRANSPORT_NETWORK;
       if (!f->status_ready) break;
+      const uint32_t reads = f->status.reads;
       events = sg_status_on_reply(&f->status, r->ok && r->status ? r->status : &lost, t->now_s, t->jitter);
       if (events & SG_EV_ALERT_CRITICAL) {
         f->tones |= SG_FLOW_TONE_CRITICAL;
@@ -520,8 +527,9 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       if (!f->status.have || f->status.body.level != SG_LEVEL_CRITICAL) f->flash_until_s = 0;
       /* A critical alert closes the reset question on a confirmed device, when it is beyond what the status screen
        * showed as the question opened: critical where that was not, or more of it. An "erase" still waiting goes with
-       * it, before another job is handed out; the status screen comes back, as after "cancel" (spec/device.md 8.2). */
-      if (f->asking_reset && f->status.confirmed && f->status.have && f->status.view == SG_SVIEW_STATUS &&
+       * it, before another job is handed out; the status screen comes back, as after "cancel" (spec/device.md 8.2).
+       * Only on a body read just now: a failed read keeps the last one, which said nothing new. */
+      if (f->asking_reset && f->status.reads != reads && f->status.confirmed && f->status.have && f->status.view == SG_SVIEW_STATUS &&
           f->status.body.level == SG_LEVEL_CRITICAL &&
           (!f->reset_from_critical || f->status.body.count > f->reset_from_count))
         sg_flow_drop_reset(f);

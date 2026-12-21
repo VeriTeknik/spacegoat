@@ -283,6 +283,7 @@ typedef struct {
   /* internal */
   uint64_t next_at, last_ok_at, reminder_at;
   uint32_t backoff_s, alert_count;
+  uint32_t reads; /* status bodies read from the hub; only ever counts up (wraps) */
   sg_status_view fault; /* what the last failure looked like; SG_SVIEW_CONNECTING: none */
   uint8_t unauthorized, resync, alert_critical, muted;
 } sg_status;
@@ -511,6 +512,10 @@ void sg_flow_ask_reset(sg_flow *f);
  * it that waits behind a request is not done. Leaving setup goes back to the device's own screen, never to the erase
  * question; only the person asks it again (the setup screen's "Reset", or the board's own way). */
 void sg_flow_drop_reset(sg_flow *f);
+/* 1 when an input that went down at `down_ms` (0: not known) began on the flow's screen as it stands on the glass:
+ * not on a screen before it, nor while that screen is not on the glass yet (spec/device.md 8.1). A board that routes
+ * an input past the flow (a hold that opens its own menu or setup) asks this first and drops the input on 0. */
+int sg_flow_input_began_on_shown(const sg_flow *f, uint64_t down_ms);
 /* The board put the flow's screen back on the glass after something of its own stood in front of it, or after the
  * glass was dark: the next screen handed out is new to the person. From this call on a committing button takes no
  * press, in a step before the next sg_flow_view_get as well, until that screen is presented (sg_flow_presented) and

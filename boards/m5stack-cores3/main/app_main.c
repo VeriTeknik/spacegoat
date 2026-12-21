@@ -511,6 +511,9 @@ void app_main(void) {
     } else {
       touch = sg_ui_poll();
     }
+    /* A hold that began on another screen than the one on the glass (a reset question a critical alert closed under
+     * the finger) opens nothing over it (spec/device.md 8.1). */
+    if (touch == SG_TOUCH_HOLD && !sg_flow_input_began_on_shown(&flow, sg_ui_last_down_ms())) touch = SG_TOUCH_NONE;
     if (touch == SG_TOUCH_HOLD) {
       /* A person at the device asked for the setup screen (5 seconds on the glass). Nothing ages behind it: the
        * setup screens are on the glass, not a status. */

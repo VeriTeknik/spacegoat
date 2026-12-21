@@ -574,6 +574,11 @@ static void turn(const sg_raw_input *input) {
      * the flow's screen, which the person did not see. It answers nothing. */
     TRACE(trace_route(input, "setup: gone this turn, nothing", 0, -1));
     tick.input = SG_IN_NONE;
+  } else if (did && input->kind == SG_RAW_HOLD && !sg_flow_input_began_on_shown(&app.flow, tick.input_down_ms)) {
+    /* A hold that began on another screen than the flow's on the glass (a reset question a critical alert closed
+     * under the finger) opens nothing over it (spec/device.md 8.1). */
+    TRACE(trace_route(input, "hold: begun on another screen, nothing", 0, -1));
+    tick.input = SG_IN_NONE;
   } else if (did && input->kind == SG_RAW_HOLD) {
     /* Five seconds on the glass: the setup network, as on the CoreS3. Asked for now, started once the flow waits on
      * nothing from the hub. Never on the "stopped" screen: nothing leaves it (spec/device.md 8.2), a refused device
