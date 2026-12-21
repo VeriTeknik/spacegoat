@@ -1279,6 +1279,36 @@ static void test_only_what_reached_the_glass_counts(void) {
   CHECK(r.f.status.muted);
 }
 
+/* "Cancel" on a reset question that stays is taken in the very turn a critical alert that grew is read: the question on
+ * the glass is the same one, and the "erase" chosen on it before must not go through instead (spec/device.md 8.2). */
+static void test_cancel_is_taken_in_the_turn_an_alert_grows_behind_the_question(void) {
+  rig r;
+  uint64_t down;
+  rig_reading(&r, CRIT_THREE);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_TWO); /* fewer: the question stays */
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_NONE); /* "erase", waiting behind the read */
+  CHECK(r.f.want_wipe);
+  look(&r);
+  down = r.t.mono_ms;
+  r.t.mono_ms += 120u;
+  status_answer(&r, 200, CRIT_THREE); /* more than the last read, no more than the person saw: it stays */
+  CHECK(r.f.asking_reset);
+  r.t.input_down_ms = down;
+  r.t.input = SG_IN_PRIMARY; /* "cancel", before anything is drawn again */
+  CHECK_INT(sg_flow_step(&r.f, &r.t), SG_JOB_NONE);
+  r.t.input = SG_IN_NONE;
+  r.t.input_down_ms = 0;
+  CHECK(!r.f.want_wipe);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+}
+
 /* spec/device.md 8.1: a committing button takes no press that began within SG_FLOW_COMMIT_GUARD_MS of its question
  * being new on the glass; a button that commits nothing is not held back. */
 static void test_committing_buttons_wait_for_a_look(void) {
@@ -3026,6 +3056,7 @@ void test_flow(void) {
   test_a_hold_in_the_turn_the_alert_closes_the_question_answers_nothing();
   test_the_reset_question_remembers_what_was_on_the_glass();
   test_only_what_reached_the_glass_counts();
+  test_cancel_is_taken_in_the_turn_an_alert_grows_behind_the_question();
   test_committing_buttons_wait_for_a_look();
   test_guard_counts_from_the_glass();
   test_status_keeps_being_read_behind_the_reset_question();

@@ -531,8 +531,10 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       }
       if (events & SG_EV_ALERT_RECOVERED) f->tones |= SG_FLOW_TONE_RECOVERED;
       /* A new or grown critical alert makes the status screen new at once: an input ending in this turn, before the
-       * alert is drawn, answers nothing (it would silence an alert nobody has seen, or open a menu over it). */
-      if ((events & SG_EV_ALERT_CRITICAL) && !f->covered) f->anew = 1;
+       * alert is drawn, answers nothing (it would silence an alert nobody has seen, or open a menu over it). Not while
+       * the reset question stands: it is still the screen on the glass, and its "cancel" is taken; an alert that
+       * closes it is dealt with below. */
+      if ((events & SG_EV_ALERT_CRITICAL) && !f->covered && !f->asking_reset) f->anew = 1;
       if (!f->status.have || f->status.body.level != SG_LEVEL_CRITICAL) f->flash_until_s = 0;
       /* A critical alert closes the reset question on a confirmed device, when it is beyond what the status screen
        * showed as the question opened: critical where that was not, or more of it. An "erase" still waiting goes with
