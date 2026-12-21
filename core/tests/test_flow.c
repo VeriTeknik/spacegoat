@@ -1309,6 +1309,50 @@ static void test_cancel_is_taken_in_the_turn_an_alert_grows_behind_the_question(
   CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
 }
 
+/* An "erase" waiting behind a job is always taken back by "cancel", even when the board has just said that the frame on
+ * the glass is new again (a late page flip on Linux): refusing it would let the erase through. */
+static void test_cancel_always_takes_a_waiting_erase_back(void) {
+  rig r;
+  reset_open_with_erase_waiting(&r, CALM);
+  CHECK(r.f.want_wipe);
+  look(&r);
+  r.t.input_down_ms = r.t.mono_ms - 100u;
+  sg_flow_shown_anew(&r.f);
+  status_answer(&r, 200, CALM);
+  r.t.input = SG_IN_PRIMARY;
+  CHECK_INT(sg_flow_step(&r.f, &r.t), SG_JOB_NONE);
+  r.t.input = SG_IN_NONE;
+  r.t.input_down_ms = 0;
+  CHECK(!r.f.want_wipe);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+}
+
+/* Fewer critical items are not a new screen: a hold that began before them is taken, and what the reset question
+ * compares with goes down with them at once, though the board is asked to present nothing. */
+static void test_a_smaller_alert_does_not_take_a_hold_away(void) {
+  rig r;
+  sg_flow_view v;
+  uint64_t down;
+  rig_reading(&r, CRIT_THREE);
+  pass(&r, 14);
+  look(&r);
+  down = r.t.mono_ms;
+  pass(&r, 1);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_TWO);
+  sg_flow_view_get(&r.f, &r.t, &v);
+  CHECK(!r.f.presenting);
+  CHECK(sg_flow_input_began_on_shown(&r.f, down));
+  CHECK_INT(r.f.shown_count, 2);
+  /* Three again behind the question: more than the person last saw, so it closes. */
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_THREE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+}
+
 /* spec/device.md 8.1: a committing button takes no press that began within SG_FLOW_COMMIT_GUARD_MS of its question
  * being new on the glass; a button that commits nothing is not held back. */
 static void test_committing_buttons_wait_for_a_look(void) {
@@ -3057,6 +3101,8 @@ void test_flow(void) {
   test_the_reset_question_remembers_what_was_on_the_glass();
   test_only_what_reached_the_glass_counts();
   test_cancel_is_taken_in_the_turn_an_alert_grows_behind_the_question();
+  test_cancel_always_takes_a_waiting_erase_back();
+  test_a_smaller_alert_does_not_take_a_hold_away();
   test_committing_buttons_wait_for_a_look();
   test_guard_counts_from_the_glass();
   test_status_keeps_being_read_behind_the_reset_question();

@@ -351,6 +351,12 @@ static void take_input(sg_flow *f, const sg_flow_tick *t) {
   /* An input that began before the screen it ends on was new began on another one: it answers nothing here, not even
    * a tap that would silence reminders or a hold (an input begun on the reset question that a critical alert closed,
    * 8.2). Nor one that ends while the screen is not on the glass yet: handed out new, or drawn but not presented. */
+  /* Except "cancel" while an "erase" waits behind a job: the question was on the glass and answered, and whatever has
+   * become of the frame since, a person who takes the erase back is never refused. */
+  if (f->want_wipe && now_screen == SG_SCREEN_RESET_CONFIRM && t->input == SG_IN_PRIMARY) {
+    sg_flow_drop_reset(f);
+    return;
+  }
   if (!sg_flow_input_began_on_shown(f, t->input_down_ms)) return;
   if (t->input == SG_IN_HOLD) {
     if (f->hold_resets) open_reset(f);
@@ -657,29 +663,32 @@ void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
   }
   /* What the person is looking at when the next input comes, and since when it is new to them: another screen, another
    * name on the company question, or the flow's screen back on the glass after the board's own (sg_flow_shown_anew). */
-  /* What the status screen will show once this frame is on the glass: any other screen of the device's own shows no
-   * level; the reset question keeps what stood before it, and so does a board's cover (what the person saw is what
-   * stood before it). A critical alert that comes or goes, or grows, on the status screen is a new screen too. */
-  /* Compared with the frame still waiting to reach the glass, if any: drawing the same frame again is not new again. */
-  int level_new = 0;
-  if (!f->covered && out->screen != SG_SCREEN_RESET_CONFIRM) {
-    const uint8_t crit = out->screen == SG_SCREEN_STATUS && f->status.body.level == SG_LEVEL_CRITICAL;
-    const uint32_t count = out->screen == SG_SCREEN_STATUS ? f->status.body.count : 0;
-    const uint8_t base_crit = f->drawn_pending ? f->drawn_critical : f->shown_critical;
-    const uint32_t base_count = f->drawn_pending ? f->drawn_count : f->shown_count;
-    level_new = crit != base_crit || (crit && count != base_count);
+  /* A critical alert that is new or has grown, against the frame still waiting to reach the glass or, with none, the one
+   * on it: a new screen too. Drawing the same frame again is not, nor is fewer or none. */
+  const int tracked = !f->covered && out->screen != SG_SCREEN_RESET_CONFIRM;
+  const uint8_t crit = out->screen == SG_SCREEN_STATUS && f->status.body.level == SG_LEVEL_CRITICAL;
+  const uint32_t count = out->screen == SG_SCREEN_STATUS ? f->status.body.count : 0;
+  const uint8_t base_crit = f->drawn_pending ? f->drawn_critical : f->shown_critical;
+  const uint32_t base_count = f->drawn_pending ? f->drawn_count : f->shown_count;
+  const int is_new = f->anew || f->shown != out->screen || (tracked && crit && (!base_crit || count > base_count)) ||
+                     (out->screen == SG_SCREEN_CONFIRM && strcmp(f->shown_company, f->status.body.company) != 0);
+  if (is_new) {
+    /* The guard runs from when the board says the frame is on the glass (sg_flow_presented); until then, nothing. */
+    f->shown_at_ms = t->mono_ms;
+    f->presenting = 1;
+  }
+  /* What the status screen showed, for the reset question to compare with: any other screen of the device's own shows
+   * no level; the reset question and a board's cover keep what stood before them, and a frame they replaced before it
+   * reached the glass was not seen. A new screen counts once it is presented; less than what stood counts at once. */
+  if (!tracked) {
+    f->drawn_pending = 0;
+  } else if (is_new || f->drawn_pending) {
     f->drawn_critical = crit;
     f->drawn_count = count;
     f->drawn_pending = 1;
   } else {
-    /* A cover or the reset question replaced a frame that never reached the glass: the person did not see it. */
-    f->drawn_pending = 0;
-  }
-  if (f->anew || f->shown != out->screen || (out->screen == SG_SCREEN_STATUS && level_new) ||
-      (out->screen == SG_SCREEN_CONFIRM && strcmp(f->shown_company, f->status.body.company) != 0)) {
-    /* The guard runs from when the board says the frame is on the glass (sg_flow_presented); until then, nothing. */
-    f->shown_at_ms = t->mono_ms;
-    f->presenting = 1;
+    f->shown_critical = crit;
+    f->shown_count = count;
   }
   f->anew = 0;
   f->shown = out->screen;
