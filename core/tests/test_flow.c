@@ -1223,6 +1223,62 @@ static void test_the_reset_question_remembers_what_was_on_the_glass(void) {
   CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
 }
 
+/* A frame that never reached the glass and was replaced by a cover or the reset question is not what the person saw;
+ * drawing the same frame again while it waits is not new again; and a tap or hold ending in the turn a new critical
+ * alert is read, before it is drawn, answers nothing (spec/device.md 8.1, 8.2). */
+static void test_only_what_reached_the_glass_counts(void) {
+  rig r;
+  sg_flow_view v;
+  uint64_t first;
+  /* Replaced by a cover before it was presented: presenting the cover keeps the calm the person saw. */
+  rig_reading(&r, CALM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  sg_flow_view_get(&r.f, &r.t, &v);
+  sg_flow_cover(&r.f, 1);
+  CHECK(!r.f.shown_critical);
+  view(&r);
+  CHECK(!r.f.shown_critical);
+  /* Replaced by the reset question: the same. */
+  rig_reading(&r, CALM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  sg_flow_view_get(&r.f, &r.t, &v);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  CHECK(!r.f.shown_critical);
+  /* The same critical frame drawn twice before it is presented: its guard counts from the first draw. */
+  rig_reading(&r, CALM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  sg_flow_view_get(&r.f, &r.t, &v);
+  first = r.f.shown_at_ms;
+  r.t.mono_ms += 200u;
+  sg_flow_view_get(&r.f, &r.t, &v);
+  CHECK(r.f.shown_at_ms == first);
+  CHECK(r.f.presenting);
+  /* A tap begun on calm, ending in the turn the critical read came, before it was drawn: nothing is silenced. */
+  rig_reading(&r, CALM);
+  pass(&r, 14);
+  look(&r);
+  r.t.input_down_ms = r.t.mono_ms;
+  pass(&r, 1);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  CHECK(!sg_flow_input_began_on_shown(&r.f, r.t.input_down_ms));
+  r.t.input = SG_IN_TAP;
+  sg_flow_step(&r.f, &r.t);
+  r.t.input = SG_IN_NONE;
+  r.t.input_down_ms = 0;
+  CHECK(!r.f.status.muted);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  CHECK_INT(press_begun(&r, SG_IN_TAP, 50), SG_JOB_NONE);
+  CHECK(r.f.status.muted);
+}
+
 /* spec/device.md 8.1: a committing button takes no press that began within SG_FLOW_COMMIT_GUARD_MS of its question
  * being new on the glass; a button that commits nothing is not held back. */
 static void test_committing_buttons_wait_for_a_look(void) {
@@ -2969,6 +3025,7 @@ void test_flow(void) {
   test_a_hold_begun_on_a_closed_reset_question_answers_nothing();
   test_a_hold_in_the_turn_the_alert_closes_the_question_answers_nothing();
   test_the_reset_question_remembers_what_was_on_the_glass();
+  test_only_what_reached_the_glass_counts();
   test_committing_buttons_wait_for_a_look();
   test_guard_counts_from_the_glass();
   test_status_keeps_being_read_behind_the_reset_question();

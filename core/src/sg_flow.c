@@ -530,6 +530,9 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
         f->flash_until_s = t->now_s + SG_FLOW_FLASH_S;
       }
       if (events & SG_EV_ALERT_RECOVERED) f->tones |= SG_FLOW_TONE_RECOVERED;
+      /* A new or grown critical alert makes the status screen new at once: an input ending in this turn, before the
+       * alert is drawn, answers nothing (it would silence an alert nobody has seen, or open a menu over it). */
+      if ((events & SG_EV_ALERT_CRITICAL) && !f->covered) f->anew = 1;
       if (!f->status.have || f->status.body.level != SG_LEVEL_CRITICAL) f->flash_until_s = 0;
       /* A critical alert closes the reset question on a confirmed device, when it is beyond what the status screen
        * showed as the question opened: critical where that was not, or more of it. An "erase" still waiting goes with
@@ -655,14 +658,20 @@ void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
   /* What the status screen will show once this frame is on the glass: any other screen of the device's own shows no
    * level; the reset question keeps what stood before it, and so does a board's cover (what the person saw is what
    * stood before it). A critical alert that comes or goes, or grows, on the status screen is a new screen too. */
+  /* Compared with the frame still waiting to reach the glass, if any: drawing the same frame again is not new again. */
   int level_new = 0;
   if (!f->covered && out->screen != SG_SCREEN_RESET_CONFIRM) {
     const uint8_t crit = out->screen == SG_SCREEN_STATUS && f->status.body.level == SG_LEVEL_CRITICAL;
     const uint32_t count = out->screen == SG_SCREEN_STATUS ? f->status.body.count : 0;
-    level_new = crit != f->shown_critical || (crit && count != f->shown_count);
+    const uint8_t base_crit = f->drawn_pending ? f->drawn_critical : f->shown_critical;
+    const uint32_t base_count = f->drawn_pending ? f->drawn_count : f->shown_count;
+    level_new = crit != base_crit || (crit && count != base_count);
     f->drawn_critical = crit;
     f->drawn_count = count;
     f->drawn_pending = 1;
+  } else {
+    /* A cover or the reset question replaced a frame that never reached the glass: the person did not see it. */
+    f->drawn_pending = 0;
   }
   if (f->anew || f->shown != out->screen || (out->screen == SG_SCREEN_STATUS && level_new) ||
       (out->screen == SG_SCREEN_CONFIRM && strcmp(f->shown_company, f->status.body.company) != 0)) {
