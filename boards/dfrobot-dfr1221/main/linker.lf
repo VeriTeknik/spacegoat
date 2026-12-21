@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The screen layer's two large statics (view_draw.c, about 39 KB of particles and boxes; ui.c, about 8 KB of object
+# pointers and fonts) go to PSRAM on this board, off the internal memory the radio and the setup network need. They
+# are shared sources (../../common/lvgl), built into this board's own library, so the move is made here and not with
+# an attribute in them: the other boards keep them where they are. Nothing touches either with the cache off.
+# Only when .bss may be placed in PSRAM (CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY, sdkconfig.defaults).
+[mapping:sg_dfr1221_extram]
+archive: libmain.a
+entries:
+    if SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY = y:
+        view_draw (extram_bss)
+        ui (extram_bss)

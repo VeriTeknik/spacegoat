@@ -385,7 +385,23 @@ typedef struct {
   int net_up;
   sg_input input;     /* what the person did since the last step, on the screen the last step left */
   uint32_t jitter;    /* a random number */
+  /* When the press that made `input` began, on the clock of mono_ms (a key: when it went down; a touch: when the
+   * finger came down). 0: not known, and the step's own mono_ms is taken, which is never earlier. */
+  uint64_t input_down_ms;
+  /* 1: the press that made `input` was not seen to end (the board lost track of it: a touch controller silent under
+   * the finger). It may answer a button that commits nothing, never one that commits (spec/device.md 8.1). */
+  int input_unconfirmed;
 } sg_flow_tick;
+
+/* A button that commits something (stores a confirmation, erases, pairs again) does not take a press that began
+ * within this many milliseconds of its question being put on the glass (spec/device.md 8.1): a second tap meant for
+ * the screen that went, at the same spot, commits nothing. A button that commits nothing (cancel, "not my company?",
+ * close) is not held back. The flow applies it to its own questions; a board applies it to its own menus with
+ * sg_commit_too_soon. */
+#define SG_FLOW_COMMIT_GUARD_MS 700u
+/* 1 when a press that began at `down_ms` is too soon for a committing button on a screen put on the glass at
+ * `shown_ms` (both on one monotonic millisecond clock). */
+int sg_commit_too_soon(uint64_t shown_ms, uint64_t down_ms);
 
 /* Declared in full below, with the views and the hub views. */
 struct sg_view;
@@ -449,6 +465,9 @@ typedef struct {
   uint32_t views_backoff_s;
   uint8_t views_held, views_paced, views_void, views_named;
   uint8_t covered; /* the board covers the status screen with something of its own (sg_flow_cover) */
+  uint8_t anew;    /* the next screen handed out is new to the person, whatever was handed out before */
+  uint8_t presenting; /* the screen handed out last is new and not yet on the glass (sg_flow_presented) */
+  uint64_t shown_at_ms; /* when the screen handed out last was new on the glass (mono_ms) */
 } sg_flow;
 
 /*
@@ -484,6 +503,22 @@ uint64_t sg_flow_shown_until(const sg_flow *f);
 /* Asks "reset this device?", as a hold does on a board that passes hold_resets: for a board that has a menu of its
  * own behind the hold. The answer is still the person's, on that screen. Nothing on a device that has stopped. */
 void sg_flow_ask_reset(sg_flow *f);
+/* The board's setup network took the screen: a reset question that stood before it is over, and an "erase" chosen on
+ * it that waits behind a request is not done. Leaving setup goes back to the device's own screen, never to the erase
+ * question; only the person asks it again (the setup screen's "Reset", or the board's own way). */
+void sg_flow_drop_reset(sg_flow *f);
+/* The board put the flow's screen back on the glass after something of its own stood in front of it, or after the
+ * glass was dark: the next screen handed out is new to the person. From this call on a committing button takes no
+ * press, in a step before the next sg_flow_view_get as well, until that screen is presented (sg_flow_presented) and
+ * SG_FLOW_COMMIT_GUARD_MS has passed, as for any new question. sg_flow_cover(f, 0) does this too. */
+void sg_flow_shown_anew(sg_flow *f);
+/* The frame of the screen sg_flow_view_get handed out last has reached the glass, at `now_ms` (the clock of mono_ms,
+ * read after the frame was sent to the display, not before it was drawn). A board calls it after every frame it
+ * presents. The guard of a committing button counts from the moment the new question is on the glass: from a screen
+ * being handed out new (a new screen, a new name on the company question, sg_flow_shown_anew, sg_flow_cover(f, 0))
+ * until this call, and SG_FLOW_COMMIT_GUARD_MS after it, a committing button takes no press at all. A board that
+ * never calls it gets no committing press: the guard fails closed. Nothing when no screen waits to be presented. */
+void sg_flow_presented(sg_flow *f, uint64_t now_ms);
 /* SG_FLOW_TONE_* bits to play; reading clears them. */
 unsigned sg_flow_take_tones(sg_flow *f);
 const char *sg_flow_code(const sg_flow *f);
@@ -521,7 +556,11 @@ const char *sg_flow_views_path(const sg_flow *f);
  * (their hold time runs on and drops them by itself). No wait is shortened by it: uncovered, a request starts at once
  * only if no pace, back-off or newer-version wait is running, and otherwise when it ends.
  * The status is read and judged exactly as before, covered or not; whether the flow is stepped meanwhile is the
- * board's.
+ * board's. Covering ends a reset question that stood, and an erase chosen on it that waits (sg_flow_drop_reset):
+ * uncovered, the device's own screen comes back, never "erase" (spec/device.md 8.2). It drops a "correct" and a "pair
+ * again" that wait behind a request the same way: they are not done after the cover, a storage job already handed
+ * out is. Uncovering makes the next
+ * screen handed out new to the person (sg_flow_shown_anew).
  */
 void sg_flow_cover(sg_flow *f, int covered);
 /* Until when, on the monotonic clock, a hub view of those the last sg_flow_view_get handed out may stand: the earlier

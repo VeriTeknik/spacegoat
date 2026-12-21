@@ -90,6 +90,8 @@ static const char *const tr[] = {
   [SG_T_SETUP_JOINED] = "Bu ağa bağlanıldı ve ağ kaydedildi: %s",
   [SG_T_SETUP_UNAVAILABLE] = "Kurulum ağı açılamadı.",
   [SG_T_SETUP_OPENING] = "Kurulum ağı açılıyor",
+  [SG_T_SETUP_CLOSING] = "Kurulum ağı kapatılıyor",
+  [SG_T_SETUP_RESET] = "Sıfırla",
   [SG_T_VIEW_EYEBROW] = "Durum",
   [SG_T_VIEW_CALM] = "%s hizmet *çalışıyor*",
   [SG_T_VIEW_DECISIONS] = "%s karar *bekliyor*",
@@ -102,6 +104,7 @@ static const char *const tr[] = {
   [SG_T_VIEW_FIG_MONITORED] = "İzlenen",
   [SG_T_VIEW_FIG_REACHABLE] = "Ulaşılabilen",
   [SG_T_VIEW_FIG_UNREACHABLE] = "Ulaşılamayan",
+  [SG_T_NO_NETWORK_SETUP_HINT] = "Kurulum ağını açmak için ekrana 5 saniye basılı tutun.",
 };
 static const char *const en[] = {
   [SG_T_DEV_MODE] = "Development mode: storage not encrypted",
@@ -191,6 +194,8 @@ static const char *const en[] = {
   [SG_T_SETUP_JOINED] = "Joined this network and saved it: %s",
   [SG_T_SETUP_UNAVAILABLE] = "The setup network could not be opened.",
   [SG_T_SETUP_OPENING] = "Opening the setup network",
+  [SG_T_SETUP_CLOSING] = "Closing the setup network",
+  [SG_T_SETUP_RESET] = "Reset",
   [SG_T_VIEW_EYEBROW] = "Status",
   [SG_T_VIEW_CALM] = "Services *running*: %s",
   [SG_T_VIEW_DECISIONS] = "Decisions *waiting*: %s",
@@ -203,6 +208,7 @@ static const char *const en[] = {
   [SG_T_VIEW_FIG_MONITORED] = "Monitored",
   [SG_T_VIEW_FIG_REACHABLE] = "Reachable",
   [SG_T_VIEW_FIG_UNREACHABLE] = "Unreachable",
+  [SG_T_NO_NETWORK_SETUP_HINT] = "Hold the screen for 5 seconds to open the setup network.",
 };
 _Static_assert(sizeof tr / sizeof tr[0] == SG_T_COUNT, "a Turkish text is missing");
 _Static_assert(sizeof en / sizeof en[0] == SG_T_COUNT, "an English text is missing");

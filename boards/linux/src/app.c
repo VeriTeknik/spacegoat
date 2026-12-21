@@ -56,6 +56,21 @@ static struct {
   sg_text fatal_text;
   int focus_secondary, finished, fatal_said;
   int covered; /* what the flow was last told: something of the board's own stands in front of the status screen */
+  int menu_drawn;        /* the menu page drawn last (MENU_CLOSED: none) */
+  int menu_presenting;   /* that page is new and not on the glass yet (sg_app_presented): its committing items wait */
+  int focus_presenting;  /* the focus moved, and the frame that shows where it is now is not on the glass yet: a
+                          * selection by the focus waits for it (spec/device.md 8.1) */
+  uint64_t focus_shown_press_ms; /* when the last moved focus was presented, on the presses' clock (CLOCK_MONOTONIC):
+                                  * a selection by the focus begun before it is refused (sg_press_focus_refuses). The
+                                  * press's own time is compared on its own clock: moved to the loop's, two clocks
+                                  * read in whole milliseconds apart could place it a millisecond late */
+  uint64_t press_now_ms; /* the presses' clock, read with the loop's at the start of this turn */
+  uint32_t present_gen;  /* one more each time a screen or a menu page becomes new (sg_app_present_gen) */
+  int flow_was_presenting;
+  uint64_t flow_was_shown_at;
+  uint64_t menu_sig;     /* what that page offered to choose, as drawn (menu_signature) */
+  sg_press_clocks clocks; /* the input's clock and this one, and the last suspend between them */
+  uint64_t menu_shown_ms; /* when that page was new on the glass: its committing items wait (sg_commit_too_soon) */
   char focus_company[SG_COMPANY_NAME_POINTS * 4 + 1];
   sg_screen last_screen;
   sg_flow_view view;
@@ -77,6 +92,7 @@ static struct {
   sg_setup_state setup;
   enum { SETUP_IDLE, SETUP_WANTED, SETUP_ASKED } setup_request; /* wanted: asked for, waits for the flow to be idle */
   enum { NOTE_NONE, NOTE_JOINED, NOTE_UNAVAILABLE } setup_note;
+  int setup_shown; /* the setup screen had the glass the turn before */
   uint64_t setup_retry_ms, setup_until_ms;
   uint64_t cards_retry_ms;
   size_t cards_used;
@@ -189,6 +205,13 @@ static uint64_t monotonic_ms(void) {
 #else
   clock_gettime(CLOCK_MONOTONIC, &ts);
 #endif
+  return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+/* The clock the inputs are read on (input_evdev.c, main_*.c). */
+static uint64_t press_clock_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
@@ -661,16 +684,51 @@ static const sg_ui_menu *menu_build(void) {
   return m;
 }
 
+/* What the menu as built last offers to choose: each item, what it does and the words it says, which name what it
+ * does it to (the network on or off, the sender removed). Another value: another page, or the same page whose items
+ * changed under the person (the network's state, the senders, the card service coming or going). */
+static uint64_t menu_signature(int page) {
+  uint64_t h = 14695981039346656037ull;
+  int i;
+  const char *p;
+#define SG_MIX(b) (h = (h ^ (uint8_t)(b)) * 1099511628211ull)
+  SG_MIX(page);
+  if (page == MENU_CLOSED) return h;
+  SG_MIX(app.menu_view.count);
+  for (i = 0; i < app.menu_view.count; i++) {
+    SG_MIX(app.menu_does[i]);
+    for (p = app.menu_view.items[i] ? app.menu_view.items[i] : ""; *p; p++) SG_MIX(*p);
+    SG_MIX(0);
+  }
+#undef SG_MIX
+  return h;
+}
+
+/* The focus moved: where it is now is on the glass only once the frame drawn next is (sg_app_presented). */
+static void focus_moved(void) {
+  app.focus_presenting = 1;
+  app.present_gen++;
+}
+
 /* What the person did while the menu was open. Nothing of it reaches the screen flow, except the one item that
  * asks the flow for its reset question. */
-static void menu_input(const sg_raw_input *raw, uint64_t now_ms) {
+/* `down_ms`: when the press began, on the clock of now_ms (0: not known, now_ms is taken). */
+static void menu_input(const sg_raw_input *raw, uint64_t now_ms, uint64_t down_ms) {
   int choose = -1;
   (void)menu_build(); /* the items as they stand, so that a choice is of what is there */
   switch (raw->kind) {
     case SG_RAW_FOCUS_NEXT:
-    case SG_RAW_BUTTON_SHORT: app.menu_focus = (app.menu_focus + 1) % app.menu_view.count; break;
+    case SG_RAW_BUTTON_SHORT:
+      app.menu_focus = (app.menu_focus + 1) % app.menu_view.count;
+      focus_moved();
+      break;
     case SG_RAW_SELECT:
-    case SG_RAW_BUTTON_LONG: choose = app.menu_focus; break;
+    case SG_RAW_BUTTON_LONG:
+      /* The item the person sees focused, not one the focus moved to that is not on the glass yet, nor by a press
+       * begun before it was. */
+      if (sg_press_focus_refuses(raw->kind, app.focus_presenting, app.focus_shown_press_ms, raw->down_ms, app.press_now_ms)) return;
+      choose = app.menu_focus;
+      break;
     case SG_RAW_TOUCH: choose = sg_ui_menu_item_at(raw->x, raw->y); break;
     case SG_RAW_HOLD: menu_close(); return;
     default: break;
@@ -680,6 +738,13 @@ static void menu_input(const sg_raw_input *raw, uint64_t now_ms) {
   if (app.menu == MENU_WAIT_SECRET) return;
   app.menu_until_ms = now_ms + MENU_IDLE_MS;
   if (choose < 0 || choose >= app.menu_view.count) return;
+  /* An item that changes something takes no press that began within the guard of its page being new on the glass
+   * (spec/device.md 8.1): the network on or off, a new sender, removing one. Going between pages, the setup network,
+   * the reset question, back and close are at once. */
+  if ((app.menu_does[choose] == DO_NET || app.menu_does[choose] == DO_ADD || app.menu_does[choose] == DO_REMOVE) &&
+      (app.menu_presenting || menu_signature((int)app.menu) != app.menu_sig ||
+       sg_commit_too_soon(app.menu_shown_ms, down_ms ? down_ms : now_ms)))
+    return;
   switch (app.menu_does[choose]) {
     case DO_NET: cards_say(app.net_open ? "net off" : "net on"); break;
     case DO_ADD:
@@ -811,6 +876,30 @@ const char *sg_app_screen_key(void) {
   return key;
 }
 
+void sg_app_shown_anew(void) {
+  sg_flow_shown_anew(&app.flow);
+  /* The menu page on the glass is new again: from the moment it is presented. */
+  app.menu_presenting = 1;
+  app.present_gen++;
+}
+
+int sg_app_presenting(void) { return app.flow.presenting || app.menu_presenting || app.focus_presenting; }
+
+uint32_t sg_app_present_gen(void) { return app.present_gen; }
+
+void sg_app_presented(void) {
+  uint64_t now = monotonic_ms();
+  sg_flow_presented(&app.flow, now);
+  if (app.focus_presenting) {
+    app.focus_presenting = 0;
+    app.focus_shown_press_ms = press_clock_ms();
+  }
+  if (app.menu_presenting) {
+    app.menu_presenting = 0;
+    app.menu_shown_ms = now;
+  }
+}
+
 const char *sg_app_screen_name(void) {
   static const char *const names[] = {"starting", "no-network", "pairing", "connecting", "confirm", "status", "offline",
                                       "refused", "update-needed", "reset-confirm", "halt"};
@@ -819,9 +908,18 @@ const char *sg_app_screen_name(void) {
 
 /* What the person did, as one of the flow's inputs, on the screen that was last drawn. */
 static sg_input to_flow_input(const sg_raw_input *raw) {
+  int before = app.focus_secondary;
+  sg_input in;
   if (!raw || raw->kind == SG_RAW_NONE) return SG_IN_NONE;
-  return sg_press_meaning(raw->kind, app.view.has_primary, app.view.has_secondary,
-                          raw->kind == SG_RAW_TOUCH ? sg_ui_button_at(raw->x, raw->y) : 0, &app.focus_secondary);
+  /* Enter chooses the button the person sees focused: not one the focus moved to while the glass still shows it on
+   * another (a page flip that has not come), nor by a press begun before it was shown (a key held or queued since).
+   * Pressed again once it is shown, it is taken. */
+  if (sg_press_focus_refuses(raw->kind, app.focus_presenting, app.focus_shown_press_ms, raw->down_ms, app.press_now_ms))
+    return SG_IN_NONE;
+  in = sg_press_meaning(raw->kind, app.view.has_primary, app.view.has_secondary,
+                        raw->kind == SG_RAW_TOUCH ? sg_ui_button_at(raw->x, raw->y) : 0, &app.focus_secondary);
+  if (app.focus_secondary != before) focus_moved();
+  return in;
 }
 
 /* The flow counts its waits from the moment a job finished: the time is read again after the work. */
@@ -905,6 +1003,8 @@ static int draw_views(const sg_flow_tick *tick, int setup_on, int menu_on, int t
 }
 
 void sg_app_turn(const sg_raw_input *input) {
+  sg_raw_input dropped;
+  uint64_t press_now;
   sg_ui_frame frame;
   sg_flow_tick tick;
   sg_job job;
@@ -934,12 +1034,24 @@ void sg_app_turn(const sg_raw_input *input) {
 
   memset(&tick, 0, sizeof tick);
   tick.mono_ms = monotonic_ms();
+  press_now = press_clock_ms(); /* read with it, nothing in between: a gap between the two is a suspend */
+  app.press_now_ms = press_now;
   tick.now_s = tick.mono_ms / 1000u;
   tick.wall_unix = (uint64_t)time(NULL);
   tick.clock_known = clock_known();
   tick.net_up = net_up();
   (void)entropy(&jitter, sizeof jitter);
   tick.jitter = jitter;
+  {
+    /* When the press began: the input's clock is CLOCK_MONOTONIC, this one counts a suspend as well. A press begun
+     * before a suspend cannot be placed on this clock and is not taken; the glass, which may have been dark, is new
+     * to the person after one. */
+    if (sg_press_clocks_turn(&app.clocks, tick.mono_ms, press_now)) sg_app_shown_anew();
+    if (input && input->kind != SG_RAW_NONE && sg_press_clocks_down(&app.clocks, tick.mono_ms, press_now, input->down_ms, &tick.input_down_ms) < 0) {
+      memset(&dropped, 0, sizeof dropped);
+      input = &dropped;
+    }
+  }
 
   /* A request that came back. The reply and its body stay where they are until the flow has read them. */
   pthread_mutex_lock(&work.lock);
@@ -980,9 +1092,13 @@ void sg_app_turn(const sg_raw_input *input) {
       }
       if (app.menu != MENU_CLOSED) menu_close();
       tick.input = SG_IN_NONE;
+    } else if (did && sg_press_board_screen_had_it(app.setup_shown, setup_on)) {
+      /* The setup screen left the glass this turn (its note ran out, its session ended): the input was on it, not on
+       * the flow's screen, which the person did not see. It answers nothing. */
+      tick.input = SG_IN_NONE;
     } else if (app.menu != MENU_CLOSED) {
       /* The menu has the keys. Left alone for a minute, or waiting too long for a secret, it closes itself. */
-      if (did) menu_input(input, tick.mono_ms);
+      if (did) menu_input(input, tick.mono_ms, tick.input_down_ms);
       else if (tick.mono_ms >= app.menu_until_ms) {
         if (app.menu == MENU_WAIT_SECRET) app.menu = MENU_MAIN, app.menu_until_ms = tick.mono_ms + MENU_IDLE_MS;
         else menu_close();
@@ -1003,6 +1119,7 @@ void sg_app_turn(const sg_raw_input *input) {
     } else {
       tick.input = to_flow_input(input);
     }
+    app.setup_shown = setup_on;
   }
   cards_pump(tick.mono_ms);
   {
@@ -1049,12 +1166,28 @@ void sg_app_turn(const sg_raw_input *input) {
   if (tones && app.config.tone) app.config.tone(tones);
 
   sg_flow_view_get(&app.flow, &tick, &app.view);
+  /* The flow's screen became new: it was not waiting to be presented, or it is another one since (a new shown_at). */
+  if (app.flow.presenting && (!app.flow_was_presenting || app.flow.shown_at_ms != app.flow_was_shown_at)) app.present_gen++;
+  app.flow_was_presenting = app.flow.presenting;
+  app.flow_was_shown_at = app.flow.shown_at_ms;
   /* The focus starts on the safe button of every screen, and goes back to it when the question changes: a
    * person who had moved it to "correct" for one name has not moved it for the next. */
   if (app.view.screen != app.last_screen || strcmp(app.focus_company, app.view.company ? app.view.company : "") != 0) app.focus_secondary = 0;
   app.last_screen = app.view.screen;
   snprintf(app.focus_company, sizeof app.focus_company, "%s", app.view.company ? app.view.company : "");
   frame.menu = setup_on ? setup_build() : menu_build();
+  {
+    /* A menu page that is new: its committing items take nothing until it is on the glass (sg_app_presented), and
+     * wait from then. So is a page whose items changed under the person (menu_signature). */
+    int page = setup_on ? (int)MENU_CLOSED : (int)app.menu;
+    uint64_t sig = menu_signature(page);
+    if (page != app.menu_drawn || sig != app.menu_sig) {
+      app.menu_presenting = 1;
+      app.present_gen++;
+    }
+    app.menu_drawn = page;
+    app.menu_sig = sig;
+  }
   if (draw_views(&tick, setup_on, frame.menu != NULL, view_turn)) return;
   frame.net_open = app.net_open;
   frame.view = &app.view;

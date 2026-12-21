@@ -46,7 +46,7 @@ typedef struct {
   /* A card: its own frame and label, no face, no status colour. */
   int is_card, bar;
   /* The menu. */
-  int is_menu, menu_count, menu_focus, menu_big;
+  int is_menu, menu_count, menu_focus, menu_big, menu_pair;
   unsigned menu_whole; /* the lines never broken across lines */
   char menu_items[SG_UI_MENU_ITEMS][TEXT_MAX];
   char menu_qr[TEXT_MAX];
@@ -58,9 +58,11 @@ static int round_display;
 
 static struct {
   lv_display_t *disp;
-  lv_obj_t *root;  /* the screen; on a round display the square in its circle, a child of the screen */
+  lv_obj_t *root;  /* the screen; on a round display a child of the screen (round_room) */
   int32_t w, h;    /* the root's size */
   int32_t x, y;    /* where the root stands on the screen */
+  int32_t side;    /* on a round display: the circle's diameter; it is centred on the screen */
+  int32_t screen_w, screen_h;
   lv_font_t *font[2][5]; /* [density][small, text, title, big, tiny] */
   lv_font_t *display[2][3]; /* the display face: [density][small, text, title] */
   lv_font_t *list[SG_UI_LIST_SIZES];
@@ -69,48 +71,92 @@ static struct {
   int have_shown;
   lv_obj_t *primary, *secondary;
   lv_obj_t *items[SG_UI_MENU_ITEMS];
+  lv_obj_t *round_lines[32]; /* on a round display: the lines round_fit fits, for the current build */
+  uint32_t round_count;
 } ui;
 
 enum { F_SMALL = SG_UI_FONT_SMALL, F_TEXT = SG_UI_FONT_TEXT, F_TITLE = SG_UI_FONT_TITLE, F_BIG = SG_UI_FONT_BIG, F_TINY = SG_UI_FONT_TINY };
 
+/* On a round display a design unit is the circle's diameter over ROUND_DESIGN: the sizes a 240 px tall screen is
+ * designed for, made as large as they are on a screen as tall as the circle is wide. */
+#define ROUND_DESIGN 240
+
 static int32_t px(int32_t n) {
-  int32_t by_w = n * ui.w / 320, by_h = n * ui.h / 240;
-  int32_t v = by_w < by_h ? by_w : by_h;
+  int32_t v;
+  if (round_display) v = n * ui.side / ROUND_DESIGN;
+  else {
+    int32_t by_w = n * ui.w / 320, by_h = n * ui.h / 240;
+    v = by_w < by_h ? by_w : by_h;
+  }
   return v > 0 ? v : 1;
 }
 
 void sg_ui_set_round(int round) { round_display = round != 0; }
 
-/* The side of the largest square inside the circle a display of `w` by `h` holds: floor(min(w, h) / sqrt(2)). */
-static int32_t square_in_circle(int32_t w, int32_t h) {
-  const int64_t d = w < h ? w : h, twice = d * d;
-  int64_t s = 0;
-  while (2 * (s + 1) * (s + 1) <= twice) s++;
-  return (int32_t)s;
+int sg_ui_is_round(void) { return round_display; }
+
+static int reset_erases_network;
+void sg_ui_set_reset_erases_network(int on) { reset_erases_network = on != 0; }
+
+/* Whether a point of the screen is inside the round display's circle, on its edge included. In halves of a pixel,
+ * so that a centre between two pixels is exact. */
+static int in_circle(int32_t x, int32_t y) {
+  const int64_t dx = 2 * (int64_t)x - ui.screen_w, dy = 2 * (int64_t)y - ui.screen_h, d = ui.side;
+  return dx * dx + dy * dy <= d * d;
+}
+
+/* How wide a box centred on the circle may be from row y1 to row y2 of the screen and still stand inside it, less
+ * `inset` on each side. */
+static int32_t chord(int32_t y1, int32_t y2, int32_t inset) {
+  const int64_t top = 2 * (int64_t)y1 - ui.screen_h, bottom = 2 * ((int64_t)y2 + 1) - ui.screen_h;
+  const int64_t far = top * top > bottom * bottom ? top * top : bottom * bottom, d = ui.side;
+  int64_t half = 0, w;
+  if (far >= d * d) return 0;
+  /* The largest half width whose corners (on their outer edges) are inside: (2 half)^2 + far <= d^2. */
+  while ((2 * (half + 1)) * (2 * (half + 1)) + far <= d * d) half++;
+  w = 2 * (half - inset);
+  return w > 0 ? (int32_t)w : 0;
+}
+
+/* Where the root stands on a round display: the circle's square, for the screens and the views alike. Each lays
+ * itself out in the circle (the screens' lines as wide as the circle is where they stand, round_fit; the views as
+ * view_draw.c says). */
+static void round_room(int32_t *x, int32_t *y, int32_t *w, int32_t *h) {
+  *w = *h = ui.side;
+  *x = (ui.screen_w - *w) / 2;
+  *y = (ui.screen_h - *h) / 2;
+}
+
+int32_t sg_ui_round_chord(int32_t y1, int32_t y2, int32_t inset) {
+  return round_display ? chord(y1 + ui.y, y2 + ui.y, inset) : 0;
 }
 
 int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len) {
   static const int32_t sizes[2][5] = {{12, 15, 20, 34, 10}, {11, 13, 17, 28, 9}};
+  /* A round display's letters, in pixels on a circle 360 across (as many more as it is larger): the first as large as
+   * on a 240 px tall screen made as tall as the circle is wide, the second (a screen with more on it) a fifth
+   * smaller. */
+  static const int32_t round_sizes[2][5] = {{18, 22, 30, 51, 15}, {15, 18, 24, 40, 13}};
   int d, i;
   memset(&ui, 0, sizeof ui);
   ui.disp = disp;
   ui.w = lv_display_get_horizontal_resolution(disp);
   ui.h = lv_display_get_vertical_resolution(disp);
   if (round_display) {
-    const int32_t side = square_in_circle(ui.w, ui.h);
-    ui.x = (ui.w - side) / 2;
-    ui.y = (ui.h - side) / 2;
-    ui.w = ui.h = side;
+    ui.screen_w = ui.w;
+    ui.screen_h = ui.h;
+    ui.side = ui.w < ui.h ? ui.w : ui.h;
+    round_room(&ui.x, &ui.y, &ui.w, &ui.h);
   }
   static const int32_t list_sizes[SG_UI_LIST_SIZES] = {12, 11, 10, 9, 8, 7, 6};
   for (d = 0; d < 2; d++) {
     for (i = 0; i < 5; i++) {
-      ui.font[d][i] = lv_tiny_ttf_create_data(ttf, ttf_len, px(sizes[d][i]));
+      ui.font[d][i] = lv_tiny_ttf_create_data(ttf, ttf_len, round_display ? round_sizes[d][i] * ui.side / 360 : px(sizes[d][i]));
       if (!ui.font[d][i]) return -1;
     }
     /* The display face at the same sizes; a letter it does not have is the plain face's. */
     for (i = 0; i < 3; i++) {
-      ui.display[d][i] = lv_tiny_ttf_create_data(sg_display_ttf, sg_display_ttf_len, px(sizes[d][i]));
+      ui.display[d][i] = lv_tiny_ttf_create_data(sg_display_ttf, sg_display_ttf_len, round_display ? round_sizes[d][i] * ui.side / 360 : px(sizes[d][i]));
       if (!ui.display[d][i]) return -1;
       ui.display[d][i]->fallback = ui.font[d][i];
     }
@@ -121,7 +167,7 @@ int sg_ui_create(lv_display_t *disp, const void *ttf, size_t ttf_len) {
   }
   ui.root = lv_display_get_screen_active(disp);
   if (round_display) {
-    /* The screen shows what the board draws beneath it; everything of this layer is in the square. */
+    /* The screen shows what the board draws beneath it; everything of this layer is in the circle. */
     lv_obj_t *screen = ui.root;
     lv_obj_remove_style_all(screen);
     lv_obj_set_scrollable(screen, false);
@@ -224,6 +270,7 @@ static void describe(const sg_ui_frame *fr, model *m) {
     m->menu_count = fr->menu->count > SG_UI_MENU_ITEMS ? SG_UI_MENU_ITEMS : fr->menu->count;
     for (i = 0; i < m->menu_count; i++) put(m->menu_items[i], fr->menu->items[i]);
     m->menu_focus = fr->menu->focus;
+    m->menu_pair = round_display && fr->menu->side_by_side; /* a pair row exists on a round display only */
     if (fr->menu->qr) put(m->menu_qr, fr->menu->qr);
     return;
   }
@@ -246,7 +293,7 @@ static void describe(const sg_ui_frame *fr, model *m) {
       break;
     case SG_SCREEN_NO_NETWORK:
       put(m->title, sg_text_of(lang, SG_T_NO_NETWORK));
-      put(m->body[0], sg_text_of(lang, SG_T_NO_NETWORK_HOST_HINT));
+      put(m->body[0], sg_text_of(lang, fr->no_network_hint < SG_T_COUNT && fr->no_network_hint != 0 ? fr->no_network_hint : SG_T_NO_NETWORK_HOST_HINT));
       m->body_dim[0] = 1;
       break;
     case SG_SCREEN_PAIRING: {
@@ -344,7 +391,7 @@ static void describe(const sg_ui_frame *fr, model *m) {
       break;
     case SG_SCREEN_RESET_CONFIRM:
       put(m->title, sg_text_of(lang, SG_T_RESET_TITLE));
-      put(m->body[0], sg_text_of(lang, SG_T_RESET_BODY_HOST));
+      put(m->body[0], sg_text_of(lang, reset_erases_network ? SG_T_RESET_BODY : SG_T_RESET_BODY_HOST));
       m->body_dim[0] = 1;
       put(m->primary, sg_text_of(lang, SG_T_RESET_NO));
       put(m->secondary, sg_text_of(lang, SG_T_RESET_YES));
@@ -532,9 +579,26 @@ static int fits_in(lv_obj_t *obj, const lv_area_t *within, const char **where) {
   return 1;
 }
 
+/* On a round display: whether everything under `obj` stands inside the circle, its four corners on their outer
+ * edges. The root of the screens is the circle itself and is not asked. */
+static int in_round(lv_obj_t *obj, const char **where) {
+  uint32_t i, n = lv_obj_get_child_count(obj);
+  if (obj != ui.root) {
+    lv_area_t a;
+    lv_obj_get_coords(obj, &a);
+    if (!in_circle(a.x1, a.y1) || !in_circle(a.x2 + 1, a.y1) || !in_circle(a.x1, a.y2 + 1) || !in_circle(a.x2 + 1, a.y2 + 1)) {
+      *where = name_of(obj, "an object");
+      return 0;
+    }
+  }
+  for (i = 0; i < n; i++) if (!in_round(lv_obj_get_child(obj, (int32_t)i), where)) return 0;
+  return 1;
+}
+
 static int fits(const char **where) {
   lv_area_t room = {ui.x, ui.y, ui.x + ui.w - 1, ui.y + ui.h - 1};
-  return fits_in(ui.root, &room, where);
+  if (!fits_in(ui.root, &room, where)) return 0;
+  return !round_display || in_round(ui.root, where);
 }
 
 /* Whether every line of a menu that is never broken (and its big line) stands on one line beside the code in `row`:
@@ -553,11 +617,98 @@ static int whole_beside(const model *m, lv_obj_t *row, lv_obj_t *code, const lv_
   return 1;
 }
 
-/* `density` 0: the usual sizes; 1: smaller letters; 2: smaller letters, a smaller code, and a name cut to what fits. */
+/* On a round display the screen is one centred column whose every line is as wide as the circle is where that line
+ * stands: whatever is as wide as the root (a text, a button, a band, a row of buttons) is narrowed to the circle's
+ * width at the end of it farther from the middle. A line made narrower may take more lines and move the others, so
+ * this is done again until nothing changes, at most ROUND_PASSES times; what still does not fit is fits()'s to say. */
+#define ROUND_PASSES 12
+#define ROUND_LINES ((uint32_t)(sizeof ui.round_lines / sizeof ui.round_lines[0]))
+static void round_fit(void) {
+  const int32_t inset = px(6);
+  lv_obj_t **wide = ui.round_lines;
+  uint32_t i, j, count, n = lv_obj_get_child_count(ui.root);
+  int pass;
+  /* The lines are the root's children as wide as the root when they were made. The first call gives them widths of
+   * their own, so they are kept for the build (sg_ui_clean_root forgets them): a later call, after a line has grown
+   * taller or longer, fits every one of them again, not only those made since. */
+  for (i = 0; i < n && ui.round_count < ROUND_LINES; i++) {
+    lv_obj_t *child = lv_obj_get_child(ui.root, (int32_t)i);
+    if (lv_obj_get_style_width(child, 0) != lv_pct(100)) continue;
+    for (j = 0; j < ui.round_count; j++) if (wide[j] == child) break;
+    if (j == ui.round_count) wide[ui.round_count++] = child;
+  }
+  count = ui.round_count;
+  for (pass = 0; pass < ROUND_PASSES; pass++) {
+    int changed = 0;
+    lv_obj_update_layout(ui.root);
+    for (i = 0; i < count; i++) {
+      lv_area_t a;
+      int32_t want;
+      lv_obj_get_coords(wide[i], &a);
+      want = chord(a.y1, a.y2, inset);
+      if (want > lv_obj_get_content_width(ui.root)) want = lv_obj_get_content_width(ui.root);
+      /* A column too tall for the circle would narrow its ends to nothing and grow without end: no line is made
+       * narrower than a third of the circle, and the column is left to fits() to refuse. */
+      if (want < ui.side / 3) want = ui.side / 3;
+      if (lv_obj_get_width(wide[i]) == want) continue;
+      lv_obj_set_width(wide[i], want);
+      changed = 1;
+    }
+    if (!changed) break;
+  }
+  lv_obj_update_layout(ui.root);
+}
+
+/* Room that grows to push what follows it down; a round display's column is centred instead, where the circle is
+ * widest. */
+static void add_gap(lv_obj_t *parent) {
+  lv_obj_t *gap;
+  if (round_display) return;
+  gap = lv_obj_create(parent);
+  plain(gap);
+  lv_obj_set_size(gap, 1, 0);
+  lv_obj_set_flex_grow(gap, 1);
+}
+
+/* The code a phone reads, dark on light with a light border, as a reader expects, whatever the screen's own colours
+ * are: four of its squares on every side. The text this code holds always makes 33 squares a side. */
+static lv_obj_t *qr_code(lv_obj_t *parent, const char *value, int32_t square, int32_t border) {
+  lv_obj_t *code = lv_qrcode_create(parent);
+  lv_obj_set_user_data(code, (void *)(uintptr_t) "qr");
+  lv_qrcode_set_size(code, square * 33);
+  lv_qrcode_set_dark_color(code, lv_color_black());
+  lv_qrcode_set_light_color(code, lv_color_white());
+  lv_qrcode_update(code, value, (uint32_t)strlen(value));
+  lv_obj_set_style_border_color(code, lv_color_white(), 0);
+  lv_obj_set_style_border_width(code, square * border, 0);
+  return code;
+}
+
+/* On a round display the board's warning lines stand under what the screen says, above its buttons, where the circle
+ * is wide enough for them: at its top or bottom edge it is narrower than they are long. They may take two lines, and
+ * on a screen with more on it the smallest letters. */
+static void round_warnings(const model *m, int density) {
+  const lv_font_t *warn = density ? ui.font[1][F_TINY] : ui.font[0][F_SMALL];
+  if (!round_display) return;
+  if (m->banner[0]) text(ui.root, "banner", m->banner, warn, COLOR_WARN);
+  if (m->badge[0]) text(ui.root, "badge", m->badge, warn, COLOR_WARN);
+}
+
+/* The two buttons of `row` as tall as the taller one. */
+static void same_height(lv_obj_t *row) {
+  int32_t tall;
+  lv_obj_update_layout(row);
+  tall = lv_obj_get_height(ui.primary) > lv_obj_get_height(ui.secondary) ? lv_obj_get_height(ui.primary) : lv_obj_get_height(ui.secondary);
+  lv_obj_set_height(ui.primary, tall);
+  lv_obj_set_height(ui.secondary, tall);
+}
+
+/* `density` 0: the usual sizes; 1: smaller letters; 2: smaller letters, a smaller code, and a name cut to what fits;
+ * 3 (a round display only): as 2, with the setup network's code at its smallest. */
 static void build(const model *m, int density) {
   const int d = density ? 1 : 0;
   const lv_font_t *small = ui.font[d][F_SMALL], *body = ui.font[d][F_TEXT], *title = ui.font[d][F_TITLE], *big = ui.font[d][F_BIG];
-  lv_obj_t *root = ui.root, *column, *gap;
+  lv_obj_t *root = ui.root, *column, *item = NULL;
   int i;
   sg_ui_clean_root();
   ui.primary = ui.secondary = NULL;
@@ -569,37 +720,39 @@ static void build(const model *m, int density) {
   /* On a wide display the column stays as wide as on a 4:3 one: a line of 150 letters is not read. */
   if (ui.w > ui.h * 4 / 3) lv_obj_set_style_pad_hor(root, (ui.w - ui.h * 4 / 3) / 2 + px(6), 0);
   lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(root, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(root, px(density ? 2 : 4), 0);
+  lv_obj_set_flex_align(root, round_display ? LV_FLEX_ALIGN_CENTER : LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  /* A round display's column, once its letters are the smaller ones, also stands closer. */
+  lv_obj_set_style_pad_row(root, px(round_display && density >= 2 ? 1 : density ? 2 : 4), 0);
 
-  if (m->banner[0]) line(root, "banner", m->banner, small, COLOR_WARN);
-  if (m->badge[0]) line(root, "badge", m->badge, small, COLOR_WARN);
+  if (!round_display) {
+    if (m->banner[0]) line(root, "banner", m->banner, small, COLOR_WARN);
+    if (m->badge[0]) line(root, "badge", m->badge, small, COLOR_WARN);
+  }
   for (i = 0; i < SG_UI_MENU_ITEMS; i++) ui.items[i] = NULL;
   if (m->is_menu) {
     lv_obj_t *list;
     lv_obj_t *lines = root;
-    if (m->title[0]) text(root, "title", m->title, title, COLOR_TEXT);
-    if (m->menu_qr[0]) {
-      /* The code a phone reads, and beside it the same thing in letters for a person who types it. Dark on light
-       * with a light border, as a reader expects, whatever the screen's own colours are. */
+    /* On a round display a code takes the top of the circle: what the screen is, the code and its lines say. */
+    if (m->title[0] && !(round_display && m->menu_qr[0])) text(root, "title", m->title, title, COLOR_TEXT);
+    if (m->menu_qr[0] && round_display) {
+      /* The code at the top of the circle, its lines under it, as large as a phone reads from further away than the
+       * square's three pixels a square allowed: four pixels to one of its squares on a 360 px circle (as many more as
+       * the circle is larger), in a light border of four squares, or of two (as many readers need) when the lines do
+       * not fit under it otherwise; three pixels only when even that does not fit. */
+      int32_t square = ui.side * (density >= 3 ? 3 : 4) / 360;
+      qr_code(root, m->menu_qr, square > 0 ? square : 1, density >= 2 ? 2 : 4);
+    } else if (m->menu_qr[0]) {
+      /* The code a phone reads, and beside it the same thing in letters for a person who types it. */
       lv_obj_t *row = lv_obj_create(root), *code;
-      /* The code and, around it, the light border a reader needs: four of its squares on every side. The text
-       * this code holds always makes 33 squares a side. */
+      /* The code and, around it, the light border a reader needs. */
       int32_t whole = ui.h * (density >= 2 ? 42 : 52) / 100;
-      int32_t square = whole / 41 > 0 ? whole / 41 : 1, side = square * 33;
+      int32_t square = whole / 41 > 0 ? whole / 41 : 1;
       plain(row);
       lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
       lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
       lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
       lv_obj_set_style_pad_column(row, px(8), 0);
-      code = lv_qrcode_create(row);
-      lv_obj_set_user_data(code, (void *)(uintptr_t) "qr");
-      lv_qrcode_set_size(code, side);
-      lv_qrcode_set_dark_color(code, lv_color_black());
-      lv_qrcode_set_light_color(code, lv_color_white());
-      lv_qrcode_update(code, m->menu_qr, (uint32_t)strlen(m->menu_qr));
-      lv_obj_set_style_border_color(code, lv_color_white(), 0);
-      lv_obj_set_style_border_width(code, square * 4, 0);
+      code = qr_code(row, m->menu_qr, square, 4);
       lines = lv_obj_create(row);
       plain(lines);
       lv_obj_set_height(lines, LV_SIZE_CONTENT);
@@ -616,27 +769,58 @@ static void build(const model *m, int density) {
         lv_obj_set_width(lines, lv_pct(100));
       }
     }
-    for (i = 0; i < SG_UI_MENU_LINES; i++) {
-      if (!m->body[i][0]) continue;
-      /* A secret to be read off the screen is large and never cut; the rest is small print. */
-      text(lines, i == m->menu_big ? "secret" : m->menu_whole & (1u << i) ? "whole" : "body", m->body[i], i == m->menu_big ? title : (density ? small : body),
-           i == m->menu_big ? COLOR_TEXT : COLOR_DIM);
+    int order[SG_UI_MENU_LINES], count = 0;
+    if (round_display && m->menu_qr[0] && m->menu_big >= 0 && m->menu_big < SG_UI_MENU_LINES) {
+      /* Under a code on a round display the big line comes first, then the others, and the first line (what to do)
+       * last. */
+      order[count++] = m->menu_big;
+      for (i = 1; i < SG_UI_MENU_LINES; i++) if (i != m->menu_big) order[count++] = i;
+      if (m->menu_big != 0) order[count++] = 0;
+    } else {
+      for (i = 0; i < SG_UI_MENU_LINES; i++) order[count++] = i;
     }
-    gap = lv_obj_create(root);
-    plain(gap);
-    lv_obj_set_size(gap, 1, 0);
-    lv_obj_set_flex_grow(gap, 1);
-    list = lv_obj_create(root);
-    plain(list);
-    lv_obj_set_user_data(list, (void *)(uintptr_t) "menu");
-    lv_obj_set_size(list, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(list, px(density ? 2 : 3), 0);
+    for (i = 0; i < count; i++) {
+      const int k = order[i];
+      if (!m->body[k][0]) continue;
+      /* A secret to be read off the screen is large and never cut; the rest is small print. */
+      text(lines, k == m->menu_big ? "secret" : m->menu_whole & (1u << k) ? "whole" : "body", m->body[k], k == m->menu_big ? title : (density ? small : body),
+           k == m->menu_big ? COLOR_TEXT : COLOR_DIM);
+    }
+    round_warnings(m, density);
+    add_gap(root);
+    if (round_display && m->menu_pair && m->menu_count == 2) {
+      /* Two choices the menu asks to stand side by side: on one line of the column, the first on the left half of
+       * the circle. Under a code the circle has no room for two lines of choices without making the code smaller than
+       * a phone reads from further away. */
+      list = lv_obj_create(root);
+      plain(list);
+      lv_obj_set_user_data(list, (void *)(uintptr_t) "choices");
+      lv_obj_set_size(list, lv_pct(100), LV_SIZE_CONTENT);
+      lv_obj_set_flex_flow(list, LV_FLEX_FLOW_ROW);
+      lv_obj_set_flex_align(list, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+      lv_obj_set_style_pad_column(list, px(4), 0);
+    } else if (round_display) {
+      /* Each choice a line of the circle's column, as wide as the circle is where it stands. */
+      list = root;
+    } else {
+      list = lv_obj_create(root);
+      plain(list);
+      lv_obj_set_user_data(list, (void *)(uintptr_t) "menu");
+      lv_obj_set_size(list, lv_pct(100), LV_SIZE_CONTENT);
+      lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+      lv_obj_set_style_pad_row(list, px(density ? 2 : 3), 0);
+    }
     for (i = 0; i < m->menu_count; i++) {
-      ui.items[i] = button(list, "choice", m->menu_items[i], density ? small : body, COLOR_BUTTON, i == m->menu_focus);
-      lv_obj_set_width(ui.items[i], lv_pct(100));
+      ui.items[i] = button(list, "choice", m->menu_items[i], density || (round_display && list != root) ? small : body, COLOR_BUTTON, i == m->menu_focus);
+      if (round_display && list != root) {
+        lv_obj_set_width(ui.items[i], 1);
+        lv_obj_set_flex_grow(ui.items[i], 1);
+      } else {
+        lv_obj_set_width(ui.items[i], lv_pct(100));
+      }
       lv_obj_set_style_pad_ver(ui.items[i], px(density ? 3 : 5), 0);
     }
+    if (round_display) round_fit();
     lv_obj_update_layout(root);
     return;
   }
@@ -655,10 +839,7 @@ static void build(const model *m, int density) {
   } else if (m->top[0]) line(root, "top", m->top, body, COLOR_DIM);
 
   /* What the screen says sits in the middle of the room the buttons leave. */
-  gap = lv_obj_create(root);
-  plain(gap);
-  lv_obj_set_size(gap, 1, 0);
-  lv_obj_set_flex_grow(gap, 1);
+  add_gap(root);
   column = root;
   if (m->face != FACE_NONE) face(column, m->face, m->face_color);
   if (m->title[0]) text(column, "title", m->title, m->is_card ? body : title, m->is_card ? COLOR_DIM : COLOR_TEXT);
@@ -698,15 +879,16 @@ static void build(const model *m, int density) {
         lv_obj_update_layout(root);
         fit_item(m, body, lv_obj_get_content_width(root), fitted, sizeof fitted);
       }
-      line(column, i == 0 ? "item" : "more", fitted, body, m->body_dim[i] ? COLOR_DIM : COLOR_TEXT);
+      /* On a round display "N more" stands where the circle narrows: it takes a second line rather than lose its end. */
+      lv_obj_t *made = (round_display && i != 0 ? text : line)(column, i == 0 ? "item" : "more", fitted, body, m->body_dim[i] ? COLOR_DIM : COLOR_TEXT);
+      if (i == 0 && m->item_name[0]) item = made;
     }
-    else text(column, "body", m->body[i], m->body_dim[i] ? (density ? small : body) : ui.font[0][F_TEXT],
+    /* On a round display every line takes the smaller letters when the screen does. */
+    else text(column, "body", m->body[i], m->body_dim[i] ? (density ? small : body) : round_display ? body : ui.font[0][F_TEXT],
               m->body_dim[i] == 2 ? COLOR_WARN : m->body_dim[i] ? COLOR_DIM : COLOR_TEXT);
   }
-  gap = lv_obj_create(root);
-  plain(gap);
-  lv_obj_set_size(gap, 1, 0);
-  lv_obj_set_flex_grow(gap, 1);
+  add_gap(root);
+  round_warnings(m, density);
 
   if (m->primary[0] || m->secondary[0]) {
     lv_obj_t *row = lv_obj_create(root);
@@ -714,17 +896,25 @@ static void build(const model *m, int density) {
     lv_obj_set_user_data(row, (void *)(uintptr_t) "buttons");
     lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_flex_align(row, round_display ? LV_FLEX_ALIGN_SPACE_EVENLY : LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     /* The safe choice is always on the left, and is where the focus starts. */
     if (m->primary[0]) ui.primary = button(row, "primary", m->primary, body, COLOR_BUTTON, !m->focus_secondary);
     if (m->secondary[0]) ui.secondary = button(row, "secondary", m->secondary, body, m->secondary_color, m->focus_secondary);
+    /* Both buttons are as tall as the taller one; on a round display once the row is as wide as it will be. */
+    if (ui.primary && ui.secondary && !round_display) same_height(row);
+  }
+  if (round_display) {
+    round_fit();
     if (ui.primary && ui.secondary) {
-      /* Both buttons are as tall as the taller one. */
-      int32_t tall;
-      lv_obj_update_layout(row);
-      tall = lv_obj_get_height(ui.primary) > lv_obj_get_height(ui.secondary) ? lv_obj_get_height(ui.primary) : lv_obj_get_height(ui.secondary);
-      lv_obj_set_height(ui.primary, tall);
-      lv_obj_set_height(ui.secondary, tall);
+      same_height(lv_obj_get_parent(ui.primary));
+      round_fit();
+    }
+    if (item) {
+      /* The item line as wide as the circle let it be: its name gives way to that width. */
+      char fitted[TEXT_MAX];
+      fit_item(m, body, lv_obj_get_content_width(item), fitted, sizeof fitted);
+      lv_label_set_text(item, fitted);
+      round_fit();
     }
   }
   lv_obj_update_layout(root);
@@ -745,7 +935,8 @@ void sg_ui_draw(const sg_ui_frame *frame) {
   describe(frame, &m);
   if (sg_ui_take(SG_UI_OWNER_SCREENS)) ui.have_shown = 0;
   if (ui.have_shown && memcmp(&m, &ui.shown, sizeof m) == 0) return;
-  for (density = 0; density < 3; density++) {
+  /* A round display has one step more: the code of the setup network at its smallest. */
+  for (density = 0; density < (round_display ? 4 : 3); density++) {
     build(&m, density);
     if (fits(&where)) break;
   }
@@ -819,21 +1010,30 @@ void sg_ui_clean_root(void) {
   lv_obj_t *root = ui.root;
   if (!root) return;
   lv_obj_clean(root);
+  ui.round_count = 0;
   plain(root);
   lv_obj_set_clickable(root, true); /* a pointer device reports where the screen was touched */
   lv_obj_set_style_bg_color(root, lv_color_hex(COLOR_BG), 0);
   if (round_display) {
-    /* The square in the circle, as it is on every build: nothing of a style survives plain(). Transparent, for
-     * whatever the board draws beneath it. */
+    /* Where the root stands for whoever now draws in it, as it is on every build: nothing of a style survives
+     * plain(). Transparent, for whatever the board draws beneath it. For the screens it is the circle itself, and
+     * the frame of a fresh alert a ring along its edge. */
+    round_room(&ui.x, &ui.y, &ui.w, &ui.h);
     lv_obj_set_pos(root, ui.x, ui.y);
     lv_obj_set_size(root, ui.w, ui.h);
     lv_obj_set_style_bg_opa(root, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_radius(root, LV_RADIUS_CIRCLE, 0);
   } else {
     lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
   }
 }
 
 void sg_ui_size(int32_t *w, int32_t *h) {
+  if (round_display) {
+    int32_t x, y;
+    round_room(&x, &y, w, h);
+    return;
+  }
   *w = ui.w;
   *h = ui.h;
 }

@@ -7,13 +7,13 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(SG_BACKEND "headless" CACHE STRING "headless, sdl or drm")
 
-# LVGL, pinned to the commit of release v9.6.0 and to the digest of its archive: what is fetched is checked before it
-# is built, then fixed (boards/common/lvgl/cmake/lvgl-canvas-cache-drop.cmake says what and why). A local checkout can be given with
-# -DSG_LVGL_DIR=...; it must carry the fix, and the build stops when it does not.
+# LVGL, pinned to the commit of release v9.6.0 and to the digest of its archive (boards/common/lvgl/cmake/lvgl-pin.cmake):
+# what is fetched is checked before it is built, then fixed (boards/common/lvgl/cmake/lvgl-canvas-cache-drop.cmake says
+# what and why). A local checkout can be given with -DSG_LVGL_DIR=...; it must carry the fix, and the build stops when
+# it does not.
 # The screen layer every LVGL board shares: the screens, the fonts, LVGL's configuration and its fix.
 set(SG_LVGL_LAYER ${CMAKE_CURRENT_SOURCE_DIR}/../common/lvgl)
-set(SG_LVGL_COMMIT 80ca777e37a2b176770726a02e07a6fb79ef0b39)
-set(SG_LVGL_SHA256 1c10f77b8e5e7776366d56de5645958f3312b3926b71a2a811d819fc0ad0cbaa)
+include(${SG_LVGL_LAYER}/cmake/lvgl-pin.cmake)
 set(LV_BUILD_CONF_PATH ${SG_LVGL_LAYER}/lv_conf.h CACHE PATH "" FORCE)
 set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
 set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -69,7 +69,12 @@ target_include_directories(sg_ui PUBLIC ${SG_LVGL_LAYER}/src src ${ROOT}/boards/
 target_link_libraries(sg_ui PUBLIC sg_core lvgl)
 target_compile_options(sg_ui PRIVATE -Wall -Wextra -Werror -Wshadow)
 
-add_executable(shots tools/shots.c)
+# The round board's own setup screen (boards/dfrobot-dfr1221/main/setup_menu.c) is drawn as that board builds it, and
+# what its loop does when the setup network takes the screen (turn_rule.c) is run on the real flow.
+add_executable(shots tools/shots.c ${ROOT}/boards/dfrobot-dfr1221/main/setup_menu.c ${ROOT}/boards/dfrobot-dfr1221/main/turn_rule.c
+                     ${SG_LVGL_LAYER}/src/press.c)
+target_include_directories(shots PRIVATE ${ROOT}/boards/dfrobot-dfr1221/main ${ROOT}/boards/esp-common/sg_esp
+  ${ROOT}/boards/esp-common/sg_esp/tests/stubs)
 target_link_libraries(shots sg_ui)
 target_compile_options(shots PRIVATE -Wall -Wextra -Werror -Wshadow)
 
@@ -108,6 +113,14 @@ target_compile_options(status_view_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 add_executable(view_leave_test tests/view_leave_test.c)
 target_link_libraries(view_leave_test sg_ui)
 target_compile_options(view_leave_test PRIVATE -Wall -Wextra -Werror -Wshadow)
+
+# On a round display a line that grows after it was fitted is fitted again, and the screen keeps its largest letters.
+# It includes ui.c itself to reach round_fit, so it takes the rest of the screens' layer but not ui.c.
+add_executable(round_fit_test tests/round_fit_test.c ${SG_LVGL_LAYER}/src/view_draw.c src/backend_headless.c ${SG_FONT_C} ${SG_DISPLAY_FONT_C}
+  ${ROOT}/boards/common/sg_strings.c ${ROOT}/boards/common/sg_status_view.c)
+target_include_directories(round_fit_test PRIVATE ${SG_LVGL_LAYER}/src src ${ROOT}/boards/common)
+target_link_libraries(round_fit_test sg_core lvgl)
+target_compile_options(round_fit_test PRIVATE -Wall -Wextra -Werror -Wshadow)
 
 add_executable(press_test tests/press_test.c)
 target_link_libraries(press_test sg_board)

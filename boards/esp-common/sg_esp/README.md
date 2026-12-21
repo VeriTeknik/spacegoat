@@ -15,7 +15,7 @@ A board adds it with `set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../esp
 | `hub_url.cmake` | The hub origin rule, checked when the project is configured |
 | `Kconfig` | The options these files read: the hub origin, the time server, storage and the development options |
 
-It needs the `sg_core` component, which the board provides.
+It needs the `sg_core` component, the core built as an ESP-IDF component, beside it in [`../sg_core`](../sg_core/): the same `EXTRA_COMPONENT_DIRS` line brings both.
 
 ## Tests
 

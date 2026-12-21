@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "ui.h"
+#include "touch_pick.h"
 
 #include <M5Unified.h>
 #include <string.h>
@@ -471,11 +472,12 @@ extern "C" void sg_ui_tone(sg_sound tone) {
 }
 
 namespace {
-struct Button { int x, y, w, h; bool on; };
-Button primary = {0, 0, 0, 0, false}, secondary = {0, 0, 0, 0, false};
+/* `commits`: the button stores, erases or pairs again, and waits out its screen's guard (touch_pick.h). */
+struct Button { int x, y, w, h; bool on; bool commits; };
+Button primary = {0, 0, 0, 0, false, false}, secondary = {0, 0, 0, 0, false, false};
 
 void button(Button &b, int x, int y, int w, int h, const char *label, uint16_t fill, uint16_t ink) {
-  b = {x, y, w, h, true};
+  b = {x, y, w, h, true, false};
   M5.Display.fillRoundRect(x, y, w, h, 6, fill);
   M5.Display.setFont(text_font());
   M5.Display.setTextColor(ink, fill);
@@ -523,6 +525,7 @@ extern "C" void sg_ui_confirm_reset(void) {
   /* "Cancel" covers every button that leads here (the widest ends at x 180); "erase" starts clear of them. */
   button(primary, 10, H - 44, 170, 36, sg_text_of(lang, SG_T_RESET_NO), 0x4208, TFT_WHITE);
   button(secondary, 190, H - 44, 120, 36, sg_text_of(lang, SG_T_RESET_YES), TFT_RED, TFT_WHITE);
+  secondary.commits = true;
   taps_from_us = esp_timer_get_time() + 700000;
 }
 
@@ -562,6 +565,7 @@ extern "C" void sg_ui_company_confirm(const char *company, const char *fingerpri
   /* "Not my company" on the left, where the reset confirmation it leads to has "cancel". */
   button(primary, 10, H - 44, 170, 36, sg_text_of(lang, SG_T_CONFIRM_NO), 0x4208, TFT_WHITE);
   button(secondary, 190, H - 44, 120, 36, sg_text_of(lang, SG_T_CONFIRM_YES), COLOR_CALM, TFT_WHITE);
+  secondary.commits = true;
   taps_from_us = esp_timer_get_time() + 700000;
 }
 
@@ -654,6 +658,7 @@ extern "C" void sg_ui_refused(void) {
   paragraph(sg_text_of(lang, SG_T_REVOKED_BODY), 10, top() + 44, W - 20, text_font(), COLOR_DIM);
   secondary.on = false;
   button(primary, 10, H - 44, 170, 36, sg_text_of(lang, SG_T_REPAIR_BUTTON), 0x4208, TFT_WHITE);
+  primary.commits = true;
   taps_from_us = esp_timer_get_time() + 700000;
 }
 
@@ -663,19 +668,41 @@ static bool held_over = false;
 
 extern "C" void sg_ui_drop_held_touch(void) { held_over = true; }
 
+/* When the press that ends in the next click began (spec/device.md 8.1: what counts is when a press began, not when
+ * it was lifted), and when the one last returned began, in milliseconds since start. */
+static int64_t began_us = 0;
+static bool began_seen = false;
+static uint64_t last_down_ms = 0;
+
+extern "C" uint64_t sg_ui_last_down_ms(void) { return last_down_ms; }
+
 extern "C" sg_touch sg_ui_poll(void) {
   M5.update();
   auto t = M5.Touch.getDetail();
+  if (t.wasPressed()) {
+    began_us = esp_timer_get_time();
+    began_seen = true;
+  }
   if (held_over) {
     /* Its release (a click) or its five seconds (a hold) answer a screen that is not there any more. */
     if (!t.isPressed()) held_over = false;
+    began_seen = false;
     return SG_TOUCH_NONE;
   }
-  if (t.wasHold()) return SG_TOUCH_HOLD;
-  if (t.wasClicked() && esp_timer_get_time() >= taps_from_us) {
-    if (inside(primary, t.x, t.y)) return SG_TOUCH_PRIMARY;
-    if (inside(secondary, t.x, t.y)) return SG_TOUCH_SECONDARY;
-    return SG_TOUCH_TAP;
+  if (t.wasHold()) {
+    began_seen = false;
+    return SG_TOUCH_HOLD;
+  }
+  if (t.wasClicked()) {
+    /* A beginning this loop did not see (it waited in a job meanwhile) is taken as now: never earlier. */
+    int64_t from = began_seen ? began_us : esp_timer_get_time();
+    began_seen = false;
+    /* A press that began before the screen's moment does not reach a button that commits, however late it was
+     * lifted; cancel and "not my company?" take it at once (touch_pick.h). */
+    sg_touch picked = sg_touch_pick(inside(primary, t.x, t.y), primary.commits, inside(secondary, t.x, t.y),
+                                    secondary.commits, from, taps_from_us);
+    if (picked != SG_TOUCH_NONE) last_down_ms = (uint64_t)(from / 1000);
+    return picked;
   }
   return SG_TOUCH_NONE;
 }

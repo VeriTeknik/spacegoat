@@ -65,6 +65,9 @@ void sg_press_queue_shown(sg_press_queue *q, uint64_t now_ms);
 void sg_press_queue_blanked(sg_press_queue *q, uint64_t now_ms);
 /* Something that came down before `floor_ms` and is still held is spent: its release and its hold are nothing. */
 void sg_press_void_before(sg_press *press, uint64_t floor_ms);
+/* Whatever is held now is spent, whenever it came down: for a caller that knows the finger came down before the screen
+ * it is about to draw, where comparing times can tie (a reading and a turn in the same millisecond). */
+void sg_press_spend(sg_press *press);
 /* What an input means on the screen that is up (spec/device.md, section 8.1). `hit`: for a touch, 1 on the primary
  * button, 2 on the secondary, 0 elsewhere. `focus_secondary` is the caller's: moved here, reset by the caller when
  * the screen changes. */
@@ -74,8 +77,41 @@ sg_input sg_press_meaning(sg_raw_kind kind, int has_primary, int has_secondary, 
  * long press of a single button are the next view; a swipe from left to right and the key that moves the focus (Tab,
  * the arrows) the previous one; anything else turns nothing. A single button has no way back. */
 sg_input sg_press_view_input(sg_raw_kind kind);
+/* Whose an input taken this turn is: the board's own screen's (a setup screen, its note) when that screen had the
+ * glass the turn before (`shown_before`) or has it now (`on_now`). One that left the glass this turn (its note ran
+ * out, its session ended) still had it while the finger was down: the input answers nothing on the screen that comes
+ * back (spec/device.md 8.1). 1: the board's own screen's. */
+/* 1 for an input that chooses by the focus (Enter, a long press of the one button): what it chooses is where the focus
+ * is drawn, so it waits while a move of the focus is not on the glass yet. */
+int sg_press_selects_by_focus(sg_raw_kind kind);
+/* 1 when a selection by the focus (sg_press_selects_by_focus) is refused: the focus moved and its frame is not on the
+ * glass yet (`focus_presenting`), or the press began (`down_ms`; 0 not known: `now_ms`) before the moment the last
+ * moved focus was presented (`focus_shown_ms`), or in that same millisecond: a key held, or queued, from when the
+ * glass still showed the focus elsewhere. All three are on one clock, best the presses' own: a press moved to another
+ * clock may land a millisecond off. Any other input, a touch on a button included, is never refused here. */
+int sg_press_focus_refuses(sg_raw_kind kind, int focus_presenting, uint64_t focus_shown_ms, uint64_t down_ms, uint64_t now_ms);
+int sg_press_board_screen_had_it(int shown_before, int on_now);
 /* The device went away while it was held: nothing was pressed. */
 void sg_press_drop(sg_press *press);
+/* Two clocks a loop may have: the one the presses are timed on (on Linux CLOCK_MONOTONIC, which stands still while the
+ * machine sleeps) and its own (CLOCK_BOOTTIME, which counts the sleep). A press's beginning is moved to the loop's
+ * clock by how long ago it began, which is right unless the machine slept in between: then the press would seem to
+ * have begun after the sleep, and the guard of a committing button (spec/device.md 8.1) would count from the wrong
+ * moment. A sleep is seen as the loop's clock running ahead of the presses' by more than SG_PRESS_SLEEP_SLACK_MS. */
+#define SG_PRESS_SLEEP_SLACK_MS 20u
+typedef struct {
+  uint64_t gap_ms;   /* the loop's clock less the presses', at the last turn */
+  uint64_t floor_ms; /* on the presses' clock: a press begun before it began before a sleep, and is not taken */
+  int known;
+} sg_press_clocks;
+/* Once a turn, both clocks read together: 1 when the machine slept since the last turn. Every press begun before
+ * this moment is then not taken (sg_press_clocks_down), the one held through the sleep included. */
+int sg_press_clocks_turn(sg_press_clocks *c, uint64_t loop_ms, uint64_t press_now_ms);
+/* When a press that began at `down_ms` on the presses' clock began on the loop's: `*out`, 0 when it is not known
+ * (`down_ms` 0). It is placed a millisecond early, never later than its own millisecond on the loop's clock: the two
+ * clocks are read in whole milliseconds apart. 0, or -1 when it began before a sleep a turn saw: it is not taken at
+ * all. */
+int sg_press_clocks_down(const sg_press_clocks *c, uint64_t loop_ms, uint64_t press_now_ms, uint64_t down_ms, uint64_t *out);
 /* Where on a screen `size` pixels across a touch is, when the panel reported `raw` in a range that runs from `from`
  * (the screen's first pixel) to `to` (its last). `from` may be the larger of the two: a panel mounted the other
  * way round. What is outside the range is at the edge. */

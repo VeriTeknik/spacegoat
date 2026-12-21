@@ -34,7 +34,7 @@ The device software is published so that anyone can read what it collects, what 
 | `hub/` | The Linux hub agent, in Rust: signs, queues and delivers observations to the hub service. Today it observes a simulated network only; listening on a real network, classifying devices and driving a display are not written yet | AGPL-3.0 |
 | `hub/profiles/` | The planned shape of a per-hardware profile (interface, display, key store, radios); nothing reads profiles yet | AGPL-3.0 |
 | `core/` | Portable C core of a display device: key, request signature, pairing code and fingerprint, the enrollment and status state machines, the screen flow every board follows, and cards. Plain C99 with host tests | AGPL-3.0 (Monocypher under its own licence) |
-| `boards/` | Thin per-board layers around `core/`: the M5Stack CoreS3 firmware (`boards/m5stack-cores3/`) and the Linux display device with its updater (`boards/linux/`) | AGPL-3.0 |
+| `boards/` | Thin per-board layers around `core/`: the M5Stack CoreS3 firmware (`boards/m5stack-cores3/`), the DFRobot DFR1221 firmware with its round screen (`boards/dfrobot-dfr1221/`, development) and the Linux display device with its updater (`boards/linux/`) | AGPL-3.0 |
 | `images/` | The Linux images a display device runs: a verified root in two slots, updated with RAUC, and the emulator test that boots them | AGPL-3.0 |
 | `worker/` | The worker, in Rust: runs a language model on a company's own computer for that company (see [Worker](#worker)) | AGPL-3.0 |
 | `contrib/` | Small programs that send cards from other sources; today model quotas from a [Maylo Quota Dial](https://github.com/ugurozer84/maylo-quota-dial) feed (`contrib/maylo-quota-cards/`) | AGPL-3.0 |

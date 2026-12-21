@@ -2,9 +2,10 @@
 
 | Part | Where | Version | Licence |
 |---|---|---|---|
-| LVGL | fetched when a board is configured (`boards/linux/CMakeLists.txt`): the archive of one commit, checked against its SHA-256 | v9.6.0, commit `80ca777e37a2b176770726a02e07a6fb79ef0b39` | MIT |
+| LVGL | fetched when a board is configured (`boards/linux/CMakeLists.txt`, `boards/dfrobot-dfr1221/components/lvgl/CMakeLists.txt`): the archive of one commit, checked against its SHA-256 (both in `cmake/lvgl-pin.cmake`) | v9.6.0, commit `80ca777e37a2b176770726a02e07a6fb79ef0b39` | MIT |
 | IBM Plex Sans | `fonts/IBMPlexSans.ttf` (`fonts/SHA256SUMS`) | as published by IBM | SIL Open Font License 1.1 (`fonts/OFL.txt`) |
 | Space Grotesk Medium, a subset | `fonts/SpaceGrotesk-Medium-subset.ttf` (`fonts/SHA256SUMS`) | 2.000, `fonts/ttf/static/SpaceGrotesk-Medium.ttf` of the Space Grotesk project, subset as below | SIL Open Font License 1.1 (`fonts/SpaceGrotesk-OFL.txt`) |
+| Maylo Quota Dial, the look of its dial (derived, written again in C with LVGL) | `src/view_draw.c`, the round display's dial: ticks, gauge, seven-segment digits, bars, the row of pills (the full notice is in the file) | `MayloQuotaDial/Dial.h` and `MayloQuotaDial.ino` at commit `3a343806e9a5f0f25efc2dac14e2f3312fd32a8b` | MIT |
 
 LVGL is not vendored: the archive's digest pins its content.
 One line of it is changed after the digest is checked and before it is built: `cmake/lvgl-canvas-cache-drop.cmake` says which and why.
