@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # The ESP32 platform layer every ESP-IDF board shares: storage, network, clock, the HTTPS client, the setup network,
-# the saved network's one value and where the face is drawn. The board's own directory keeps its screen and its loop.
+# the known networks and where the face is drawn. The board's own directory keeps its screen and its loop.
 
 # A development CA is embedded under one fixed name, whatever the file is called. A relative path is read from the
 # project directory (the board's directory), wherever this component lives.
@@ -13,7 +13,7 @@ if(CONFIG_SG_DEV_EXTRA_CA)
 endif()
 
 idf_component_register(
-  SRCS "storage.c" "net.c" "hub_client.c" "setup_ap.c" "face_layout.c" "wifi_pair.c"
+  SRCS "storage.c" "net.c" "hub_client.c" "setup_ap.c" "face_layout.c" "wifi_pair.c" "wifi_list.c" "known_networks.c"
   INCLUDE_DIRS "."
   REQUIRES sg_core
   PRIV_REQUIRES nvs_flash esp_wifi esp_netif esp_event esp_http_client esp_http_server esp-tls mbedtls esp_timer lwip

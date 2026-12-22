@@ -77,7 +77,7 @@ In particular, where the HMAC key's randomness comes from when ESP-IDF generates
 
 | When | What it shows |
 |---|---|
-| No saved network, or the saved one is not found at start | The setup network: its name, password and a QR code; a reset button |
+| No saved network, or none of the saved ones is found at start | The setup network: its name, password and a QR code; a reset button |
 | Joined, not paired | The pairing code (two groups of four), the whole fingerprint, the time left |
 | The hub service is busy, unreachable, not offering pairing, or refuses | The code and fingerprint stay; a line says which, and that it will be tried again |
 | Paired, company not confirmed yet | "This device was paired with", the company's name in full, the fingerprint, "Correct" and "Not my company". Nothing else of the company |
@@ -109,10 +109,10 @@ If the erase fails the device says so and does not restart.
 - There is no software update yet. The partition table already has two application slots for it.
 - An NVS partition that is full, or in a newer format than this firmware reads, is erased at start: the device starts as a new device with a new key, and its old pairing stays on the hub until a member revokes it in the panel. A build with `SG_DEV_KEEP_NVS` stops with a storage fault instead and erases nothing.
 - When the network is changed through the setup form, the bytes of the old password stay in the flash page until the storage recycles it. Reset erases the whole partition and leaves nothing.
-- Reset erases the key on its own first, then the whole partition. A power cut during the partition erase leaves the pages it had not reached: the device starts as a new device with a new key and erases the old pairing values before it makes the key, but the saved network and the language can still be there, and the old bytes stay readable to someone who dumps the flash until those pages are recycled. Reviewed in code, not exercised on a board.
+- Reset erases the key on its own first, then the whole partition. A power cut during the partition erase leaves the pages it had not reached: the device starts as a new device with a new key and erases the old pairing values before it makes the key, but the saved networks and the language can still be there, and the old bytes stay readable to someone who dumps the flash until those pages are recycled. Reviewed in code, not exercised on a board.
 - The setup network does not send DHCP option 114. It was tried: with a plain page address in it an iPhone (iOS 18) did not open the form at all, because that option must name an HTTPS service that answers in a set JSON form (RFC 8908), which a device without a certificate cannot offer. Phones find the form through their own connectivity probe, which is answered at once.
 - `SG_DEV_SETUP_TRACE` is a development option: it writes to the console what a phone asks the setup network for.
-- When the saved network does not answer at start, the device tries it for 45 seconds, waits for it for five more minutes and then opens the setup network for 15 minutes, during which the saved network is not tried. A router that takes longer than five minutes to come back leaves the device offline until that window closes.
+- When no saved network answers at start (the last five joined are kept and tried in turn), the device tries them for 45 seconds, waits for them for five more minutes and then opens the setup network for 15 minutes, during which they are not tried. A router that takes longer than five minutes to come back leaves the device offline until that window closes.
 - The clock comes from plain SNTP. Someone on the network path can set it, and with it defeat the expiry check on the hub's certificate (not its signature or its name).
 - One request to the hub has no overall deadline: each read waits up to 10 seconds, so a path that delays every packet can hold the screen, and the 5-second hold, for longer than that.
 - A setup form body must arrive whole within 10 seconds, but the request line and headers before it have no overall deadline (each read waits up to 5 seconds): a client on the setup network that trickles its headers holds the one server task, and the closing of the setup network waits for it.

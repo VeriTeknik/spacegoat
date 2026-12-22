@@ -18,13 +18,13 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "hub_client.h"
+#include "known_networks.h"
 #include "net.h"
 #include "sdkconfig.h"
 #include "setup_ap.h"
 #include "sg/core.h"
 #include "storage.h"
 #include "ui.h"
-#include "wifi_pair.h"
 
 static const char *TAG = "sg";
 #define JOIN_TIMEOUT_MS 45000u
@@ -98,54 +98,25 @@ static void load_identity(sg_identity *id) {
   sg_wipe(seed, sizeof seed);
 }
 
-/* The saved network, read into `ssid` and `password`. True when there is one. A value that cannot be read stops the
- * device: a password that cannot be read is not an empty password, and the network is never tried as an open one.
- * The name and password are one stored value; firmware before that kept two, and a name whose password was never
- * written (a power cut between the two) is no network: setup opens, the device does not stop. */
-static bool saved_network(char ssid[SG_WIFI_SSID_MAX + 1], char password[SG_WIFI_PASS_MAX + 1]) {
-  uint8_t blob[SG_WIFI_PAIR_MAX + 1];
-  int len = sg_store_get(SG_KEY_WIFI, blob, sizeof blob), name_len, pass_len;
-  bool ok;
-  if (len == SG_STORE_FAULT) halt(SG_T_STORAGE_FAULT);
-  if (len != SG_STORE_ABSENT) {
-    ok = sg_wifi_pair_unpack(blob, (size_t)len, ssid, password);
-    sg_wipe(blob, sizeof blob);
-    if (!ok) halt(SG_T_STORAGE_FAULT);
-    return true;
-  }
-  name_len = sg_store_get(SG_KEY_SSID, ssid, SG_WIFI_SSID_MAX + 1);
-  if (name_len == SG_STORE_FAULT) halt(SG_T_STORAGE_FAULT);
-  if (name_len <= 0) return false;
-  pass_len = sg_store_get(SG_KEY_WIFI_PASS, password, SG_WIFI_PASS_MAX + 1);
-  if (pass_len == SG_STORE_FAULT) halt(SG_T_STORAGE_FAULT);
-  if (pass_len == SG_STORE_ABSENT) {
-    sg_wipe(ssid, SG_WIFI_SSID_MAX + 1);
-    return false;
-  }
-  return true;
-}
-
+/* Joins whichever saved network is found. A value that cannot be read stops the device: a password that cannot be read
+ * is not an empty password, and the network is never tried as an open one. */
 static bool join_saved_network(void) {
-  char ssid[SG_WIFI_SSID_MAX + 1], password[SG_WIFI_PASS_MAX + 1];
   bool joined = false;
-  if (saved_network(ssid, password)) {
-    joined = sg_net_join(ssid, password, JOIN_TIMEOUT_MS);
-  }
+  int saved = sg_known_join(JOIN_TIMEOUT_MS, &joined);
+  if (saved < 0) halt(SG_T_STORAGE_FAULT);
 #if defined(CONFIG_SG_DEV_WIFI_SSID)
-  else if (CONFIG_SG_DEV_WIFI_SSID[0]) {
+  if (saved == 0 && CONFIG_SG_DEV_WIFI_SSID[0]) {
     joined = sg_net_join(CONFIG_SG_DEV_WIFI_SSID, CONFIG_SG_DEV_WIFI_PASSWORD, JOIN_TIMEOUT_MS);
   }
 #endif
-  sg_wipe(ssid, sizeof ssid);
-  sg_wipe(password, sizeof password);
   return joined;
 }
 
 static bool have_saved_network(void) {
-  char ssid[SG_WIFI_SSID_MAX + 1], password[SG_WIFI_PASS_MAX + 1];
-  bool saved = saved_network(ssid, password);
-  sg_wipe(ssid, sizeof ssid);
-  sg_wipe(password, sizeof password);
+  sg_wifi_list list;
+  int saved = sg_known_load(&list);
+  sg_wipe(&list, sizeof list);
+  if (saved < 0) halt(SG_T_STORAGE_FAULT);
   if (saved) return true;
 #if defined(CONFIG_SG_DEV_WIFI_SSID)
   if (CONFIG_SG_DEV_WIFI_SSID[0]) return true;
@@ -227,20 +198,11 @@ static bool run_setup(const char *fingerprint, sg_lang *lang) {
         sg_net_set_setup(false);
         sg_ui_message(SG_T_SETUP_TRYING, SG_T_COUNT);
         if (sg_net_join(entered.ssid, entered.password, 30000)) {
-          /* Saved only now: a network that could not be joined leaves nothing behind. Name and password are one
-           * value, replaced whole or not at all, so a power cut cannot leave half a network. */
-          uint8_t blob[SG_WIFI_PAIR_MAX];
-          size_t blob_len = sg_wifi_pair_pack(entered.ssid, entered.password, blob, sizeof blob);
-          esp_err_t saved = blob_len ? sg_store_set(SG_KEY_WIFI, blob, blob_len) : ESP_FAIL;
-          sg_wipe(blob, sizeof blob);
-          if (saved != ESP_OK || sg_store_set(SG_KEY_LANG, entered.lang, 2) != ESP_OK) {
+          /* Saved only now, beside the ones already known: a network that could not be joined leaves nothing behind. */
+          if (!sg_known_save_joined(entered.ssid, entered.password) || sg_store_set(SG_KEY_LANG, entered.lang, 2) != ESP_OK) {
             sg_wipe(&entered, sizeof entered);
             halt(SG_T_STORAGE_FAULT);
           }
-          /* The earlier firmware's two values go after: the one value above is read first, so a failure here
-           * changes nothing that is read. */
-          (void)sg_store_erase(SG_KEY_SSID);
-          (void)sg_store_erase(SG_KEY_WIFI_PASS);
           *lang = strcmp(entered.lang, "en") == 0 ? SG_LANG_EN : SG_LANG_TR;
           sg_ui_set_lang(*lang);
           joined = true;
@@ -527,6 +489,7 @@ void app_main(void) {
       touch = SG_TOUCH_NONE;
       sg_ui_drop_held_touch();
     }
+    sg_known_keep_order();
     fill_tick(&tick, to_flow_input(touch));
     do_job(&flow, sg_flow_step(&flow, &tick), &id);
     if (screen_blanked) {

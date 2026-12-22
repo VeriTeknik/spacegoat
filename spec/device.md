@@ -82,7 +82,7 @@ A display device has no keyboard.
 To receive the name and password of the network it should join, it opens a network of its own.
 This is the one case in which a SpaceGoat device accepts a connection, and it is bounded as follows:
 
-- It opens only when the device has no saved network, cannot find its saved network when it starts, or a person holds the screen for 5 seconds. It cannot be opened remotely.
+- It opens only when the device has no saved network, cannot find a saved network when it starts, or a person holds the screen for 5 seconds. It cannot be opened remotely.
 - WPA2-PSK. The password is made by the device's random generator, anew each time the network opens, kept nowhere, and shown only on its screen, as text and as a QR code.
 - While it is open the device is joined to no other network: it sends nothing to the hub service and shows no status.
 - It serves one page with one form (network name, password, language), only on the setup network's own address.
@@ -92,6 +92,10 @@ This is the one case in which a SpaceGoat device accepts a connection, and it is
 - Names resolve to the device's own address inside the setup network only, so that a phone opens the form by itself.
 
 On a board whose language is set elsewhere the form has no language field.
+
+A device may keep more than one network, so that it can be carried: joining a new one does not remove the others, and it joins whichever it finds, the last used first.
+The number is bounded; the ESP32 boards keep five, and the one used longest ago makes room.
+The setup network does not open while the device looks for them, except as above.
 
 **On a device that also has a cable.** A Linux display device may be plugged into a wired network. The rules are the same, read for that case:
 
@@ -105,7 +109,7 @@ On a board whose language is set elsewhere the form has no language field.
 
 ## 6. Reset
 
-A person at the device can erase its key, its code and its saved network; it then starts as a new device with a new key.
+A person at the device can erase its key, its code and every saved network; it then starts as a new device with a new key.
 A device that was revoked or changes hands is cleared this way.
 
 ## 7. Status

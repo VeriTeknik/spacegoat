@@ -130,6 +130,13 @@ jobs:
           set -eu
           cc -Wall -Wextra -Werror -I ../esp-common/sg_esp tests/wifi_pair_test.c ../esp-common/sg_esp/wifi_pair.c -o /tmp/wifi_pair_test
           /tmp/wifi_pair_test
+      - name: The device keeps its last five networks and tries them in turn
+        working-directory: boards/esp-common/sg_esp
+        shell: bash
+        run: |
+          set -eu
+          cc -Wall -Wextra -Werror -I tests/stubs -I . -I ../../../core/include tests/wifi_list_test.c wifi_list.c wifi_pair.c known_networks.c -o /tmp/wifi_list_test
+          /tmp/wifi_list_test
       - name: Only a button that commits waits out its screen's guard; cancel is taken at once
         working-directory: boards/m5stack-cores3
         shell: bash
@@ -229,7 +236,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          cc -std=c11 -Wall -Wextra -Werror -I tests/stubs -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs -I ../../core/include -I ../../core/third_party/monocypher tests/setup_net_test.c main/setup_net.c ../esp-common/sg_esp/wifi_pair.c ../../core/src/*.c ../../core/third_party/monocypher/*.c -lm -o /tmp/setup_net_test
+          cc -std=c11 -Wall -Wextra -Werror -I tests/stubs -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs -I ../../core/include -I ../../core/third_party/monocypher tests/setup_net_test.c main/setup_net.c ../esp-common/sg_esp/known_networks.c ../esp-common/sg_esp/wifi_list.c ../esp-common/sg_esp/wifi_pair.c ../../core/src/*.c ../../core/third_party/monocypher/*.c -lm -o /tmp/setup_net_test
           /tmp/setup_net_test
       - name: Build, the product image
         working-directory: boards/dfrobot-dfr1221

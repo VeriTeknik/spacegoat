@@ -28,6 +28,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
+#include "known_networks.h"
 #include "net.h"
 #include "panel.h"
 #include "press.h"
@@ -555,6 +556,8 @@ static void turn(const sg_raw_input *input) {
     draw_halt(&frame);
     return;
   }
+  /* Not while the setup session runs: its task writes the networks too. */
+  if (!setup_on) sg_known_keep_order();
   if (setup_on) {
     /* The setup network has the screen and the finger. Its items close it, ask the reset question, or take a note
      * away; nothing else answers anything. */

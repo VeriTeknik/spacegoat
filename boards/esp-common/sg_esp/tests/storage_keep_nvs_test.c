@@ -104,7 +104,7 @@ int main(void) {
   CHECK(calls.erase_key == 1 && calls.deinit == 1 && calls.erase == 1 && calls.init == 1);
 #endif
 
-  /* A device that starts without a key forgets its last owner: the saved network first (both forms), then the
+  /* A device that starts without a key forgets its last owner: the saved networks first (every form), then the
    * pairing values. With SG_DEV_KEEP_NVS the network stays, and the partition is never erased. */
   reset_calls(ESP_OK);
   CHECK(sg_store_forget_owner() == ESP_OK);
@@ -113,9 +113,10 @@ int main(void) {
   CHECK(calls.erase_key == 3);
   CHECK(strcmp(calls.erased[0], "confirmed") == 0 && strcmp(calls.erased[1], "device_id") == 0 && strcmp(calls.erased[2], "code") == 0);
 #else
-  CHECK(calls.erase_key == 6);
-  CHECK(strcmp(calls.erased[0], "wifi") == 0 && strcmp(calls.erased[1], "ssid") == 0 && strcmp(calls.erased[2], "wifi_pass") == 0);
-  CHECK(strcmp(calls.erased[3], "confirmed") == 0 && strcmp(calls.erased[4], "device_id") == 0 && strcmp(calls.erased[5], "code") == 0);
+  CHECK(calls.erase_key == 7);
+  CHECK(strcmp(calls.erased[0], "wifi_known") == 0 && strcmp(calls.erased[1], "wifi") == 0);
+  CHECK(strcmp(calls.erased[2], "ssid") == 0 && strcmp(calls.erased[3], "wifi_pass") == 0);
+  CHECK(strcmp(calls.erased[4], "confirmed") == 0 && strcmp(calls.erased[5], "device_id") == 0 && strcmp(calls.erased[6], "code") == 0);
 #endif
 
   if (failures) {

@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "known_networks.h"
 #include "net.h"
 #include "sg/core.h"
 #include "storage.h"
@@ -85,52 +86,14 @@ static bool new_password(char out[SG_SETUP_PASS_LEN + 1]) {
   return true;
 }
 
-/* The saved network, as the CoreS3 board reads it: one value, or the earlier firmware's two. 1, 0 or -1 (a fault). */
-static int saved_network(char ssid[SG_WIFI_SSID_MAX + 1], char password[SG_WIFI_PASS_MAX + 1]) {
-  uint8_t blob[SG_WIFI_PAIR_MAX + 1];
-  int len = sg_store_get(SG_KEY_WIFI, blob, sizeof blob), name_len, pass_len;
-  bool ok;
-  if (len == SG_STORE_FAULT) return -1;
-  if (len != SG_STORE_ABSENT) {
-    ok = sg_wifi_pair_unpack(blob, (size_t)len, ssid, password);
-    sg_wipe(blob, sizeof blob);
-    return ok ? 1 : -1;
-  }
-  name_len = sg_store_get(SG_KEY_SSID, ssid, SG_WIFI_SSID_MAX + 1);
-  if (name_len == SG_STORE_FAULT) return -1;
-  if (name_len <= 0) return 0;
-  pass_len = sg_store_get(SG_KEY_WIFI_PASS, password, SG_WIFI_PASS_MAX + 1);
-  if (pass_len == SG_STORE_FAULT) return -1;
-  if (pass_len == SG_STORE_ABSENT) {
-    /* A name whose password was never written is no network. */
-    sg_wipe(ssid, SG_WIFI_SSID_MAX + 1);
-    return 0;
-  }
-  return 1;
-}
-
 int sg_setup_net_join_saved(void) {
-  char ssid[SG_WIFI_SSID_MAX + 1], password[SG_WIFI_PASS_MAX + 1];
-  int saved = saved_network(ssid, password);
-  /* No wait: the network layer retries it, one second doubling to thirty, and the loop sees it come up. */
-  if (saved == 1) (void)sg_net_join(ssid, password, 0);
-  sg_wipe(ssid, sizeof ssid);
-  sg_wipe(password, sizeof password);
-  return saved;
+  /* No wait: the network layer tries the known networks in turn, and the loop sees one come up. */
+  return sg_known_join(0, NULL);
 }
 
-/* A network entered on the form was joined: saved only now, name and password as one value, then the language. */
+/* A network entered on the form was joined: saved only now, beside the ones already known, then the language. */
 static bool save_joined(const sg_setup_result *entered) {
-  uint8_t blob[SG_WIFI_PAIR_MAX];
-  size_t blob_len = sg_wifi_pair_pack(entered->ssid, entered->password, blob, sizeof blob);
-  esp_err_t saved = blob_len ? sg_store_set(SG_KEY_WIFI, blob, blob_len) : ESP_FAIL;
-  sg_wipe(blob, sizeof blob);
-  if (saved != ESP_OK || sg_store_set(SG_KEY_LANG, entered->lang, 2) != ESP_OK) return false;
-  /* The earlier firmware's two values go after: the one value above is read first. Per-key erases in our own
-   * namespace: never the partition. */
-  (void)sg_store_erase(SG_KEY_SSID);
-  (void)sg_store_erase(SG_KEY_WIFI_PASS);
-  return true;
+  return sg_known_save_joined(entered->ssid, entered->password) && sg_store_set(SG_KEY_LANG, entered->lang, 2) == ESP_OK;
 }
 
 /* Internal memory, said before the network opens and after it closed: both from this task, whose own stack is in both

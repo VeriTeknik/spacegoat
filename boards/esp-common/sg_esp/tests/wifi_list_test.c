@@ -1,0 +1,216 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * Host check of the known networks: their order and stored form (../wifi_list.c), whose turn it is to be tried, and how
+ * they are kept in storage (../known_networks.c), with storage and the network layer as stand-ins.
+ * Build: from boards/esp-common/sg_esp,
+ *   cc -Wall -Wextra -Werror -I tests/stubs -I . -I ../../../core/include tests/wifi_list_test.c wifi_list.c wifi_pair.c \
+ *     known_networks.c -o /tmp/wifi_list_test && /tmp/wifi_list_test
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include "known_networks.h"
+#include "net.h"
+#include "storage.h"
+
+static int failures, checks;
+#define CHECK(cond)                                              \
+  do {                                                           \
+    checks++;                                                    \
+    if (!(cond)) {                                               \
+      printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);     \
+      failures++;                                                \
+    }                                                            \
+  } while (0)
+
+/* ---- the stand-ins ---- */
+#define KEYS (SG_KEY_WIFI_KNOWN + 1)
+static struct { int len; uint8_t v[600]; } kept[KEYS]; /* len -1: absent */
+static sg_store_key fault = KEYS, refuse = KEYS;
+static sg_wifi_list given;
+static int given_times, joins;
+static const char *settled;
+
+void sg_wipe(void *p, size_t len) { memset(p, 0, len); }
+int sg_store_get(sg_store_key key, void *out, size_t cap) {
+  memset(out, 0, cap);
+  if (key == fault) return SG_STORE_FAULT;
+  if (kept[key].len < 0) return SG_STORE_ABSENT;
+  if ((size_t)kept[key].len >= cap) return SG_STORE_FAULT;
+  memcpy(out, kept[key].v, (size_t)kept[key].len);
+  return kept[key].len;
+}
+esp_err_t sg_store_set(sg_store_key key, const void *value, size_t len) {
+  if (key == refuse) return ESP_FAIL;
+  kept[key].len = (int)len;
+  memcpy(kept[key].v, value, len);
+  return ESP_OK;
+}
+esp_err_t sg_store_erase(sg_store_key key) {
+  kept[key].len = -1;
+  return ESP_OK;
+}
+bool sg_net_join_known(const sg_wifi_list *list, uint32_t timeout_ms) {
+  joins++;
+  given = *list;
+  return timeout_ms != 0;
+}
+void sg_net_set_known(const sg_wifi_list *list) {
+  given = *list;
+  given_times++;
+}
+bool sg_net_settled_elsewhere(char ssid[SG_WIFI_SSID_MAX + 1]) {
+  if (!settled) return false;
+  snprintf(ssid, SG_WIFI_SSID_MAX + 1, "%s", settled);
+  return true;
+}
+
+static void empty_store(void) {
+  int i;
+  for (i = 0; i < KEYS; i++) kept[i].len = -1;
+  fault = refuse = KEYS;
+  settled = NULL;
+  given_times = joins = 0;
+}
+static void keep_pair(const char *ssid, const char *password) {
+  kept[SG_KEY_WIFI].len = (int)sg_wifi_pair_pack(ssid, password, kept[SG_KEY_WIFI].v, sizeof kept[SG_KEY_WIFI].v);
+}
+static bool order_is(const sg_wifi_list *l, const char *names) {
+  char got[256] = "";
+  int i;
+  for (i = 0; i < l->count; i++) {
+    strcat(got, l->net[i].ssid);
+    strcat(got, " ");
+  }
+  if (strcmp(got, names) != 0) printf("  order: '%s', expected '%s'\n", got, names);
+  return strcmp(got, names) == 0;
+}
+
+static void the_order(void) {
+  sg_wifi_list l;
+  memset(&l, 0, sizeof l);
+  CHECK(sg_wifi_list_put_first(&l, "home", "home-pass"));
+  CHECK(sg_wifi_list_put_first(&l, "levent", "levent-pass"));
+  CHECK(order_is(&l, "levent home "));
+  CHECK(sg_wifi_list_put_first(&l, "home", "new-home-pass"));
+  CHECK(order_is(&l, "home levent ") && strcmp(l.net[0].password, "new-home-pass") == 0);
+  CHECK(sg_wifi_list_put_first(&l, l.net[1].ssid, l.net[1].password)); /* from inside the list */
+  CHECK(order_is(&l, "levent home ") && strcmp(l.net[0].password, "levent-pass") == 0);
+  (void)sg_wifi_list_put_first(&l, "c", "");
+  (void)sg_wifi_list_put_first(&l, "d", "");
+  (void)sg_wifi_list_put_first(&l, "e", "");
+  CHECK(order_is(&l, "e d c levent home "));
+  CHECK(sg_wifi_list_put_first(&l, "f", ""));
+  CHECK(order_is(&l, "f e d c levent ")); /* the least recently used went */
+  CHECK(!sg_wifi_list_put_first(&l, "", "x") && !sg_wifi_list_put_first(&l, "123456789012345678901234567890123", "x"));
+  CHECK(order_is(&l, "f e d c levent "));
+}
+
+static void the_form(void) {
+  sg_wifi_list l, back;
+  uint8_t blob[SG_WIFI_LIST_MAX];
+  char name[33], pass[65];
+  size_t len, cut;
+  int i;
+  memset(&l, 0, sizeof l);
+  for (i = 0; i < SG_WIFI_KNOWN_MAX; i++) { /* the longest there is */
+    memset(name, 'a' + i, 32);
+    name[32] = 0;
+    memset(pass, '0' + i, 64);
+    pass[64] = 0;
+    (void)sg_wifi_list_put_first(&l, name, pass);
+  }
+  len = sg_wifi_list_pack(&l, blob, sizeof blob);
+  CHECK(len == SG_WIFI_LIST_MAX);
+  CHECK(sg_wifi_list_unpack(blob, len, &back) && memcmp(&l, &back, sizeof l) == 0);
+  CHECK(sg_wifi_list_pack(&l, blob, sizeof blob - 1) == 0);
+  /* Cut anywhere, it is either refused or, at the end of a network, a shorter list: never half a network. */
+  for (cut = 0; cut < len; cut++) {
+    bool ok = sg_wifi_list_unpack(blob, cut, &back);
+    CHECK(ok == (cut != 0 && (cut - 1) % (1 + SG_WIFI_PAIR_MAX) == 0) && (ok || back.count == 0));
+  }
+  blob[0] = 2;
+  CHECK(!sg_wifi_list_unpack(blob, len, &back) && back.count == 0);
+}
+
+static void the_turns(void) {
+  sg_wifi_turn t;
+  int i;
+  static const uint32_t alone[] = {1000, 2000, 4000, 8000, 16000, 30000, 30000};
+  sg_wifi_turn_start(&t, 1);
+  for (i = 0; i < 7; i++) CHECK(sg_wifi_turn_lost(&t, false) == alone[i] && t.index == 0);
+  /* Away from home: every known one is tried within a round, then a longer pause. */
+  sg_wifi_turn_start(&t, 3);
+  CHECK(sg_wifi_turn_lost(&t, false) == 1000 && t.index == 1);
+  CHECK(sg_wifi_turn_lost(&t, false) == 1000 && t.index == 2);
+  CHECK(sg_wifi_turn_lost(&t, false) == 1000 && t.index == 0);
+  for (i = 0; i < 2; i++) CHECK(sg_wifi_turn_lost(&t, false) == 1000);
+  CHECK(sg_wifi_turn_lost(&t, false) == 2000 && t.index == 0);
+  /* The network it was on went away: itself once more, then the others. */
+  t.index = 2;
+  CHECK(sg_wifi_turn_lost(&t, true) == 1000 && t.index == 2);
+  CHECK(sg_wifi_turn_lost(&t, false) == 1000 && t.index == 0);
+}
+
+static void the_store(void) {
+  sg_wifi_list l;
+  bool joined = true;
+  empty_store();
+  CHECK(sg_known_load(&l) == 0 && l.count == 0);
+  CHECK(sg_known_join(1000, &joined) == 0 && !joined && joins == 0);
+
+  /* A device from before this list: its network stays when another is added. */
+  keep_pair("home", "home-pass");
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "home "));
+  CHECK(sg_known_save_joined("levent", "levent-pass"));
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "levent home ") && strcmp(l.net[1].password, "home-pass") == 0);
+  CHECK(given_times == 1 && order_is(&given, "levent home "));
+  CHECK(sg_known_join(1000, &joined) == 1 && joined && order_is(&given, "levent home "));
+
+  /* Back home: it becomes the first, also for a firmware that reads only the one value. */
+  settled = "home";
+  sg_known_keep_order();
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "home levent ") && order_is(&given, "home levent "));
+  CHECK(memcmp(kept[SG_KEY_WIFI].v + 1, "home", 4) == 0);
+  settled = NULL;
+  given_times = 0;
+  sg_known_keep_order();
+  CHECK(given_times == 0);
+
+  /* An earlier firmware saved another one meanwhile: it is the first, the others stay. */
+  keep_pair("office", "office-pass");
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office home levent "));
+  /* A power cut after the list was written and before the last used one was. */
+  refuse = SG_KEY_WIFI;
+  CHECK(!sg_known_save_joined("cafe", ""));
+  refuse = KEYS;
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office cafe home levent "));
+
+  /* A list that cannot be read costs the others, not the network in use; the network in use is still a fault. */
+  fault = SG_KEY_WIFI_KNOWN;
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office "));
+  fault = KEYS;
+  kept[SG_KEY_WIFI_KNOWN].v[0] = 9;
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office "));
+  fault = SG_KEY_WIFI;
+  CHECK(sg_known_load(&l) == -1 && l.count == 0);
+
+  /* The earliest firmware's two values, and a name whose password was never written. */
+  empty_store();
+  (void)sg_store_set(SG_KEY_SSID, "old", 3);
+  CHECK(sg_known_load(&l) == 0);
+  (void)sg_store_set(SG_KEY_WIFI_PASS, "old-pass", 8);
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "old ") && strcmp(l.net[0].password, "old-pass") == 0);
+  CHECK(sg_known_save_joined("new", "new-pass"));
+  CHECK(kept[SG_KEY_SSID].len < 0 && kept[SG_KEY_WIFI_PASS].len < 0);
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "new old "));
+}
+
+int main(void) {
+  the_order();
+  the_form();
+  the_turns();
+  the_store();
+  printf("wifi_list_test: %d checks, %d failures\n", checks, failures);
+  return failures ? 1 : 0;
+}
