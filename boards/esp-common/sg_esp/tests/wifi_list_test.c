@@ -223,10 +223,20 @@ static void the_store(void) {
   CHECK(sg_known_join(1000, &joined) == 1 && strcmp(given.net[0].password, "hotel-pass") == 0);
   CHECK(sg_known_save_joined("hotel", "new-pass") && sg_known_load(&l) == 1 && strcmp(l.net[0].password, "new-pass") == 0);
 
-  /* The mark was not brought up to date after the copy was replaced: the next start does it, once. */
+  /* The mark was not brought up to date after the copy was replaced: the loop does it, or the next start, once. */
   CHECK(sg_known_save_joined("hotel", "hotel-pass"));
   refuse_from = writes + 2;
   CHECK(sg_known_save_joined("hotel", "new-pass") && copy_is("hotel", "new-pass"));
+  refuse_from = 0;
+  writes = 0;
+  sg_known_keep_order();
+  CHECK(writes == 2);
+  uptime += 30;
+  sg_known_keep_order();
+  CHECK(writes == 2);
+  CHECK(sg_known_save_joined("hotel", "hotel-pass"));
+  refuse_from = writes + 2;
+  CHECK(sg_known_save_joined("hotel", "new-pass"));
   refuse_from = 0;
   writes = 0;
   CHECK(sg_known_join(1000, &joined) == 1 && writes == 2);

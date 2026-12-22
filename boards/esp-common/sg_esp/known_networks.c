@@ -117,12 +117,16 @@ static int gather(stored *st) {
   return st->list.count > 0 ? 1 : st->whole && last == 0 ? 0 : -1;
 }
 
+/* The list has the mark of the copy before the one that stands now: written again from the loop. */
+static bool mark_behind;
+
 /* The list is what counts: one write, whole or not at all. The copy of its first is for an earlier firmware; one that
  * could not be written is known by the mark in the list. */
 static bool save(const stored *st) {
   uint8_t blob[HEAD_LEN + SG_WIFI_LIST_MAX], pair[SG_WIFI_PAIR_MAX], first[MARK_LEN];
   size_t len = sg_wifi_list_pack(&st->list, blob + HEAD_LEN, sizeof blob - HEAD_LEN), pair_len;
   bool ok = len != 0 && owner(blob) == 1;
+  mark_behind = false;
   memcpy(blob + OWNER_LEN, st->copy, MARK_LEN);
   ok = ok && sg_store_set(SG_KEY_WIFI_KNOWN, blob, HEAD_LEN + len) == ESP_OK;
   if (!ok) {
@@ -134,7 +138,7 @@ static bool save(const stored *st) {
       mark_of(st->list.net[0].ssid, st->list.net[0].password, first);
       if (memcmp(first, st->copy, MARK_LEN) != 0) {
         memcpy(blob + OWNER_LEN, first, MARK_LEN);
-        (void)sg_store_set(SG_KEY_WIFI_KNOWN, blob, HEAD_LEN + len);
+        mark_behind = sg_store_set(SG_KEY_WIFI_KNOWN, blob, HEAD_LEN + len) != ESP_OK;
       }
       /* The earliest firmware's two values go after. Per-key erases in our own namespace: never the partition. */
       (void)sg_store_erase(SG_KEY_SSID);
@@ -180,7 +184,7 @@ int sg_known_join(uint32_t timeout_ms, bool *joined) {
   incomplete = !st.whole;
   /* Into the list now: another one saved by an earlier firmware would take its place there. */
   unsaved = known == 1 && st.whole && st.to_save && !save(&st);
-  read_again_s = incomplete || unsaved ? sg_uptime_s() + READ_AGAIN_S : 0;
+  read_again_s = incomplete || unsaved || mark_behind ? sg_uptime_s() + READ_AGAIN_S : 0;
   up = known == 1 && sg_net_join_known(&st.list, timeout_ms);
   if (joined) *joined = up;
   sg_wipe(&st, sizeof st);
@@ -192,7 +196,7 @@ void sg_known_keep_order(void) {
   char ssid[SG_WIFI_SSID_MAX + 1];
   bool settled = sg_net_settled_elsewhere(ssid), moved = false;
   uint8_t i;
-  if ((!incomplete && !unsaved && !settled) || sg_uptime_s() < read_again_s) return;
+  if ((!incomplete && !unsaved && !mark_behind && !settled) || sg_uptime_s() < read_again_s) return;
   if (gather(&st) != 1 || !st.whole) {
     /* What the network layer has stays as it is. */
     read_again_s = sg_uptime_s() + READ_AGAIN_S;
