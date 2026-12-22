@@ -31,6 +31,8 @@ typedef struct {
   ask_kind kind;
   const sg_wifi_list *list; /* the caller's, until it is answered */
   sg_net_mode_t next;
+  bool we_left;                   /* DROPPED: the driver's reason is that the device left */
+  char ssid[SG_WIFI_SSID_MAX + 1]; /* DROPPED: the network it speaks of; empty when it does not say */
 } ask_t;
 
 static EventGroupHandle_t events; /* GOT_IP: exactly while seek.phase is UP */
@@ -127,6 +129,10 @@ static void take_known(const sg_wifi_list *list) {
   seek.turn.tried = 0;
 }
 
+static bool not_this_one(const ask_t *ask) {
+  return ask->we_left || (ask->ssid[0] && seek.turn.index < known.count && strcmp(ask->ssid, known.net[seek.turn.index].ssid) != 0);
+}
+
 static void station_task(void *arg) {
   (void)arg;
   for (;;) {
@@ -136,13 +142,11 @@ static void station_task(void *arg) {
     (void)xQueueReceive(asks, &ask, wait == UINT32_MAX ? portMAX_DELAY : pdMS_TO_TICKS(wait) + 1);
     switch (ask.kind) {
       case ASK_LOOK: break;
-      case ASK_DROPPED: act(sg_seek_dropped(&seek, now_ms())); break;
+      case ASK_DROPPED: act(sg_seek_dropped(&seek, now_ms(), not_this_one(&ask))); break;
       case ASK_JOIN: take_join(ask.list); break;
       case ASK_KNOWN: take_known(ask.list); break;
       case ASK_LEAVE:
-        (void)sg_seek_end(&seek, linked());
-        /* The setup network scans the air next, which the driver refuses while it is still joining. */
-        for (int i = 0; i < 5 && esp_wifi_disconnect() != ESP_OK; i++) vTaskDelay(pdMS_TO_TICKS(50));
+        act(sg_seek_end(&seek, linked()));
         sg_wipe(&known, sizeof known);
         mode = ask.next;
         break;
@@ -165,9 +169,12 @@ static void put(ask_t ask) {
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
   ask_t ask = {.kind = ASK_LOOK};
   (void)arg;
-  (void)data;
-  if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) ask.kind = ASK_DROPPED;
-  else if (base == WIFI_EVENT && id != WIFI_EVENT_STA_CONNECTED) return;
+  if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+    const wifi_event_sta_disconnected_t *said = data;
+    ask.kind = ASK_DROPPED;
+    ask.we_left = said->reason == WIFI_REASON_ASSOC_LEAVE;
+    if (said->ssid_len <= SG_WIFI_SSID_MAX) memcpy(ask.ssid, said->ssid, said->ssid_len);
+  } else if (base == WIFI_EVENT && id != WIFI_EVENT_STA_CONNECTED) return;
   (void)xQueueSend(asks, &ask, 0);
 }
 

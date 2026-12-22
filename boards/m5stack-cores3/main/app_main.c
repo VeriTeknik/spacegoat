@@ -446,6 +446,7 @@ void app_main(void) {
       bool asked = false;
       while (!sg_net_connected() && !asked && sg_uptime_s() < until) {
         asked = sg_ui_poll() == SG_TOUCH_HOLD;
+        sg_known_keep_order();
         vTaskDelay(pdMS_TO_TICKS(100));
       }
       if (sg_net_connected()) break;

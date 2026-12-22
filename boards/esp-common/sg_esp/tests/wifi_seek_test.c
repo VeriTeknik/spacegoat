@@ -37,10 +37,10 @@ static void single_events(void) {
 
   /* The network goes away while its address was on the way: the late address changes nothing, and the search goes on. */
   s = up_on_first(2);
-  CHECK(sg_seek_dropped(&s, 1000) == SG_SEEK_NOTHING && s.phase == SG_SEEK_PAUSE);
+  CHECK(sg_seek_dropped(&s, 1000, false) == SG_SEEK_NOTHING && s.phase == SG_SEEK_PAUSE);
   CHECK(sg_seek_look(&s, 1001, false, false) == SG_SEEK_NOTHING && s.phase == SG_SEEK_PAUSE && sg_seek_wait_ms(&s, 1001) == 999);
   CHECK(sg_seek_look(&s, 2000, false, false) == SG_SEEK_CONNECT && s.turn.index == 0); /* itself once more */
-  CHECK(sg_seek_dropped(&s, 2100) == SG_SEEK_NOTHING);
+  CHECK(sg_seek_dropped(&s, 2100, false) == SG_SEEK_NOTHING);
   CHECK(sg_seek_look(&s, 3100, false, false) == SG_SEEK_CONNECT && s.turn.index == 1);
 
   /* It went away and nobody said so. */
@@ -55,7 +55,7 @@ static void single_events(void) {
   CHECK(sg_seek_look(&s, 25000, true, false) == SG_SEEK_DISCONNECT && s.phase == SG_SEEK_LEAVING && s.turn.index == 1);
   CHECK(sg_seek_look(&s, 26000, true, false) == SG_SEEK_NOTHING);
   CHECK(sg_seek_look(&s, 27000, true, false) == SG_SEEK_DISCONNECT && s.phase == SG_SEEK_LEAVING);
-  CHECK(sg_seek_dropped(&s, 27100) == SG_SEEK_NOTHING && s.phase == SG_SEEK_PAUSE);
+  CHECK(sg_seek_dropped(&s, 27100, false) == SG_SEEK_NOTHING && s.phase == SG_SEEK_PAUSE);
   CHECK(sg_seek_look(&s, 28100, false, false) == SG_SEEK_CONNECT && s.turn.index == 1);
   /* It comes back in time. */
   s = up_on_first(2);
@@ -71,7 +71,7 @@ static void single_events(void) {
   s = up_on_first(1);
   CHECK(sg_seek_begin(&s, 3, 1000, true) == SG_SEEK_DISCONNECT && s.phase == SG_SEEK_LEAVING);
   CHECK(sg_seek_look(&s, 1001, true, true) == SG_SEEK_NOTHING && s.phase == SG_SEEK_LEAVING);
-  CHECK(sg_seek_dropped(&s, 1050) == SG_SEEK_CONNECT && s.turn.index == 0 && s.turn.tried == 0);
+  CHECK(sg_seek_dropped(&s, 1050, false) == SG_SEEK_CONNECT && s.turn.index == 0 && s.turn.tried == 0);
   /* The same after a leave whose end was not said yet; without one, at once. */
   s = up_on_first(1);
   CHECK(sg_seek_end(&s, true) == SG_SEEK_DISCONNECT && s.phase == SG_SEEK_IDLE);
@@ -79,31 +79,38 @@ static void single_events(void) {
   CHECK(sg_seek_look(&s, 3000, false, false) == SG_SEEK_CONNECT && s.turn.index == 0); /* never said */
   s = up_on_first(1);
   (void)sg_seek_end(&s, true);
-  CHECK(sg_seek_dropped(&s, 900) == SG_SEEK_NOTHING && s.phase == SG_SEEK_IDLE);
+  CHECK(sg_seek_dropped(&s, 900, false) == SG_SEEK_NOTHING && s.phase == SG_SEEK_IDLE);
   CHECK(sg_seek_begin(&s, 2, 1000, false) == SG_SEEK_CONNECT);
 
-  /* It is said after all, while the next one is being joined: not that one's failure. A second word is. */
+  /* The word about a network before may come at any time later: it ends nothing of this one, on the way to it, without
+   * an address or with one. This one's own failure does, however the leave before went. */
   s = up_on_first(1);
   (void)sg_seek_end(&s, true);
   (void)sg_seek_begin(&s, 3, 1000, false);
   (void)sg_seek_look(&s, 3000, false, false);
-  CHECK(sg_seek_dropped(&s, 3100) == SG_SEEK_NOTHING && s.phase == SG_SEEK_JOINING && s.turn.index == 0);
-  CHECK(sg_seek_look(&s, 3500, true, true) == SG_SEEK_NOTHING && s.phase == SG_SEEK_UP && s.turn.index == 0);
+  CHECK(sg_seek_dropped(&s, 3100, true) == SG_SEEK_NOTHING && s.phase == SG_SEEK_JOINING && s.turn.index == 0);
+  (void)sg_seek_look(&s, 3500, true, false);
+  CHECK(sg_seek_dropped(&s, 3600, true) == SG_SEEK_NOTHING && s.phase == SG_SEEK_NO_ADDRESS);
+  CHECK(sg_seek_look(&s, 3700, true, true) == SG_SEEK_NOTHING && s.phase == SG_SEEK_UP && s.turn.index == 0);
+  CHECK(sg_seek_dropped(&s, 3800, true) == SG_SEEK_NOTHING && s.phase == SG_SEEK_UP);
   (void)sg_seek_begin(&s, 3, 4000, true);
   (void)sg_seek_look(&s, 6000, false, false);
-  (void)sg_seek_dropped(&s, 6100);
-  CHECK(sg_seek_dropped(&s, 6200) == SG_SEEK_NOTHING && s.phase == SG_SEEK_PAUSE && s.turn.index == 1);
+  CHECK(sg_seek_dropped(&s, 6100, false) == SG_SEEK_NOTHING && s.phase == SG_SEEK_PAUSE && s.turn.index == 1);
+  /* It was this one after all: the look finds it gone. */
+  s = up_on_first(2);
+  (void)sg_seek_dropped(&s, 300, true);
+  CHECK(sg_seek_look(&s, 300, false, false) == SG_SEEK_NOTHING && s.phase == SG_SEEK_PAUSE);
 
   /* The pauses of the attempts before an address do not count after it, however it was lost. */
   memset(&s, 0, sizeof s);
   (void)sg_seek_begin(&s, 1, 0, false);
-  (void)sg_seek_dropped(&s, 100);
+  (void)sg_seek_dropped(&s, 100, false);
   (void)sg_seek_look(&s, 1100, false, false);
-  (void)sg_seek_dropped(&s, 1200);
+  (void)sg_seek_dropped(&s, 1200, false);
   (void)sg_seek_look(&s, 3200, false, false);
   (void)sg_seek_look(&s, 3300, true, true);
   (void)sg_seek_look(&s, 9000, true, false);
-  (void)sg_seek_dropped(&s, 9100);
+  (void)sg_seek_dropped(&s, 9100, false);
   CHECK(s.phase == SG_SEEK_PAUSE && sg_seek_wait_ms(&s, 9100) == 1000);
 
   /* The driver does not take a network: the same one again, then the next. */
@@ -133,11 +140,16 @@ typedef struct {
   uint64_t answer_ms;   /* when the attempt ends */
   uint64_t address_ms;  /* when the address comes */
   uint64_t event_ms;    /* when "dropped" is said; 0: nothing to say */
+  bool left;            /* it is about a network the device left */
+  int about;            /* the network it is about */
   bool there[SG_WIFI_KNOWN_MAX], gives[SG_WIFI_KNOWN_MAX];
 } driver;
 
-static void say_dropped(driver *d, uint64_t now) {
-  if (roll(4) != 0) d->event_ms = now + 1 + roll(4000); /* one in four is lost */
+static void say_dropped(driver *d, uint64_t now, bool left, int about) {
+  if (roll(4) == 0) return; /* one in four is lost */
+  d->event_ms = now + 1 + roll(4000);
+  d->left = left;
+  d->about = about;
 }
 
 static void run(sg_wifi_seek *s, driver *d, uint64_t *now, uint64_t ms) {
@@ -146,8 +158,8 @@ static void run(sg_wifi_seek *s, driver *d, uint64_t *now, uint64_t ms) {
     sg_seek_act a = SG_SEEK_NOTHING;
     bool due = *now >= look;
     if (d->on >= 0 && !d->there[d->on]) {
+      say_dropped(d, *now, false, d->on);
       d->on = -1;
-      say_dropped(d, *now);
     }
     if (d->trying >= 0 && *now >= d->answer_ms) {
       if (d->there[d->trying]) {
@@ -155,13 +167,13 @@ static void run(sg_wifi_seek *s, driver *d, uint64_t *now, uint64_t ms) {
         d->address_ms = *now + 500;
         due = due || roll(4) != 0;
       } else {
-        say_dropped(d, *now);
+        say_dropped(d, *now, false, d->trying);
       }
       d->trying = -1;
     }
     if (d->event_ms && *now >= d->event_ms) {
       d->event_ms = 0;
-      a = sg_seek_dropped(s, *now);
+      a = sg_seek_dropped(s, *now, d->left || d->about != s->turn.index);
       due = true;
     } else if (due) {
       a = sg_seek_look(s, *now, d->on >= 0, d->on >= 0 && d->gives[d->on] && *now >= d->address_ms);
@@ -175,7 +187,7 @@ static void run(sg_wifi_seek *s, driver *d, uint64_t *now, uint64_t ms) {
       }
     }
     if (a == SG_SEEK_DISCONNECT && roll(3) != 0) { /* one in three is not taken */
-      if (d->on >= 0 || d->trying >= 0) say_dropped(d, *now);
+      if (d->on >= 0 || d->trying >= 0) say_dropped(d, *now, true, d->on >= 0 ? d->on : d->trying);
       d->on = d->trying = -1;
     }
     if (due) look = *now + sg_seek_wait_ms(s, *now);

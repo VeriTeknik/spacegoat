@@ -10,7 +10,9 @@
 
 static const char *TAG = "sg_known";
 
-/* The network used last: one value, or the two of the earliest firmware. 1, 0 or -1 (a fault). */
+/* The network used last: one value, or the two of the earliest firmware. 1, 0 (none), -1 (a fault) or UNUSABLE (there,
+ * and not what any firmware writes). */
+#define UNUSABLE (-2)
 static int last_used(char ssid[SG_WIFI_SSID_MAX + 1], char password[SG_WIFI_PASS_MAX + 1]) {
   uint8_t blob[SG_WIFI_PAIR_MAX + 1];
   int len = sg_store_get(SG_KEY_WIFI, blob, sizeof blob), name_len, pass_len;
@@ -19,7 +21,7 @@ static int last_used(char ssid[SG_WIFI_SSID_MAX + 1], char password[SG_WIFI_PASS
   if (len != SG_STORE_ABSENT) {
     ok = sg_wifi_pair_unpack(blob, (size_t)len, ssid, password);
     sg_wipe(blob, sizeof blob);
-    return ok ? 1 : -1;
+    return ok ? 1 : UNUSABLE;
   }
   name_len = sg_store_get(SG_KEY_SSID, ssid, SG_WIFI_SSID_MAX + 1);
   if (name_len == SG_STORE_FAULT) return -1;
@@ -28,6 +30,19 @@ static int last_used(char ssid[SG_WIFI_SSID_MAX + 1], char password[SG_WIFI_PASS
   if (pass_len == SG_STORE_FAULT) return -1;
   /* A name whose password was never written (a power cut between the two) is no network. */
   return pass_len == SG_STORE_ABSENT ? 0 : 1;
+}
+
+#define MARK_LEN 8
+/* Tells one network with its password from another; zeros: none. */
+static void mark_of(const char *ssid, const char *password, uint8_t out[MARK_LEN]) {
+  uint8_t blob[SG_WIFI_PAIR_MAX], digest[32];
+  size_t len = sg_wifi_pair_pack(ssid, password, blob, sizeof blob);
+  memset(out, 0, MARK_LEN);
+  if (len != 0) {
+    sg_sha256(blob, len, digest);
+    memcpy(out, digest, MARK_LEN);
+  }
+  sg_wipe(blob, sizeof blob);
 }
 
 /* The list belongs to the device's key: a part of the key's digest is stored before it. A reset cut short under an
@@ -48,66 +63,69 @@ static int owner(uint8_t out[OWNER_LEN]) {
   return len == 32 ? 1 : len == SG_STORE_ABSENT ? 0 : -1;
 }
 
-/* The stored list, empty when there is none or it is not this device's. False when it could not be read (a fault): it
- * may still be whole, so nothing is written over it. */
-static bool read_list(sg_wifi_list *out) {
-  uint8_t blob[OWNER_LEN + SG_WIFI_LIST_MAX + 1], mine[OWNER_LEN];
-  int len = sg_store_get(SG_KEY_WIFI_KNOWN, blob, sizeof blob), key;
-  bool ok = true;
+typedef struct {
+  sg_wifi_list list;       /* the last used first */
+  uint8_t copy[MARK_LEN];  /* the mark of what SG_KEY_WIFI holds now */
+  bool whole;              /* everything stored was read: nothing is written before that */
+  bool taken_over;         /* the first one was saved by an earlier firmware, and is not in the stored list yet */
+} stored;
+
+#define HEAD_LEN (OWNER_LEN + MARK_LEN)
+
+/* The stored list, empty when there is none or it is not this device's: 1, 0 or -1 (a fault). `before`: the mark of the
+ * copy that stood in SG_KEY_WIFI when the list was written. */
+static int read_list(sg_wifi_list *out, uint8_t before[MARK_LEN]) {
+  uint8_t blob[HEAD_LEN + SG_WIFI_LIST_MAX + 1], mine[OWNER_LEN];
+  int len = sg_store_get(SG_KEY_WIFI_KNOWN, blob, sizeof blob), key, got = 0;
   memset(out, 0, sizeof *out);
-  if (len == SG_STORE_ABSENT) return true;
+  if (len == SG_STORE_ABSENT) return 0;
   key = len < 0 ? -1 : owner(mine);
-  if (key < 0) ok = false;
-  else if (key == 0 || len < OWNER_LEN || memcmp(blob, mine, OWNER_LEN) != 0 ||
-           !sg_wifi_list_unpack(blob + OWNER_LEN, (size_t)len - OWNER_LEN, out)) {
-    ESP_LOGW(TAG, "the stored list of networks is not one of this device; only the last used one is known");
-  }
+  if (key < 0) got = -1;
+  else if (key == 1 && len > HEAD_LEN && memcmp(blob, mine, OWNER_LEN) == 0 &&
+           sg_wifi_list_unpack(blob + HEAD_LEN, (size_t)len - HEAD_LEN, out)) got = 1;
+  else ESP_LOGW(TAG, "the stored list of networks is not one of this device; only the last used one is known");
+  if (got == 1) memcpy(before, blob + OWNER_LEN, MARK_LEN);
   sg_wipe(blob, sizeof blob);
-  return ok;
+  return got;
 }
 
-/* Every network known, the last used first. `whole`: the stored list was read, or there is none. Returns last_used(). */
-static int gather(sg_wifi_list *out, bool *whole) {
+/* 1: there is at least one, 0: none, -1: none that could be read, and something is there. */
+static int gather(stored *st) {
   char ssid[SG_WIFI_SSID_MAX + 1] = "", password[SG_WIFI_PASS_MAX + 1] = "";
-  int last;
-  *whole = read_list(out);
+  uint8_t before[MARK_LEN], first[MARK_LEN];
+  int kept, last;
+  memset(st, 0, sizeof *st);
+  kept = read_list(&st->list, before);
   last = last_used(ssid, password);
-  if (last == 1 && !sg_wifi_list_put_first(out, ssid, password)) last = -1;
+  st->whole = kept >= 0 && last != -1;
+  if (last == 1) {
+    mark_of(ssid, password, st->copy);
+    /* Ours: the copy of the list's first, or the one before it, whose replacing was cut short. Any other was saved by
+     * an earlier firmware since. */
+    if (kept == 1) mark_of(st->list.net[0].ssid, st->list.net[0].password, first);
+    if (kept != 1 || (memcmp(st->copy, before, MARK_LEN) != 0 && memcmp(st->copy, first, MARK_LEN) != 0)) {
+      if (sg_wifi_list_put_first(&st->list, ssid, password)) st->taken_over = true;
+      else last = UNUSABLE;
+    }
+  }
   sg_wipe(ssid, sizeof ssid);
   sg_wipe(password, sizeof password);
-  return last;
+  if (!st->whole) ESP_LOGW(TAG, "not all of the known networks could be read");
+  return st->list.count > 0 ? 1 : st->whole && last == 0 ? 0 : -1;
 }
 
-/* The list in use lacks the stored one, which could not be read: it is read again from the loop. */
-static bool incomplete;
-static uint64_t read_again_s;
-#define READ_AGAIN_S 30u
-
-static int load(sg_wifi_list *out, bool *whole) {
-  int last = gather(out, whole);
-  if (!*whole) ESP_LOGW(TAG, "the list of known networks cannot be read; only the last used one is known");
-  if (last < 0) {
-    sg_wipe(out, sizeof *out);
-    return -1;
-  }
-  return out->count > 0;
-}
-
-int sg_known_load(sg_wifi_list *out) {
-  bool whole;
-  return load(out, &whole);
-}
-
-/* The list is what is kept; written whole or not at all. The last used one is a copy of its first for an earlier
- * firmware: when only that copy cannot be written, the older one comes first at the next start, and it is in the list. */
-static bool save(const sg_wifi_list *list) {
-  uint8_t blob[OWNER_LEN + SG_WIFI_LIST_MAX];
-  size_t len = sg_wifi_list_pack(list, blob + OWNER_LEN, sizeof blob - OWNER_LEN);
-  bool ok = len != 0 && owner(blob) == 1 && sg_store_set(SG_KEY_WIFI_KNOWN, blob, OWNER_LEN + len) == ESP_OK;
+/* The list is what counts: one write, whole or not at all. The copy of its first is for an earlier firmware; one that
+ * could not be written is known by the mark in the list. */
+static bool save(const stored *st) {
+  uint8_t blob[HEAD_LEN + SG_WIFI_LIST_MAX];
+  size_t len = sg_wifi_list_pack(&st->list, blob + HEAD_LEN, sizeof blob - HEAD_LEN);
+  bool ok = len != 0 && owner(blob) == 1;
+  memcpy(blob + OWNER_LEN, st->copy, MARK_LEN);
+  ok = ok && sg_store_set(SG_KEY_WIFI_KNOWN, blob, HEAD_LEN + len) == ESP_OK;
   if (!ok) {
     ESP_LOGW(TAG, "the list of known networks could not be saved");
   } else {
-    len = sg_wifi_pair_pack(list->net[0].ssid, list->net[0].password, blob, sizeof blob);
+    len = sg_wifi_pair_pack(st->list.net[0].ssid, st->list.net[0].password, blob, sizeof blob);
     if (len != 0 && sg_store_set(SG_KEY_WIFI, blob, len) == ESP_OK) {
       /* The earliest firmware's two values go after. Per-key erases in our own namespace: never the partition. */
       (void)sg_store_erase(SG_KEY_SSID);
@@ -120,46 +138,60 @@ static bool save(const sg_wifi_list *list) {
   return ok;
 }
 
+/* The network layer has less than what is stored: it is read again from the loop. */
+static bool incomplete;
+static uint64_t read_again_s;
+#define READ_AGAIN_S 30u
+
+int sg_known_load(sg_wifi_list *out) {
+  stored st;
+  int known = gather(&st);
+  *out = st.list;
+  sg_wipe(&st, sizeof st);
+  return known;
+}
+
 bool sg_known_save_joined(const char *ssid, const char *password) {
-  sg_wifi_list list;
-  bool whole;
-  /* Nothing is written over what could not be read: that would drop a network and say nothing. */
-  bool ok = gather(&list, &whole) >= 0 && whole && sg_wifi_list_put_first(&list, ssid, password) && save(&list);
-  if (ok) sg_net_set_known(&list);
-  sg_wipe(&list, sizeof list);
+  stored st;
+  bool ok;
+  (void)gather(&st);
+  ok = st.whole && sg_wifi_list_put_first(&st.list, ssid, password) && save(&st);
+  if (ok) sg_net_set_known(&st.list);
+  sg_wipe(&st, sizeof st);
   return ok;
 }
 
 int sg_known_join(uint32_t timeout_ms, bool *joined) {
-  sg_wifi_list list;
-  bool whole;
-  int known = load(&list, &whole);
+  stored st;
+  int known = gather(&st);
   bool up;
-  incomplete = !whole;
-  read_again_s = sg_uptime_s() + READ_AGAIN_S;
-  up = known == 1 && sg_net_join_known(&list, timeout_ms);
+  incomplete = !st.whole;
+  read_again_s = incomplete ? sg_uptime_s() + READ_AGAIN_S : 0;
+  /* Into the list now: another one saved by an earlier firmware would take its place there. */
+  if (known == 1 && st.whole && st.taken_over) (void)save(&st);
+  up = known == 1 && sg_net_join_known(&st.list, timeout_ms);
   if (joined) *joined = up;
-  sg_wipe(&list, sizeof list);
+  sg_wipe(&st, sizeof st);
   return known;
 }
 
 void sg_known_keep_order(void) {
-  sg_wifi_list list;
+  stored st;
   char ssid[SG_WIFI_SSID_MAX + 1];
+  bool settled = sg_net_settled_elsewhere(ssid), moved = false;
   uint8_t i;
-  bool whole;
-  bool again = incomplete && sg_uptime_s() >= read_again_s, settled = sg_net_settled_elsewhere(ssid);
-  if (!again && !settled) return;
-  read_again_s = sg_uptime_s() + READ_AGAIN_S;
-  if (gather(&list, &whole) == 1 && (whole || settled)) {
-    if (whole) incomplete = false;
-    for (i = 0; settled && i < list.count && strcmp(list.net[i].ssid, ssid) != 0; i++) {}
-    if (settled && i < list.count) {
-      (void)sg_wifi_list_put_first(&list, list.net[i].ssid, list.net[i].password);
-      if (whole) (void)save(&list);
+  if ((!incomplete && !settled) || sg_uptime_s() < read_again_s) return;
+  if (gather(&st) != 1 || !st.whole) {
+    /* What the network layer has stays as it is. */
+    read_again_s = sg_uptime_s() + READ_AGAIN_S;
+  } else {
+    incomplete = false;
+    for (i = 0; settled && i < st.list.count && !moved; i++) {
+      if (strcmp(st.list.net[i].ssid, ssid) == 0) moved = sg_wifi_list_put_first(&st.list, st.list.net[i].ssid, st.list.net[i].password);
     }
+    if (moved || st.taken_over) (void)save(&st);
     /* Also when it could not be saved: the order in memory is the new one, and this is not tried again every turn. */
-    if (whole || i < list.count) sg_net_set_known(&list);
+    sg_net_set_known(&st.list);
   }
-  sg_wipe(&list, sizeof list);
+  sg_wipe(&st, sizeof st);
 }

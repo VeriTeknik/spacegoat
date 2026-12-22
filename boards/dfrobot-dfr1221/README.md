@@ -66,6 +66,7 @@ What the loop does about it is one pure step, `main/turn_rule.c`, checked on the
 It opens by itself when no network is saved, or when no saved one comes up within five minutes of starting (spec/device.md section 5).
 The last five networks joined are saved (`../esp-common/sg_esp/known_networks.h`): a device carried to another place and back joins the one it finds, without the form.
 They are tried in turn, the last used first; a sixth takes the place of the one used longest ago.
+A network the device found by itself counts as used once it has held for 60 seconds.
 
 ### Ground, boot screen, sleep and tones
 
@@ -116,7 +117,7 @@ From this directory:
 cc -Wall -Wextra -Werror -I main tests/worker_lane_test.c main/worker_lane.c -o /tmp/worker_lane_test && /tmp/worker_lane_test
 cc -std=c11 -Wall -Wextra -Werror -I main -I ../common/lvgl/src -I ../../core/include -I ../../core/third_party/monocypher tests/sleep_rule_test.c main/sleep_rule.c ../common/lvgl/src/press.c ../../core/src/*.c ../../core/third_party/monocypher/*.c -lm -o /tmp/sleep_rule_test && /tmp/sleep_rule_test
 cc -std=c11 -Wall -Wextra -Werror -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs -I ../common/lvgl/src -I ../../core/include -I ../../core/third_party/monocypher tests/turn_rule_test.c main/turn_rule.c main/worker_lane.c ../common/lvgl/src/press.c ../../core/src/*.c ../../core/third_party/monocypher/*.c -lm -o /tmp/turn_rule_test && /tmp/turn_rule_test
-cc -std=c11 -Wall -Wextra -Werror -I tests/stubs -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs -I ../../core/include -I ../../core/third_party/monocypher tests/setup_net_test.c main/setup_net.c ../esp-common/sg_esp/wifi_pair.c ../../core/src/*.c ../../core/third_party/monocypher/*.c -lm -o /tmp/setup_net_test && /tmp/setup_net_test
+cc -std=c11 -Wall -Wextra -Werror -I tests/stubs -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs -I ../../core/include -I ../../core/third_party/monocypher tests/setup_net_test.c main/setup_net.c ../esp-common/sg_esp/known_networks.c ../esp-common/sg_esp/wifi_list.c ../esp-common/sg_esp/wifi_pair.c ../../core/src/*.c ../../core/third_party/monocypher/*.c -lm -o /tmp/setup_net_test && /tmp/setup_net_test
 ```
 
 CI runs all four, with these same commands, in the job "Board firmware (DFRobot DFR1221)" (`.github/workflows/ci.yml`).
@@ -209,7 +210,7 @@ The development device is Uğur's (the author of Maylo Quota Dial), and its own 
 
 - Storage is not encrypted: flash encryption and NVS encryption are both off, so the device key's seed and the saved networks' passwords are plain text in flash, readable by anyone with a USB cable (see "Memory").
 - This board takes no cards (spec/device.md section 9.3): it runs no second program to take them from senders, and its views are the status and the hub's.
-- Five networks are saved, and only a reset removes them: there is no list of them on the screen to remove one from.
+- Five networks are saved; one goes only when a sixth takes its place or at a reset: there is no list of them on the screen to remove one from.
 - The storage-fault text is still worded for the Linux board, because the shared screen layer (`boards/common/lvgl/src/ui.c`) uses `SG_T_STORAGE_FAULT_HOST`: it asks the reader to check a storage directory and its owner, which this board does not have.
   The reset question names what goes, the saved networks included (`sg_ui_set_reset_erases_network`).
 - There is no software update: the product table has two application slots for it, but the contract's `esp-app` updater is not written.

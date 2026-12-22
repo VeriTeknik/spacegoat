@@ -28,7 +28,7 @@ static int failures, checks;
 static struct { int len; uint8_t v[600]; } kept[KEYS]; /* len -1: absent */
 static sg_store_key fault = KEYS, refuse = KEYS;
 static sg_wifi_list given;
-static int given_times, joins;
+static int given_times, joins, writes;
 static const char *settled;
 static uint64_t uptime = 1;
 
@@ -44,6 +44,7 @@ int sg_store_get(sg_store_key key, void *out, size_t cap) {
 }
 esp_err_t sg_store_set(sg_store_key key, const void *value, size_t len) {
   if (key == refuse) return ESP_FAIL;
+  writes++;
   kept[key].len = (int)len;
   memcpy(kept[key].v, value, len);
   return ESP_OK;
@@ -189,56 +190,95 @@ static void the_store(void) {
   sg_known_keep_order();
   CHECK(given_times == 0);
 
-  /* An earlier firmware saved another one meanwhile: it is the first, the others stay. */
+  /* An earlier firmware saved another one meanwhile: it is the first, the others stay. It is in the list from the first
+   * start, so that the next one saved that way does not take its place; a start that finds nothing new writes nothing. */
   keep_pair("office", "office-pass");
   CHECK(sg_known_load(&l) == 1 && order_is(&l, "office home levent "));
-  /* A power cut after the list was written and before the copy of the last used one was: only the order suffers, also
-   * when the list was full. */
+  writes = 0;
+  CHECK(sg_known_join(1000, &joined) == 1 && writes == 2);
+  CHECK(sg_known_join(1000, &joined) == 1 && writes == 2);
+  keep_pair("cafe", "");
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "cafe office home levent "));
+  CHECK(sg_known_join(1000, &joined) == 1);
+
+  /* The copy could not be written, with a full list and one more, and with a new password: the list is right. */
+  CHECK(sg_known_save_joined("hotel", "hotel-pass"));
   refuse = SG_KEY_WIFI;
-  CHECK(sg_known_save_joined("cafe", "") && sg_known_save_joined("hotel", "hotel-pass"));
+  CHECK(sg_known_save_joined("airport", "") && sg_known_load(&l) == 1 && order_is(&l, "airport hotel cafe office home "));
+  CHECK(sg_known_save_joined("hotel", "new-pass") && sg_known_load(&l) == 1 && order_is(&l, "hotel airport cafe office home "));
+  CHECK(strcmp(l.net[0].password, "new-pass") == 0);
   refuse = KEYS;
-  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office hotel cafe home levent "));
+  CHECK(sg_known_join(1000, &joined) == 1 && order_is(&given, "hotel airport cafe office home ") && strcmp(given.net[0].password, "new-pass") == 0);
+  CHECK(sg_known_save_joined("hotel", "new-pass") && memcmp(kept[SG_KEY_WIFI].v + 1, "hotel", 5) == 0);
+  CHECK(sg_known_load(&l) == 1 && strcmp(l.net[0].password, "new-pass") == 0);
 
   /* No room for the list: nothing is lost, and it is said. */
   refuse = SG_KEY_WIFI_KNOWN;
-  CHECK(!sg_known_save_joined("airport", ""));
+  CHECK(!sg_known_save_joined("train", ""));
   refuse = KEYS;
-  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office hotel cafe home levent "));
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "hotel airport cafe office home "));
 
-  /* What cannot be read costs the other networks only until it is read again, and is never written over. */
-  for (i = 0; i < 2; i++) {
-    fault = i ? SG_KEY_SEED : SG_KEY_WIFI_KNOWN; /* the list, or whose list it is */
-    CHECK(sg_known_join(1000, &joined) == 1 && order_is(&given, "office "));
-    CHECK(!sg_known_save_joined("airport", ""));
+  /* What cannot be read is never written over, costs its networks only until it is read again, and takes none from the
+   * network layer that it already has. */
+  for (i = 0; i < 3; i++) {
+    static const sg_store_key which[] = {SG_KEY_WIFI_KNOWN, SG_KEY_SEED, SG_KEY_WIFI};
+    static const char *const first[] = {"hotel ", "hotel ", "hotel airport cafe office home "};
+    writes = 0;
+    fault = which[i];
+    CHECK(sg_known_join(1000, &joined) == 1 && order_is(&given, first[i]));
+    CHECK(!sg_known_save_joined("train", ""));
     uptime += 30;
-    sg_known_keep_order();
-    CHECK(order_is(&given, "office "));
-    fault = KEYS;
-    sg_known_keep_order(); /* not at every turn */
-    CHECK(order_is(&given, "office "));
-    uptime += 30;
-    sg_known_keep_order();
-    CHECK(order_is(&given, "office hotel cafe home levent "));
     given_times = 0;
-    uptime += 30;
     sg_known_keep_order();
     CHECK(given_times == 0);
+    fault = KEYS;
+    sg_known_keep_order(); /* not at every turn */
+    CHECK(given_times == 0);
+    uptime += 30;
+    sg_known_keep_order();
+    CHECK(given_times == 1 && order_is(&given, "hotel airport cafe office home "));
+    uptime += 30;
+    sg_known_keep_order();
+    CHECK(given_times == 1 && writes == 0);
+    /* Settled elsewhere in the same moment: the order waits, the others stay. */
+    settled = "cafe";
+    fault = which[i];
+    sg_known_keep_order();
+    CHECK(given_times == 1 && writes == 0);
+    fault = KEYS;
+    uptime += 30;
+    sg_known_keep_order();
+    CHECK(order_is(&given, "cafe hotel airport office home "));
+    settled = "hotel";
+    sg_known_keep_order();
+    CHECK(sg_known_load(&l) == 1 && order_is(&l, "hotel cafe airport office home "));
+    settled = "airport"; /* and back to where the round began */
+    sg_known_keep_order();
+    settled = "hotel";
+    sg_known_keep_order();
+    settled = NULL;
+    CHECK(sg_known_load(&l) == 1 && order_is(&l, "hotel airport cafe office home "));
   }
-  /* The network in use is a fault at the start, and is not written over either. */
-  fault = SG_KEY_WIFI;
-  CHECK(sg_known_load(&l) == -1 && l.count == 0);
-  CHECK(!sg_known_save_joined("airport", ""));
+  /* The list alone: the copy was never written, or is nothing any firmware writes. */
+  (void)sg_store_erase(SG_KEY_WIFI);
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "hotel airport cafe office home "));
+  fault = SG_KEY_WIFI_KNOWN;
+  CHECK(sg_known_load(&l) == -1 && l.count == 0); /* not "none" */
   fault = KEYS;
-  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office hotel cafe home levent "));
+  (void)sg_store_set(SG_KEY_WIFI, "?", 1);
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "hotel airport cafe office home "));
+  CHECK(sg_known_save_joined("hotel", "new-pass") && memcmp(kept[SG_KEY_WIFI].v + 1, "hotel", 5) == 0);
 
   /* Beside another key it is the last owner's. */
   kept[SG_KEY_SEED].v[31] ^= 1;
-  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office "));
-  CHECK(sg_store_erase(SG_KEY_SEED) == ESP_OK && sg_known_load(&l) == 1 && order_is(&l, "office "));
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "hotel "));
+  CHECK(sg_store_erase(SG_KEY_SEED) == ESP_OK && sg_known_load(&l) == 1 && order_is(&l, "hotel "));
   keep_seed();
-  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office hotel cafe home levent "));
-  kept[SG_KEY_WIFI_KNOWN].v[8] = 9; /* a form this firmware does not know */
-  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office "));
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "hotel airport cafe office home "));
+  kept[SG_KEY_WIFI_KNOWN].v[16] = 9; /* a form this firmware does not know */
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "hotel "));
+  (void)sg_store_set(SG_KEY_WIFI, "?", 1);
+  CHECK(sg_known_load(&l) == -1);
 
   /* The earliest firmware's two values, and a name whose password was never written. */
   empty_store();
