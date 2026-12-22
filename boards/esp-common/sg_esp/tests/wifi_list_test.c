@@ -28,7 +28,7 @@ static int failures, checks;
 static struct { int len; uint8_t v[600]; } kept[KEYS]; /* len -1: absent */
 static sg_store_key fault = KEYS, refuse = KEYS;
 static sg_wifi_list given;
-static int given_times, joins, writes, refuse_from; /* 0, or how many writes there may be */
+static int given_times, joins, refused, writes, refuse_from; /* 0, or how many writes there may be */
 static const char *settled;
 static uint64_t uptime = 1;
 
@@ -43,7 +43,10 @@ int sg_store_get(sg_store_key key, void *out, size_t cap) {
   return kept[key].len;
 }
 esp_err_t sg_store_set(sg_store_key key, const void *value, size_t len) {
-  if (key == refuse || (refuse_from && writes >= refuse_from)) return ESP_FAIL;
+  if (key == refuse || (refuse_from && writes >= refuse_from)) {
+    refused++;
+    return ESP_FAIL;
+  }
   writes++;
   kept[key].len = (int)len;
   memcpy(kept[key].v, value, len);
@@ -227,8 +230,15 @@ static void the_store(void) {
   CHECK(sg_known_save_joined("hotel", "hotel-pass"));
   refuse_from = writes + 2;
   CHECK(sg_known_save_joined("hotel", "new-pass") && copy_is("hotel", "new-pass"));
+  /* Refused again: the next try is 30 seconds later, not at the next turn. */
+  refuse_from = writes;
+  refused = 0;
+  sg_known_keep_order();
+  sg_known_keep_order();
+  CHECK(refused == 1);
   refuse_from = 0;
   writes = 0;
+  uptime += 30;
   sg_known_keep_order();
   CHECK(writes == 2);
   uptime += 30;
@@ -260,11 +270,16 @@ static void the_store(void) {
   fault = SG_KEY_WIFI;
   CHECK(sg_known_join(1000, &joined) == 1);
   fault = KEYS;
-  refuse = SG_KEY_WIFI_KNOWN;
-  settled = "cafe";
+  settled = NULL;
   uptime += 30;
-  sg_known_keep_order();
+  sg_known_keep_order(); /* read in full now */
   CHECK(order_is(&given, "home hotel airport cafe office "));
+  uptime += 30;
+  settled = "cafe"; /* it has held for the 60 seconds */
+  refuse = SG_KEY_WIFI_KNOWN;
+  refused = 0;
+  sg_known_keep_order();
+  CHECK(refused == 1 && order_is(&given, "home hotel airport cafe office "));
   refuse = KEYS;
   uptime += 30;
   sg_known_keep_order();
