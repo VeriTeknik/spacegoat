@@ -117,22 +117,29 @@ static int gather(stored *st) {
 /* The list is what counts: one write, whole or not at all. The copy of its first is for an earlier firmware; one that
  * could not be written is known by the mark in the list. */
 static bool save(const stored *st) {
-  uint8_t blob[HEAD_LEN + SG_WIFI_LIST_MAX];
-  size_t len = sg_wifi_list_pack(&st->list, blob + HEAD_LEN, sizeof blob - HEAD_LEN);
+  uint8_t blob[HEAD_LEN + SG_WIFI_LIST_MAX], pair[SG_WIFI_PAIR_MAX], first[MARK_LEN];
+  size_t len = sg_wifi_list_pack(&st->list, blob + HEAD_LEN, sizeof blob - HEAD_LEN), pair_len;
   bool ok = len != 0 && owner(blob) == 1;
   memcpy(blob + OWNER_LEN, st->copy, MARK_LEN);
   ok = ok && sg_store_set(SG_KEY_WIFI_KNOWN, blob, HEAD_LEN + len) == ESP_OK;
   if (!ok) {
     ESP_LOGW(TAG, "the list of known networks could not be saved");
   } else {
-    len = sg_wifi_pair_pack(st->list.net[0].ssid, st->list.net[0].password, blob, sizeof blob);
-    if (len != 0 && sg_store_set(SG_KEY_WIFI, blob, len) == ESP_OK) {
+    pair_len = sg_wifi_pair_pack(st->list.net[0].ssid, st->list.net[0].password, pair, sizeof pair);
+    if (pair_len != 0 && sg_store_set(SG_KEY_WIFI, pair, pair_len) == ESP_OK) {
+      /* The copy is in place, so the one before it is no longer ours: found there again, an earlier firmware saved it. */
+      mark_of(st->list.net[0].ssid, st->list.net[0].password, first);
+      if (memcmp(first, st->copy, MARK_LEN) != 0) {
+        memcpy(blob + OWNER_LEN, first, MARK_LEN);
+        (void)sg_store_set(SG_KEY_WIFI_KNOWN, blob, HEAD_LEN + len);
+      }
       /* The earliest firmware's two values go after. Per-key erases in our own namespace: never the partition. */
       (void)sg_store_erase(SG_KEY_SSID);
       (void)sg_store_erase(SG_KEY_WIFI_PASS);
     } else {
       ESP_LOGW(TAG, "the copy of the last used network could not be saved");
     }
+    sg_wipe(pair, sizeof pair);
   }
   sg_wipe(blob, sizeof blob);
   return ok;
@@ -140,6 +147,8 @@ static bool save(const stored *st) {
 
 /* The network layer has less than what is stored: it is read again from the loop. */
 static bool incomplete;
+/* What was to be saved was not: tried again from the loop. */
+static bool unsaved;
 static uint64_t read_again_s;
 #define READ_AGAIN_S 30u
 
@@ -166,9 +175,9 @@ int sg_known_join(uint32_t timeout_ms, bool *joined) {
   int known = gather(&st);
   bool up;
   incomplete = !st.whole;
-  read_again_s = incomplete ? sg_uptime_s() + READ_AGAIN_S : 0;
   /* Into the list now: another one saved by an earlier firmware would take its place there. */
-  if (known == 1 && st.whole && st.taken_over) (void)save(&st);
+  unsaved = known == 1 && st.whole && st.taken_over && !save(&st);
+  read_again_s = incomplete || unsaved ? sg_uptime_s() + READ_AGAIN_S : 0;
   up = known == 1 && sg_net_join_known(&st.list, timeout_ms);
   if (joined) *joined = up;
   sg_wipe(&st, sizeof st);
@@ -180,18 +189,22 @@ void sg_known_keep_order(void) {
   char ssid[SG_WIFI_SSID_MAX + 1];
   bool settled = sg_net_settled_elsewhere(ssid), moved = false;
   uint8_t i;
-  if ((!incomplete && !settled) || sg_uptime_s() < read_again_s) return;
+  if ((!incomplete && !unsaved && !settled) || sg_uptime_s() < read_again_s) return;
   if (gather(&st) != 1 || !st.whole) {
     /* What the network layer has stays as it is. */
     read_again_s = sg_uptime_s() + READ_AGAIN_S;
   } else {
-    incomplete = false;
     for (i = 0; settled && i < st.list.count && !moved; i++) {
       if (strcmp(st.list.net[i].ssid, ssid) == 0) moved = sg_wifi_list_put_first(&st.list, st.list.net[i].ssid, st.list.net[i].password);
     }
-    if (moved || st.taken_over) (void)save(&st);
-    /* Also when it could not be saved: the order in memory is the new one, and this is not tried again every turn. */
-    sg_net_set_known(&st.list);
+    unsaved = (moved || st.taken_over) && !save(&st);
+    if (unsaved) read_again_s = sg_uptime_s() + READ_AGAIN_S;
+    /* The network layer gets the new order only when it is stored: until then it goes on saying where the device has
+     * settled. It is not kept from networks it does not have yet, those come in the order they are stored in. */
+    if (!unsaved || (incomplete && (!moved || (gather(&st) == 1 && st.whole)))) {
+      sg_net_set_known(&st.list);
+      incomplete = false;
+    }
   }
   sg_wipe(&st, sizeof st);
 }

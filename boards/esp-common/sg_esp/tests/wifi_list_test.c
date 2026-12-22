@@ -83,6 +83,11 @@ static void empty_store(void) {
 static void keep_pair(const char *ssid, const char *password) {
   kept[SG_KEY_WIFI].len = (int)sg_wifi_pair_pack(ssid, password, kept[SG_KEY_WIFI].v, sizeof kept[SG_KEY_WIFI].v);
 }
+static bool copy_is(const char *ssid, const char *password) {
+  char s[SG_WIFI_SSID_MAX + 1], p[SG_WIFI_PASS_MAX + 1];
+  return kept[SG_KEY_WIFI].len > 0 && sg_wifi_pair_unpack(kept[SG_KEY_WIFI].v, (size_t)kept[SG_KEY_WIFI].len, s, p) &&
+         strcmp(s, ssid) == 0 && strcmp(p, password) == 0;
+}
 static bool order_is(const sg_wifi_list *l, const char *names) {
   char got[256] = "";
   int i;
@@ -209,8 +214,57 @@ static void the_store(void) {
   CHECK(strcmp(l.net[0].password, "new-pass") == 0);
   refuse = KEYS;
   CHECK(sg_known_join(1000, &joined) == 1 && order_is(&given, "hotel airport cafe office home ") && strcmp(given.net[0].password, "new-pass") == 0);
-  CHECK(sg_known_save_joined("hotel", "new-pass") && memcmp(kept[SG_KEY_WIFI].v + 1, "hotel", 5) == 0);
+  CHECK(copy_is("hotel", "hotel-pass"));
+  CHECK(sg_known_save_joined("hotel", "new-pass") && copy_is("hotel", "new-pass"));
   CHECK(sg_known_load(&l) == 1 && strcmp(l.net[0].password, "new-pass") == 0);
+
+  /* The password before it is back, saved by an earlier firmware: the copy had been replaced, so this one is new. */
+  keep_pair("hotel", "hotel-pass");
+  CHECK(sg_known_join(1000, &joined) == 1 && strcmp(given.net[0].password, "hotel-pass") == 0);
+  CHECK(sg_known_save_joined("hotel", "new-pass") && sg_known_load(&l) == 1 && strcmp(l.net[0].password, "new-pass") == 0);
+
+  /* The order could not be saved: tried again later, not at every turn, and the network layer keeps the stored one. */
+  refuse = SG_KEY_WIFI_KNOWN;
+  settled = "home";
+  given_times = 0;
+  sg_known_keep_order();
+  refuse = KEYS;
+  sg_known_keep_order();
+  CHECK(given_times == 0 && sg_known_load(&l) == 1 && order_is(&l, "hotel airport cafe office home "));
+  uptime += 30;
+  sg_known_keep_order();
+  CHECK(given_times == 1 && sg_known_load(&l) == 1 && order_is(&l, "home hotel airport cafe office "));
+  /* With networks still missing from the network layer, it gets them, in the stored order. */
+  fault = SG_KEY_SEED;
+  CHECK(sg_known_join(1000, &joined) == 1);
+  fault = KEYS;
+  refuse = SG_KEY_WIFI_KNOWN;
+  settled = "cafe";
+  uptime += 30;
+  sg_known_keep_order();
+  CHECK(order_is(&given, "home hotel airport cafe office "));
+  refuse = KEYS;
+  uptime += 30;
+  sg_known_keep_order();
+  CHECK(order_is(&given, "cafe home hotel airport office "));
+  /* One taken over from an earlier firmware that could not be saved at the start. */
+  keep_pair("office", "office-2");
+  refuse = SG_KEY_WIFI_KNOWN;
+  settled = NULL;
+  CHECK(sg_known_join(1000, &joined) == 1 && order_is(&given, "office cafe home hotel airport "));
+  refuse = KEYS;
+  writes = 0;
+  uptime += 30;
+  sg_known_keep_order();
+  CHECK(writes == 2 && sg_known_load(&l) == 1 && order_is(&l, "office cafe home hotel airport "));
+  sg_known_keep_order();
+  CHECK(writes == 2);
+  for (i = 4; i >= 0; i--) { /* back to the order the rest starts from */
+    static const char *const names[] = {"hotel", "airport", "cafe", "office", "home"};
+    settled = names[i];
+    sg_known_keep_order();
+  }
+  settled = NULL;
 
   /* No room for the list: nothing is lost, and it is said. */
   refuse = SG_KEY_WIFI_KNOWN;

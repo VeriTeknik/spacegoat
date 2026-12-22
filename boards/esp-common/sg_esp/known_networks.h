@@ -4,7 +4,8 @@
  *
  * SG_KEY_WIFI_KNOWN is the list, and it is what counts. SG_KEY_WIFI is a copy of its first network in the form earlier
  * firmware wrote and reads: a device that goes back to one still finds its network, and a network saved by one is taken
- * into the list at the next start. The list carries the mark of the copy it was written beside, so that a copy whose
+ * into the list at the next start. The earliest firmware, which kept the name and the password as two values, is only
+ * taken over from: those two are erased, so going back to it means setting up the Wi-Fi again. The list carries the mark of the copy it was written beside, so that a copy whose
  * replacing was cut short is not taken for one that an earlier firmware saved. The list is tied to the device's key:
  * beside another key it is not read.
  */
@@ -26,6 +27,6 @@ bool sg_known_save_joined(const char *ssid, const char *password);
  * sg_known_load; `joined` (may be NULL): an address came in time. */
 int sg_known_join(uint32_t timeout_ms, bool *joined);
 /* Called over and over while a network is wanted, also while waiting for one: makes the known network the device has
- * settled on the first, and reads the stored list again when not all of it could be read. */
+ * settled on the first, and tries again, 30 seconds apart, what could not be read or saved. */
 void sg_known_keep_order(void);
 #endif
