@@ -28,7 +28,7 @@ static int failures, checks;
 static struct { int len; uint8_t v[600]; } kept[KEYS]; /* len -1: absent */
 static sg_store_key fault = KEYS, refuse = KEYS;
 static sg_wifi_list given;
-static int given_times, joins, writes;
+static int given_times, joins, writes, refuse_from; /* 0, or how many writes there may be */
 static const char *settled;
 static uint64_t uptime = 1;
 
@@ -43,7 +43,7 @@ int sg_store_get(sg_store_key key, void *out, size_t cap) {
   return kept[key].len;
 }
 esp_err_t sg_store_set(sg_store_key key, const void *value, size_t len) {
-  if (key == refuse) return ESP_FAIL;
+  if (key == refuse || (refuse_from && writes >= refuse_from)) return ESP_FAIL;
   writes++;
   kept[key].len = (int)len;
   memcpy(kept[key].v, value, len);
@@ -223,6 +223,18 @@ static void the_store(void) {
   CHECK(sg_known_join(1000, &joined) == 1 && strcmp(given.net[0].password, "hotel-pass") == 0);
   CHECK(sg_known_save_joined("hotel", "new-pass") && sg_known_load(&l) == 1 && strcmp(l.net[0].password, "new-pass") == 0);
 
+  /* The mark was not brought up to date after the copy was replaced: the next start does it, once. */
+  CHECK(sg_known_save_joined("hotel", "hotel-pass"));
+  refuse_from = writes + 2;
+  CHECK(sg_known_save_joined("hotel", "new-pass") && copy_is("hotel", "new-pass"));
+  refuse_from = 0;
+  writes = 0;
+  CHECK(sg_known_join(1000, &joined) == 1 && writes == 2);
+  CHECK(sg_known_join(1000, &joined) == 1 && writes == 2);
+  keep_pair("hotel", "hotel-pass");
+  CHECK(sg_known_load(&l) == 1 && strcmp(l.net[0].password, "hotel-pass") == 0);
+  keep_pair("hotel", "new-pass");
+
   /* The order could not be saved: tried again later, not at every turn, and the network layer keeps the stored one. */
   refuse = SG_KEY_WIFI_KNOWN;
   settled = "home";
@@ -234,8 +246,8 @@ static void the_store(void) {
   uptime += 30;
   sg_known_keep_order();
   CHECK(given_times == 1 && sg_known_load(&l) == 1 && order_is(&l, "home hotel airport cafe office "));
-  /* With networks still missing from the network layer, it gets them, in the stored order. */
-  fault = SG_KEY_SEED;
+  /* The same after a start that could not read everything. */
+  fault = SG_KEY_WIFI;
   CHECK(sg_known_join(1000, &joined) == 1);
   fault = KEYS;
   refuse = SG_KEY_WIFI_KNOWN;

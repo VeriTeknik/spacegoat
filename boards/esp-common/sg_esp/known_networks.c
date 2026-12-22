@@ -67,7 +67,8 @@ typedef struct {
   sg_wifi_list list;       /* the last used first */
   uint8_t copy[MARK_LEN];  /* the mark of what SG_KEY_WIFI holds now */
   bool whole;              /* everything stored was read: nothing is written before that */
-  bool taken_over;         /* the first one was saved by an earlier firmware, and is not in the stored list yet */
+  bool to_save;            /* the first one was saved by an earlier firmware and is not in the stored list yet, or that
+                              list does not have the mark of the copy that stands now */
 } stored;
 
 #define HEAD_LEN (OWNER_LEN + MARK_LEN)
@@ -103,8 +104,10 @@ static int gather(stored *st) {
     /* Ours: the copy of the list's first, or the one before it, whose replacing was cut short. Any other was saved by
      * an earlier firmware since. */
     if (kept == 1) mark_of(st->list.net[0].ssid, st->list.net[0].password, first);
-    if (kept != 1 || (memcmp(st->copy, before, MARK_LEN) != 0 && memcmp(st->copy, first, MARK_LEN) != 0)) {
-      if (sg_wifi_list_put_first(&st->list, ssid, password)) st->taken_over = true;
+    if (kept == 1 && memcmp(st->copy, first, MARK_LEN) == 0) {
+      st->to_save = memcmp(st->copy, before, MARK_LEN) != 0;
+    } else if (kept != 1 || memcmp(st->copy, before, MARK_LEN) != 0) {
+      if (sg_wifi_list_put_first(&st->list, ssid, password)) st->to_save = true;
       else last = UNUSABLE;
     }
   }
@@ -176,7 +179,7 @@ int sg_known_join(uint32_t timeout_ms, bool *joined) {
   bool up;
   incomplete = !st.whole;
   /* Into the list now: another one saved by an earlier firmware would take its place there. */
-  unsaved = known == 1 && st.whole && st.taken_over && !save(&st);
+  unsaved = known == 1 && st.whole && st.to_save && !save(&st);
   read_again_s = incomplete || unsaved ? sg_uptime_s() + READ_AGAIN_S : 0;
   up = known == 1 && sg_net_join_known(&st.list, timeout_ms);
   if (joined) *joined = up;
@@ -197,7 +200,7 @@ void sg_known_keep_order(void) {
     for (i = 0; settled && i < st.list.count && !moved; i++) {
       if (strcmp(st.list.net[i].ssid, ssid) == 0) moved = sg_wifi_list_put_first(&st.list, st.list.net[i].ssid, st.list.net[i].password);
     }
-    unsaved = (moved || st.taken_over) && !save(&st);
+    unsaved = (moved || st.to_save) && !save(&st);
     if (unsaved) read_again_s = sg_uptime_s() + READ_AGAIN_S;
     /* The network layer gets the new order only when it is stored: until then it goes on saying where the device has
      * settled. It is not kept from networks it does not have yet, those come in the order they are stored in. */
