@@ -93,7 +93,7 @@ This is the one case in which a SpaceGoat device accepts a connection, and it is
 
 On a board whose language is set elsewhere the form has no language field.
 
-A device may keep more than one network, so that it can be carried: joining a new one does not remove the others, and it joins whichever it finds, the last used first.
+A device may keep more than one network, so that it can be carried: joining a new one does not remove the others, and it joins whichever it finds, the last used first (on the ESP32 boards, a network found by looking counts as used after it has held for 60 seconds).
 The number is bounded; the ESP32 boards keep five, and the one used longest ago makes room.
 The setup network does not open while the device looks for them, except as above.
 

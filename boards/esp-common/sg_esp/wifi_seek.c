@@ -61,10 +61,15 @@ sg_seek_act sg_seek_refused(sg_wifi_seek *s, uint64_t now_ms) {
 }
 
 sg_seek_act sg_seek_dropped(sg_wifi_seek *s, uint64_t now_ms) {
-  s->ending = false;
+  bool late = s->unsaid;
+  s->ending = s->unsaid = false;
   switch (s->phase) {
     case SG_SEEK_LEAVING: return go_on(s, now_ms);
     case SG_SEEK_JOINING:
+      /* The end of the network before, said late: not this one's. If it was this one's after all, the attempt's own time
+       * ends it. */
+      if (late) return SG_SEEK_NOTHING;
+      return next(s, now_ms, false);
     case SG_SEEK_NO_ADDRESS:
     case SG_SEEK_UP: return next(s, now_ms, false);
     default: return SG_SEEK_NOTHING;
@@ -78,6 +83,7 @@ sg_seek_act sg_seek_look(sg_wifi_seek *s, uint64_t now_ms, bool linked, bool add
     case SG_SEEK_LEAVING:
       if (!over) return SG_SEEK_NOTHING;
       if (linked) return leave(s, now_ms, s->pause_ms); /* the driver did not take it: told again */
+      s->unsaid = s->ending;
       s->ending = false;
       return go_on(s, now_ms);
     case SG_SEEK_PAUSE: return over ? start(s, now_ms) : SG_SEEK_NOTHING;
@@ -102,6 +108,10 @@ sg_seek_act sg_seek_look(sg_wifi_seek *s, uint64_t now_ms, bool linked, bool add
   }
   if (addressed) {
     s->phase = SG_SEEK_UP;
+    s->unsaid = false;
+    /* Whatever was tried before it is over: the pauses start again from the first. */
+    s->turn.tried = 0;
+    s->turn.pause_ms = 0;
     s->up_since_ms = now_ms;
   }
   return SG_SEEK_NOTHING;

@@ -82,6 +82,30 @@ static void single_events(void) {
   CHECK(sg_seek_dropped(&s, 900) == SG_SEEK_NOTHING && s.phase == SG_SEEK_IDLE);
   CHECK(sg_seek_begin(&s, 2, 1000, false) == SG_SEEK_CONNECT);
 
+  /* It is said after all, while the next one is being joined: not that one's failure. A second word is. */
+  s = up_on_first(1);
+  (void)sg_seek_end(&s, true);
+  (void)sg_seek_begin(&s, 3, 1000, false);
+  (void)sg_seek_look(&s, 3000, false, false);
+  CHECK(sg_seek_dropped(&s, 3100) == SG_SEEK_NOTHING && s.phase == SG_SEEK_JOINING && s.turn.index == 0);
+  CHECK(sg_seek_look(&s, 3500, true, true) == SG_SEEK_NOTHING && s.phase == SG_SEEK_UP && s.turn.index == 0);
+  (void)sg_seek_begin(&s, 3, 4000, true);
+  (void)sg_seek_look(&s, 6000, false, false);
+  (void)sg_seek_dropped(&s, 6100);
+  CHECK(sg_seek_dropped(&s, 6200) == SG_SEEK_NOTHING && s.phase == SG_SEEK_PAUSE && s.turn.index == 1);
+
+  /* The pauses of the attempts before an address do not count after it, however it was lost. */
+  memset(&s, 0, sizeof s);
+  (void)sg_seek_begin(&s, 1, 0, false);
+  (void)sg_seek_dropped(&s, 100);
+  (void)sg_seek_look(&s, 1100, false, false);
+  (void)sg_seek_dropped(&s, 1200);
+  (void)sg_seek_look(&s, 3200, false, false);
+  (void)sg_seek_look(&s, 3300, true, true);
+  (void)sg_seek_look(&s, 9000, true, false);
+  (void)sg_seek_dropped(&s, 9100);
+  CHECK(s.phase == SG_SEEK_PAUSE && sg_seek_wait_ms(&s, 9100) == 1000);
+
   /* The driver does not take a network: the same one again, then the next. */
   memset(&s, 0, sizeof s);
   (void)sg_seek_begin(&s, 2, 0, false);
@@ -113,7 +137,7 @@ typedef struct {
 } driver;
 
 static void say_dropped(driver *d, uint64_t now) {
-  if (roll(4) != 0) d->event_ms = now + 1 + roll(1500); /* one in four is lost */
+  if (roll(4) != 0) d->event_ms = now + 1 + roll(4000); /* one in four is lost */
 }
 
 static void run(sg_wifi_seek *s, driver *d, uint64_t *now, uint64_t ms) {

@@ -30,6 +30,9 @@ static sg_store_key fault = KEYS, refuse = KEYS;
 static sg_wifi_list given;
 static int given_times, joins;
 static const char *settled;
+static uint64_t uptime = 1;
+
+uint64_t sg_uptime_s(void) { return uptime; }
 
 int sg_store_get(sg_store_key key, void *out, size_t cap) {
   memset(out, 0, cap);
@@ -163,6 +166,7 @@ static void the_turns(void) {
 static void the_store(void) {
   sg_wifi_list l;
   bool joined = true;
+  int i;
   empty_store();
   CHECK(sg_known_load(&l) == 0 && l.count == 0);
   CHECK(sg_known_join(1000, &joined) == 0 && !joined && joins == 0);
@@ -188,44 +192,51 @@ static void the_store(void) {
   /* An earlier firmware saved another one meanwhile: it is the first, the others stay. */
   keep_pair("office", "office-pass");
   CHECK(sg_known_load(&l) == 1 && order_is(&l, "office home levent "));
-  /* A power cut after the list was written and before the last used one was. */
+  /* A power cut after the list was written and before the copy of the last used one was: only the order suffers, also
+   * when the list was full. */
   refuse = SG_KEY_WIFI;
-  CHECK(!sg_known_save_joined("cafe", ""));
+  CHECK(sg_known_save_joined("cafe", "") && sg_known_save_joined("hotel", "hotel-pass"));
   refuse = KEYS;
-  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office cafe home levent "));
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office hotel cafe home levent "));
 
   /* No room for the list: nothing is lost, and it is said. */
   refuse = SG_KEY_WIFI_KNOWN;
-  CHECK(!sg_known_save_joined("hotel", "hotel-pass"));
+  CHECK(!sg_known_save_joined("airport", ""));
   refuse = KEYS;
-  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office cafe home levent "));
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office hotel cafe home levent "));
 
-  /* A list that cannot be read costs the others, not the network in use, and only until it is read again: a network
-   * joined meanwhile is not written over it. */
-  fault = SG_KEY_WIFI_KNOWN;
-  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office "));
-  CHECK(sg_known_save_joined("hotel", "hotel-pass"));
-  settled = "office";
-  sg_known_keep_order();
-  settled = NULL;
-  fault = SG_KEY_SEED; /* whose list it is cannot be told */
-  CHECK(sg_known_load(&l) == 1 && order_is(&l, "hotel "));
-  CHECK(sg_known_save_joined("hotel", "hotel-pass"));
-  fault = KEYS;
-  CHECK(sg_known_load(&l) == 1 && order_is(&l, "hotel cafe office home levent "));
-  /* The network in use is still a fault, and one joined meanwhile keeps the list. */
+  /* What cannot be read costs the other networks only until it is read again, and is never written over. */
+  for (i = 0; i < 2; i++) {
+    fault = i ? SG_KEY_SEED : SG_KEY_WIFI_KNOWN; /* the list, or whose list it is */
+    CHECK(sg_known_join(1000, &joined) == 1 && order_is(&given, "office "));
+    CHECK(!sg_known_save_joined("airport", ""));
+    uptime += 30;
+    sg_known_keep_order();
+    CHECK(order_is(&given, "office "));
+    fault = KEYS;
+    sg_known_keep_order(); /* not at every turn */
+    CHECK(order_is(&given, "office "));
+    uptime += 30;
+    sg_known_keep_order();
+    CHECK(order_is(&given, "office hotel cafe home levent "));
+    given_times = 0;
+    uptime += 30;
+    sg_known_keep_order();
+    CHECK(given_times == 0);
+  }
+  /* The network in use is a fault at the start, and is not written over either. */
   fault = SG_KEY_WIFI;
   CHECK(sg_known_load(&l) == -1 && l.count == 0);
-  CHECK(sg_known_save_joined("office", "office-pass"));
+  CHECK(!sg_known_save_joined("airport", ""));
   fault = KEYS;
-  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office cafe home levent "));
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office hotel cafe home levent "));
 
   /* Beside another key it is the last owner's. */
   kept[SG_KEY_SEED].v[31] ^= 1;
   CHECK(sg_known_load(&l) == 1 && order_is(&l, "office "));
   CHECK(sg_store_erase(SG_KEY_SEED) == ESP_OK && sg_known_load(&l) == 1 && order_is(&l, "office "));
   keep_seed();
-  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office cafe home levent "));
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office hotel cafe home levent "));
   kept[SG_KEY_WIFI_KNOWN].v[8] = 9; /* a form this firmware does not know */
   CHECK(sg_known_load(&l) == 1 && order_is(&l, "office "));
 

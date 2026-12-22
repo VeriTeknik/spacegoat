@@ -54,7 +54,7 @@ Do not flash when the check prints nothing.
 
 One NVS namespace: the 32-byte key seed, the device id, the pairing code, the network name and password (one value, so that a power cut never leaves a name without its password), the language, and the device id for which the company was confirmed on the device. The setup network's password is never stored.
 The company's name and status are never stored: they are held in memory, for at most a minute after they were read. Two exceptions, both while the loop is held elsewhere: when a request to the hub or a clock sync is under way at that minute, the screen is cleared then, but the memory only when that request ends (each read of a request waits up to 10 seconds, a clock sync up to 15, and a request has no overall deadline, see "Known limits"); and while the setup network opened by the 5-second hold is up (at most 15 minutes), the last status stays in memory, not on the screen, until setup closes.
-The WiFi driver's own storage is turned off, so the network password exists once.
+The WiFi driver's own storage is turned off, so the network passwords exist only in our own values: the list of known networks, and a copy of the last used one that an earlier firmware can read.
 None of it is written to the console: the radio driver, which would print the network's name, is held to warnings.
 
 **With `SG_SECURE_STORAGE` off, all of it is plain text in flash**, and anyone with a USB cable can read it.

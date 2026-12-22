@@ -40,7 +40,6 @@ static SemaphoreHandle_t look_lock; /* over `elsewhere`; never held while the dr
 static volatile sg_net_mode_t mode = SG_NET_IDLE;
 static bool sntp_started = false;
 static esp_netif_t *station;
-static bool answer; /* of the caller's question, read after `answered` */
 
 static sg_wifi_list known; /* in RAM only while a network is wanted; wiped when the setup network opens */
 static sg_wifi_seek seek;
@@ -85,7 +84,8 @@ static bool connect_turn(void) {
   wc.sta.threshold.authmode = pass_len ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
   /* A driver that refused the new network would still hold the previous one, and connect to it: the caller would
    * then save a network the device never joined. */
-  err = esp_wifi_set_config(WIFI_IF_STA, &wc);
+  err = esp_wifi_set_mode(WIFI_MODE_STA);
+  if (err == ESP_OK) err = esp_wifi_set_config(WIFI_IF_STA, &wc);
   sg_wipe(&wc, sizeof wc);
   return err == ESP_OK && esp_wifi_connect() == ESP_OK;
 }
@@ -110,12 +110,10 @@ static void show(void) {
   xSemaphoreGive(look_lock);
 }
 
-static bool take_join(const sg_wifi_list *list) {
-  if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK) return false;
+static void take_join(const sg_wifi_list *list) {
   known = *list;
   mode = SG_NET_STATION;
   act(sg_seek_begin(&seek, known.count, now_ms(), linked()));
-  return true;
 }
 
 /* The network in use, or being tried, keeps its turn under its new place. */
@@ -139,10 +137,12 @@ static void station_task(void *arg) {
     switch (ask.kind) {
       case ASK_LOOK: break;
       case ASK_DROPPED: act(sg_seek_dropped(&seek, now_ms())); break;
-      case ASK_JOIN: answer = take_join(ask.list); break;
+      case ASK_JOIN: take_join(ask.list); break;
       case ASK_KNOWN: take_known(ask.list); break;
       case ASK_LEAVE:
-        act(sg_seek_end(&seek, linked()));
+        (void)sg_seek_end(&seek, linked());
+        /* The setup network scans the air next, which the driver refuses while it is still joining. */
+        for (int i = 0; i < 5 && esp_wifi_disconnect() != ESP_OK; i++) vTaskDelay(pdMS_TO_TICKS(50));
         sg_wipe(&known, sizeof known);
         mode = ask.next;
         break;
@@ -153,14 +153,11 @@ static void station_task(void *arg) {
   }
 }
 
-static bool put(ask_t ask) {
-  bool ok;
+static void put(ask_t ask) {
   xSemaphoreTake(one_caller, portMAX_DELAY);
   xQueueSend(asks, &ask, portMAX_DELAY);
   xSemaphoreTake(answered, portMAX_DELAY);
-  ok = answer;
   xSemaphoreGive(one_caller);
-  return ok;
 }
 
 /* The setup network is never opened from here. A message that finds no room is not waited for: the next look, at most
@@ -212,7 +209,7 @@ bool sg_net_join_known(const sg_wifi_list *list, uint32_t timeout_ms) {
   bool ok;
   if (list->count == 0 || list->count > SG_WIFI_KNOWN_MAX || (list->count == 1 && !fits(&list->net[0]))) return false;
   /* Answered once the network before was let go of: an address it had is not taken for this one's. */
-  if (!put((ask_t){.kind = ASK_JOIN, .list = list})) return false;
+  put((ask_t){.kind = ASK_JOIN, .list = list});
   ok = (xEventGroupWaitBits(events, GOT_IP, pdFALSE, pdTRUE, pdMS_TO_TICKS(timeout_ms)) & GOT_IP) != 0;
   ESP_LOGI(TAG, "join: %s", ok ? "address received" : "no address in time");
   return ok;
@@ -228,7 +225,7 @@ bool sg_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
 }
 
 void sg_net_set_known(const sg_wifi_list *list) {
-  if (list->count > 0 && list->count <= SG_WIFI_KNOWN_MAX) (void)put((ask_t){.kind = ASK_KNOWN, .list = list});
+  if (list->count > 0 && list->count <= SG_WIFI_KNOWN_MAX) put((ask_t){.kind = ASK_KNOWN, .list = list});
 }
 
 bool sg_net_settled_elsewhere(char ssid[SG_WIFI_SSID_MAX + 1]) {
@@ -242,11 +239,11 @@ bool sg_net_settled_elsewhere(char ssid[SG_WIFI_SSID_MAX + 1]) {
 
 bool sg_net_connected(void) { return mode == SG_NET_STATION && (xEventGroupGetBits(events) & GOT_IP) != 0; }
 
-void sg_net_leave(void) { (void)put((ask_t){.kind = ASK_LEAVE, .next = SG_NET_IDLE}); }
+void sg_net_leave(void) { put((ask_t){.kind = ASK_LEAVE, .next = SG_NET_IDLE}); }
 
 void sg_net_set_setup(bool open) {
   if (open) {
-    (void)put((ask_t){.kind = ASK_LEAVE, .next = SG_NET_SETUP});
+    put((ask_t){.kind = ASK_LEAVE, .next = SG_NET_SETUP});
   } else if (mode == SG_NET_SETUP) {
     mode = SG_NET_IDLE;
   }

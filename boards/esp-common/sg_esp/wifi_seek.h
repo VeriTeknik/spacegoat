@@ -39,6 +39,7 @@ typedef struct {
   sg_seek_phase phase;
   sg_wifi_turn turn;
   bool ending;           /* the driver was told to end a network and has not said it did */
+  bool unsaid;           /* it never said it: that word may still come, during the next attempt */
   uint8_t refused;       /* times the driver did not take the network whose turn it is */
   uint32_t pause_ms;     /* the pause once the network before has ended */
   uint64_t until_ms;     /* the end of this phase; not used in IDLE and UP */
