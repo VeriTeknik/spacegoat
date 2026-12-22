@@ -4,7 +4,7 @@
  * they are kept in storage (../known_networks.c), with storage and the network layer as stand-ins.
  * Build: from boards/esp-common/sg_esp,
  *   cc -Wall -Wextra -Werror -I tests/stubs -I . -I ../../../core/include tests/wifi_list_test.c wifi_list.c wifi_pair.c \
- *     known_networks.c -o /tmp/wifi_list_test && /tmp/wifi_list_test
+ *     known_networks.c ../../../core/src/sg_sha256.c ../../../core/src/sg_encode.c -o /tmp/wifi_list_test && /tmp/wifi_list_test
  */
 #include <stdio.h>
 #include <string.h>
@@ -31,7 +31,6 @@ static sg_wifi_list given;
 static int given_times, joins;
 static const char *settled;
 
-void sg_wipe(void *p, size_t len) { memset(p, 0, len); }
 int sg_store_get(sg_store_key key, void *out, size_t cap) {
   memset(out, 0, cap);
   if (key == fault) return SG_STORE_FAULT;
@@ -65,9 +64,14 @@ bool sg_net_settled_elsewhere(char ssid[SG_WIFI_SSID_MAX + 1]) {
   return true;
 }
 
+static void keep_seed(void) {
+  kept[SG_KEY_SEED].len = 32;
+  memset(kept[SG_KEY_SEED].v, 7, 32);
+}
 static void empty_store(void) {
   int i;
   for (i = 0; i < KEYS; i++) kept[i].len = -1;
+  keep_seed();
   fault = refuse = KEYS;
   settled = NULL;
   given_times = joins = 0;
@@ -150,6 +154,10 @@ static void the_turns(void) {
   t.index = 2;
   CHECK(sg_wifi_turn_lost(&t, true) == 1000 && t.index == 2);
   CHECK(sg_wifi_turn_lost(&t, false) == 1000 && t.index == 0);
+  /* The only one went away: one second, doubling. */
+  sg_wifi_turn_start(&t, 1);
+  CHECK(sg_wifi_turn_lost(&t, true) == 1000);
+  for (i = 1; i < 7; i++) CHECK(sg_wifi_turn_lost(&t, false) == alone[i]);
 }
 
 static void the_store(void) {
@@ -186,14 +194,40 @@ static void the_store(void) {
   refuse = KEYS;
   CHECK(sg_known_load(&l) == 1 && order_is(&l, "office cafe home levent "));
 
-  /* A list that cannot be read costs the others, not the network in use; the network in use is still a fault. */
+  /* No room for the list: nothing is lost, and it is said. */
+  refuse = SG_KEY_WIFI_KNOWN;
+  CHECK(!sg_known_save_joined("hotel", "hotel-pass"));
+  refuse = KEYS;
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office cafe home levent "));
+
+  /* A list that cannot be read costs the others, not the network in use, and only until it is read again: a network
+   * joined meanwhile is not written over it. */
   fault = SG_KEY_WIFI_KNOWN;
   CHECK(sg_known_load(&l) == 1 && order_is(&l, "office "));
+  CHECK(sg_known_save_joined("hotel", "hotel-pass"));
+  settled = "office";
+  sg_known_keep_order();
+  settled = NULL;
+  fault = SG_KEY_SEED; /* whose list it is cannot be told */
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "hotel "));
+  CHECK(sg_known_save_joined("hotel", "hotel-pass"));
   fault = KEYS;
-  kept[SG_KEY_WIFI_KNOWN].v[0] = 9;
-  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office "));
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "hotel cafe office home levent "));
+  /* The network in use is still a fault, and one joined meanwhile keeps the list. */
   fault = SG_KEY_WIFI;
   CHECK(sg_known_load(&l) == -1 && l.count == 0);
+  CHECK(sg_known_save_joined("office", "office-pass"));
+  fault = KEYS;
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office cafe home levent "));
+
+  /* Beside another key it is the last owner's. */
+  kept[SG_KEY_SEED].v[31] ^= 1;
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office "));
+  CHECK(sg_store_erase(SG_KEY_SEED) == ESP_OK && sg_known_load(&l) == 1 && order_is(&l, "office "));
+  keep_seed();
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office cafe home levent "));
+  kept[SG_KEY_WIFI_KNOWN].v[8] = 9; /* a form this firmware does not know */
+  CHECK(sg_known_load(&l) == 1 && order_is(&l, "office "));
 
   /* The earliest firmware's two values, and a name whose password was never written. */
   empty_store();

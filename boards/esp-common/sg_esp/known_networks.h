@@ -4,7 +4,8 @@
  *
  * Two values: SG_KEY_WIFI is the network used last, in the form earlier firmware wrote and reads, and SG_KEY_WIFI_KNOWN
  * is the whole list. The first is the authority for the front of the list: a device that goes back to an earlier
- * firmware still finds its network, and one saved by that firmware is taken over when it comes back.
+ * firmware still finds its network, and one saved by that firmware is taken over when it comes back. The list is tied to
+ * the device's key: beside another key it is not read.
  */
 #ifndef SG_KNOWN_NETWORKS_H
 #define SG_KNOWN_NETWORKS_H
@@ -16,8 +17,8 @@
  * never taken for "none"). A list that cannot be read costs the other networks, not the device. The caller wipes `out`. */
 int sg_known_load(sg_wifi_list *out);
 /* A network was joined: it becomes the first and the others stay; the least recently used goes when there are more than
- * SG_WIFI_KNOWN_MAX. The network layer is given the list, so that from now on it looks for the others too. False when the
- * network itself could not be saved. */
+ * SG_WIFI_KNOWN_MAX. The network layer is given the list, so that from now on it looks for the others too. False when it
+ * could not be saved; what was stored before is then still there. */
 bool sg_known_save_joined(const char *ssid, const char *password);
 /* Starts joining whichever known network is found, and waits up to `timeout_ms` for an address (0: not at all). As
  * sg_known_load; `joined` (may be NULL): an address came in time. */

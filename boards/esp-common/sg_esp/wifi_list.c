@@ -67,7 +67,8 @@ void sg_wifi_turn_start(sg_wifi_turn *t, uint8_t count) {
 uint32_t sg_wifi_turn_lost(sg_wifi_turn *t, bool was_up) {
   if (was_up) {
     t->tried = 0;
-    t->pause_ms = 0;
+    /* Its one more try is this pause; a single network goes on from it (1 s, 2 s, 4 s). */
+    t->pause_ms = t->count > 1 ? 0 : SG_WIFI_PAUSE_MS;
     return SG_WIFI_PAUSE_MS;
   }
   if (t->count > 1) t->index = (uint8_t)((t->index + 1) % t->count);

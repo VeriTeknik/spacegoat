@@ -12,40 +12,74 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "sdkconfig.h"
 #include "sg/core.h"
 #include "wifi_pair.h"
+#include "wifi_seek.h"
 
 static const char *TAG = "sg_net";
 #define GOT_IP BIT0
 
-static EventGroupHandle_t events;
-static sg_net_mode_t mode = SG_NET_IDLE;
-static volatile bool want_station = false;
+/* One task calls the driver to join and leave, and is the only one that writes `seek` and `known`. The event loop and
+ * the callers only leave it a message. A caller waits for its answer; the event loop never waits: the driver may itself
+ * be waiting for room in the event loop's queue while the task is inside the driver. */
+typedef enum { ASK_LOOK, ASK_DROPPED, ASK_JOIN, ASK_KNOWN, ASK_LEAVE } ask_kind;
+typedef struct {
+  ask_kind kind;
+  const sg_wifi_list *list; /* the caller's, until it is answered */
+  sg_net_mode_t next;
+} ask_t;
+
+static EventGroupHandle_t events; /* GOT_IP: exactly while seek.phase is UP */
+static QueueHandle_t asks;
+static SemaphoreHandle_t one_caller, answered;
+static SemaphoreHandle_t look_lock; /* over `elsewhere`; never held while the driver is called */
+static volatile sg_net_mode_t mode = SG_NET_IDLE;
 static bool sntp_started = false;
-static esp_timer_handle_t reconnect_timer;
-static SemaphoreHandle_t lock; /* known, turn, up_since_us, associated_since_us; held while a network is set and connected to */
-static sg_wifi_list known;     /* in RAM only while the device is on the network; wiped when the setup network opens */
-static sg_wifi_turn turn;
-static int64_t up_since_us = 0;             /* 0: no address */
-static int64_t associated_since_us = 0;     /* joined to an access point, with or without an address; 0: not */
+static esp_netif_t *station;
+static bool answer; /* of the caller's question, read after `answered` */
 
-/* A network that lets the device in and gives no address must not keep it from the others. */
-#define NO_ADDRESS_MS 20000u
-#define SETTLED_US (60ll * 1000000ll)
+static sg_wifi_list known; /* in RAM only while a network is wanted; wiped when the setup network opens */
+static sg_wifi_seek seek;
+static struct {
+  bool on;
+  uint64_t since_ms;
+  char ssid[SG_WIFI_SSID_MAX + 1];
+} elsewhere; /* on a known network that is not the first */
 
-/* Under the lock. The driver is given the network whose turn it is and told to connect. */
+#define SETTLED_MS 60000u
+
+static uint64_t now_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
+
+static bool linked(void) {
+  wifi_ap_record_t ap;
+  return esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
+}
+
+static bool addressed(void) {
+  esp_netif_ip_info_t ip;
+  return esp_netif_is_netif_up(station) && esp_netif_get_ip_info(station, &ip) == ESP_OK && ip.ip.addr != 0;
+}
+
+static bool fits(const sg_wifi_net *net) {
+  size_t ssid_len = strlen(net->ssid), pass_len = strlen(net->password);
+  return ssid_len != 0 && ssid_len <= sizeof((wifi_config_t *)0)->sta.ssid && sg_wifi_password_ok(net->password, pass_len);
+}
+
+/* The driver is given the network whose turn it is and told to connect. */
 static bool connect_turn(void) {
   wifi_config_t wc;
-  const sg_wifi_net *net = &known.net[turn.index];
-  size_t ssid_len = strlen(net->ssid), pass_len = strlen(net->password);
+  const sg_wifi_net *net = &known.net[seek.turn.index];
+  size_t pass_len;
   esp_err_t err;
-  /* 64 characters fill the driver's field with no terminator: that is how it takes a raw key in hexadecimal. */
-  if (turn.index >= known.count || ssid_len == 0 || ssid_len > sizeof wc.sta.ssid || pass_len > sizeof wc.sta.password ||
-      !sg_wifi_password_ok(net->password, pass_len)) return false;
+  if (seek.turn.index >= known.count || !fits(net)) return false;
+  pass_len = strlen(net->password);
   memset(&wc, 0, sizeof wc);
-  memcpy(wc.sta.ssid, net->ssid, ssid_len);
+  /* 64 characters fill the driver's field with no terminator: that is how it takes a raw key in hexadecimal. */
+  memcpy(wc.sta.ssid, net->ssid, strlen(net->ssid));
   memcpy(wc.sta.password, net->password, pass_len);
   /* An open network is joined only when the person entered no password; a network with a password must be WPA2. */
   wc.sta.threshold.authmode = pass_len ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
@@ -56,84 +90,106 @@ static bool connect_turn(void) {
   return err == ESP_OK && esp_wifi_connect() == ESP_OK;
 }
 
-/* Under the lock. The current network ended or could not be joined: the next one is tried after a pause. Not at once
- * and not at a fixed pace: a wrong or changed password must not hammer the access point. */
-static void next_turn(void) {
-  uint32_t pause_ms = sg_wifi_turn_lost(&turn, up_since_us != 0);
-  up_since_us = 0;
-  esp_timer_stop(reconnect_timer);
-  esp_timer_start_once(reconnect_timer, (uint64_t)pause_ms * 1000);
+static void act(sg_seek_act what) {
+  if (what == SG_SEEK_CONNECT && !connect_turn()) what = sg_seek_refused(&seek, now_ms());
+  /* One that is not taken is given again at a later look, while the network is still there. */
+  if (what == SG_SEEK_DISCONNECT) (void)esp_wifi_disconnect();
 }
 
-static void reconnect(void *arg) {
-  (void)arg;
-  xSemaphoreTake(lock, portMAX_DELAY);
-  if (want_station && !(xEventGroupGetBits(events) & GOT_IP)) {
-    if (associated_since_us) {
-      /* No address in time: the disconnect event that follows moves on to the next network. A timer that was already
-       * on its way when the access point let the device in ends nothing. */
-      if (esp_timer_get_time() - associated_since_us >= (int64_t)NO_ADDRESS_MS * 1000) esp_wifi_disconnect();
-    } else if (!connect_turn()) {
-      /* No event follows a connect that was not started. */
-      next_turn();
-    }
+/* What the other tasks read. */
+static void show(void) {
+  bool up = seek.phase == SG_SEEK_UP;
+  if (up) xEventGroupSetBits(events, GOT_IP);
+  else xEventGroupClearBits(events, GOT_IP);
+  xSemaphoreTake(look_lock, portMAX_DELAY);
+  elsewhere.on = up && seek.turn.index > 0 && seek.turn.index < known.count;
+  if (elsewhere.on) {
+    elsewhere.since_ms = seek.up_since_ms;
+    memcpy(elsewhere.ssid, known.net[seek.turn.index].ssid, sizeof elsewhere.ssid);
   }
-  xSemaphoreGive(lock);
+  xSemaphoreGive(look_lock);
 }
 
-/* Under the lock. */
-static void turn_is(const wifi_event_sta_connected_t *joined) {
+static bool take_join(const sg_wifi_list *list) {
+  if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK) return false;
+  known = *list;
+  mode = SG_NET_STATION;
+  act(sg_seek_begin(&seek, known.count, now_ms(), linked()));
+  return true;
+}
+
+/* The network in use, or being tried, keeps its turn under its new place. */
+static void take_known(const sg_wifi_list *list) {
   uint8_t i;
-  for (i = 0; i < known.count; i++) {
-    size_t len = strlen(known.net[i].ssid);
-    if (len == joined->ssid_len && memcmp(known.net[i].ssid, joined->ssid, len) == 0) turn.index = i;
+  if (seek.phase == SG_SEEK_IDLE) return;
+  for (i = 0; i < list->count && strcmp(list->net[i].ssid, known.net[seek.turn.index].ssid) != 0; i++) {}
+  known = *list;
+  seek.turn.count = known.count;
+  seek.turn.index = i < known.count ? i : 0;
+  seek.turn.tried = 0;
+}
+
+static void station_task(void *arg) {
+  (void)arg;
+  for (;;) {
+    ask_t ask = {.kind = ASK_LOOK};
+    uint32_t wait = sg_seek_wait_ms(&seek, now_ms());
+    /* One tick more: a look a moment before the end of a phase would only be made again. */
+    (void)xQueueReceive(asks, &ask, wait == UINT32_MAX ? portMAX_DELAY : pdMS_TO_TICKS(wait) + 1);
+    switch (ask.kind) {
+      case ASK_LOOK: break;
+      case ASK_DROPPED: act(sg_seek_dropped(&seek, now_ms())); break;
+      case ASK_JOIN: answer = take_join(ask.list); break;
+      case ASK_KNOWN: take_known(ask.list); break;
+      case ASK_LEAVE:
+        act(sg_seek_end(&seek, linked()));
+        sg_wipe(&known, sizeof known);
+        mode = ask.next;
+        break;
+    }
+    if (seek.phase != SG_SEEK_IDLE) act(sg_seek_look(&seek, now_ms(), linked(), addressed()));
+    show();
+    if (ask.kind >= ASK_JOIN) xSemaphoreGive(answered);
   }
 }
 
+static bool put(ask_t ask) {
+  bool ok;
+  xSemaphoreTake(one_caller, portMAX_DELAY);
+  xQueueSend(asks, &ask, portMAX_DELAY);
+  xSemaphoreTake(answered, portMAX_DELAY);
+  ok = answer;
+  xSemaphoreGive(one_caller);
+  return ok;
+}
+
+/* The setup network is never opened from here. A message that finds no room is not waited for: the next look, at most
+ * SG_SEEK_LOOK_MS away, reads the same thing from the driver. */
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
+  ask_t ask = {.kind = ASK_LOOK};
   (void)arg;
-  if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-    xEventGroupClearBits(events, GOT_IP);
-    /* The network went away or could not be joined: the known ones are tried in turn. The setup network is never
-     * opened from here. */
-    xSemaphoreTake(lock, portMAX_DELAY);
-    associated_since_us = 0;
-    if (want_station) next_turn();
-    xSemaphoreGive(lock);
-  } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
-    xSemaphoreTake(lock, portMAX_DELAY);
-    associated_since_us = esp_timer_get_time();
-    esp_timer_stop(reconnect_timer);
-    /* The network the driver says it joined is the current one, whatever a late event made of the turn. */
-    turn_is(data);
-    if (want_station && known.count > 1) {
-      esp_timer_start_once(reconnect_timer, (uint64_t)NO_ADDRESS_MS * 1000);
-    }
-    xSemaphoreGive(lock);
-  } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-    xSemaphoreTake(lock, portMAX_DELAY);
-    esp_timer_stop(reconnect_timer);
-    if (up_since_us == 0) up_since_us = esp_timer_get_time();
-    xEventGroupSetBits(events, GOT_IP);
-    xSemaphoreGive(lock);
-  }
+  (void)data;
+  if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) ask.kind = ASK_DROPPED;
+  else if (base == WIFI_EVENT && id != WIFI_EVENT_STA_CONNECTED) return;
+  (void)xQueueSend(asks, &ask, 0);
 }
 
 esp_err_t sg_net_init(void) {
   wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
   esp_err_t err;
-  const esp_timer_create_args_t timer = {.callback = reconnect, .name = "sg_reconnect"};
   events = xEventGroupCreate();
-  lock = xSemaphoreCreateMutex();
-  if (!events || !lock) return ESP_ERR_NO_MEM;
-  if ((err = esp_timer_create(&timer, &reconnect_timer)) != ESP_OK) return err;
+  asks = xQueueCreate(16, sizeof(ask_t));
+  one_caller = xSemaphoreCreateMutex();
+  look_lock = xSemaphoreCreateMutex();
+  answered = xSemaphoreCreateBinary();
+  if (!events || !asks || !one_caller || !look_lock || !answered) return ESP_ERR_NO_MEM;
   /* The radio driver and the address handler print the network's name and the device's address at their
    * information level. Stored data is not written to the console, so they are held to warnings. */
   esp_log_level_set("wifi", ESP_LOG_WARN);
   esp_log_level_set("esp_netif_handlers", ESP_LOG_WARN);
   if ((err = esp_netif_init()) != ESP_OK) return err;
   if ((err = esp_event_loop_create_default()) != ESP_OK) return err;
-  esp_netif_create_default_wifi_sta();
+  station = esp_netif_create_default_wifi_sta();
   esp_netif_create_default_wifi_ap();
   /* The driver would otherwise save the network name and password in its own NVS namespace, in plain text and
    * out of reach of our reset. Both switches are needed: no driver NVS at all, and RAM as its storage. */
@@ -142,39 +198,21 @@ esp_err_t sg_net_init(void) {
   if ((err = esp_wifi_set_storage(WIFI_STORAGE_RAM)) != ESP_OK) return err;
   esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL, NULL);
   esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL, NULL);
+  esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_LOST_IP, on_event, NULL, NULL);
   if ((err = esp_wifi_set_mode(WIFI_MODE_STA)) != ESP_OK) return err;
   /* A desk display is mains powered; power save costs latency and missed beacons. */
   esp_wifi_set_ps(WIFI_PS_NONE);
-  return esp_wifi_start();
+  if ((err = esp_wifi_start()) != ESP_OK) return err;
+  return xTaskCreate(station_task, "sg_station", 3584, NULL, 5, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 sg_net_mode_t sg_net_mode(void) { return mode; }
 
 bool sg_net_join_known(const sg_wifi_list *list, uint32_t timeout_ms) {
-  bool ok, started = false;
-  if (list->count == 0 || list->count > SG_WIFI_KNOWN_MAX || esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK) return false;
-  xSemaphoreTake(lock, portMAX_DELAY);
-  /* A retry left over from an earlier network must not fire into this attempt. */
-  esp_timer_stop(reconnect_timer);
-  xEventGroupClearBits(events, GOT_IP);
-  up_since_us = associated_since_us = 0;
-  known = *list;
-  sg_wifi_turn_start(&turn, list->count);
-  want_station = true;
-  mode = SG_NET_STATION;
-  started = connect_turn();
-  if (!started && known.count > 1) {
-    /* No event follows a connect that was not started: the others are tried from here. */
-    next_turn();
-    started = true;
-  }
-  if (!started) {
-    want_station = false;
-    mode = SG_NET_IDLE;
-    sg_wipe(&known, sizeof known);
-  }
-  xSemaphoreGive(lock);
-  if (!started) return false;
+  bool ok;
+  if (list->count == 0 || list->count > SG_WIFI_KNOWN_MAX || (list->count == 1 && !fits(&list->net[0]))) return false;
+  /* Answered once the network before was let go of: an address it had is not taken for this one's. */
+  if (!put((ask_t){.kind = ASK_JOIN, .list = list})) return false;
   ok = (xEventGroupWaitBits(events, GOT_IP, pdFALSE, pdTRUE, pdMS_TO_TICKS(timeout_ms)) & GOT_IP) != 0;
   ESP_LOGI(TAG, "join: %s", ok ? "address received" : "no address in time");
   return ok;
@@ -190,45 +228,25 @@ bool sg_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
 }
 
 void sg_net_set_known(const sg_wifi_list *list) {
-  xSemaphoreTake(lock, portMAX_DELAY);
-  if (want_station && list->count > 0 && list->count <= SG_WIFI_KNOWN_MAX) {
-    known = *list;
-    turn.count = list->count;
-    turn.index = 0;
-    turn.tried = 0;
-  }
-  xSemaphoreGive(lock);
+  if (list->count > 0 && list->count <= SG_WIFI_KNOWN_MAX) (void)put((ask_t){.kind = ASK_KNOWN, .list = list});
 }
 
 bool sg_net_settled_elsewhere(char ssid[SG_WIFI_SSID_MAX + 1]) {
   bool settled;
-  xSemaphoreTake(lock, portMAX_DELAY);
-  settled = want_station && turn.index > 0 && turn.index < known.count && up_since_us != 0 &&
-            esp_timer_get_time() - up_since_us >= SETTLED_US;
-  if (settled) memcpy(ssid, known.net[turn.index].ssid, SG_WIFI_SSID_MAX + 1);
-  xSemaphoreGive(lock);
+  xSemaphoreTake(look_lock, portMAX_DELAY);
+  settled = elsewhere.on && now_ms() - elsewhere.since_ms >= SETTLED_MS;
+  if (settled) memcpy(ssid, elsewhere.ssid, sizeof elsewhere.ssid);
+  xSemaphoreGive(look_lock);
   return settled;
 }
 
 bool sg_net_connected(void) { return mode == SG_NET_STATION && (xEventGroupGetBits(events) & GOT_IP) != 0; }
 
-static void drop_station(sg_net_mode_t next) {
-  xSemaphoreTake(lock, portMAX_DELAY);
-  want_station = false;
-  esp_timer_stop(reconnect_timer);
-  esp_wifi_disconnect();
-  xEventGroupClearBits(events, GOT_IP);
-  up_since_us = associated_since_us = 0;
-  sg_wipe(&known, sizeof known);
-  mode = next;
-  xSemaphoreGive(lock);
-}
-
-void sg_net_leave(void) { drop_station(SG_NET_IDLE); }
+void sg_net_leave(void) { (void)put((ask_t){.kind = ASK_LEAVE, .next = SG_NET_IDLE}); }
 
 void sg_net_set_setup(bool open) {
   if (open) {
-    drop_station(SG_NET_SETUP);
+    (void)put((ask_t){.kind = ASK_LEAVE, .next = SG_NET_SETUP});
   } else if (mode == SG_NET_SETUP) {
     mode = SG_NET_IDLE;
   }

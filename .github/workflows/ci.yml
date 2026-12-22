@@ -135,8 +135,10 @@ jobs:
         shell: bash
         run: |
           set -eu
-          cc -Wall -Wextra -Werror -I tests/stubs -I . -I ../../../core/include tests/wifi_list_test.c wifi_list.c wifi_pair.c known_networks.c -o /tmp/wifi_list_test
+          cc -Wall -Wextra -Werror -I tests/stubs -I . -I ../../../core/include tests/wifi_list_test.c wifi_list.c wifi_pair.c known_networks.c ../../../core/src/sg_sha256.c ../../../core/src/sg_encode.c -o /tmp/wifi_list_test
           /tmp/wifi_list_test
+          cc -Wall -Wextra -Werror -I . tests/wifi_seek_test.c wifi_seek.c wifi_list.c wifi_pair.c -o /tmp/wifi_seek_test
+          /tmp/wifi_seek_test
       - name: Only a button that commits waits out its screen's guard; cancel is taken at once
         working-directory: boards/m5stack-cores3
         shell: bash

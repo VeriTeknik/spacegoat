@@ -13,7 +13,8 @@ if(CONFIG_SG_DEV_EXTRA_CA)
 endif()
 
 idf_component_register(
-  SRCS "storage.c" "net.c" "hub_client.c" "setup_ap.c" "face_layout.c" "wifi_pair.c" "wifi_list.c" "known_networks.c"
+  SRCS "storage.c" "net.c" "hub_client.c" "setup_ap.c" "face_layout.c" "wifi_pair.c" "wifi_list.c" "wifi_seek.c"
+       "known_networks.c"
   INCLUDE_DIRS "."
   REQUIRES sg_core
   PRIV_REQUIRES nvs_flash esp_wifi esp_netif esp_event esp_http_client esp_http_server esp-tls mbedtls esp_timer lwip
