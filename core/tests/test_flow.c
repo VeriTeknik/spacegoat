@@ -1317,7 +1317,7 @@ static void test_cancel_always_takes_a_waiting_erase_back(void) {
   CHECK(r.f.want_wipe);
   look(&r);
   r.t.input_down_ms = r.t.mono_ms - 100u;
-  sg_flow_shown_anew(&r.f);
+  r.f.anew = 1; /* as set by the flow itself; sg_flow_shown_anew drops the "erase" on its own (the next test) */
   status_answer(&r, 200, CALM);
   r.t.input = SG_IN_PRIMARY;
   CHECK_INT(sg_flow_step(&r.f, &r.t), SG_JOB_NONE);
@@ -1325,6 +1325,25 @@ static void test_cancel_always_takes_a_waiting_erase_back(void) {
   r.t.input_down_ms = 0;
   CHECK(!r.f.want_wipe);
   CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+}
+
+/* What waits behind a job is dropped when the board says the screen is new again: the input that would have taken it
+ * back is held back by that same new screen, so it must not be done without a fresh choice. */
+static void test_a_screen_new_again_drops_what_was_waiting(void) {
+  rig r;
+  /* An "erase", and no input at all afterwards. */
+  reset_open_with_erase_waiting(&r, CALM);
+  CHECK(r.f.want_wipe);
+  sg_flow_shown_anew(&r.f);
+  CHECK(!r.f.want_wipe);
+  status_answer(&r, 200, CALM);
+  CHECK_INT(sg_flow_step(&r.f, &r.t), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  /* A "correct" and a "pair again" as well, with the name that was pressed on. */
+  r.f.want_store_confirmed = r.f.want_erase_pairing = 1;
+  r.f.pressed_company[0] = 'x';
+  sg_flow_shown_anew(&r.f);
+  CHECK(!r.f.want_store_confirmed && !r.f.want_erase_pairing && !r.f.pressed_company[0]);
 }
 
 /* Fewer critical items are not a new screen: a hold that began before them is taken, and what the reset question
@@ -3102,6 +3121,7 @@ void test_flow(void) {
   test_only_what_reached_the_glass_counts();
   test_cancel_is_taken_in_the_turn_an_alert_grows_behind_the_question();
   test_cancel_always_takes_a_waiting_erase_back();
+  test_a_screen_new_again_drops_what_was_waiting();
   test_a_smaller_alert_does_not_take_a_hold_away();
   test_committing_buttons_wait_for_a_look();
   test_guard_counts_from_the_glass();

@@ -286,7 +286,13 @@ void sg_flow_ask_reset(sg_flow *f) {
 
 void sg_flow_drop_reset(sg_flow *f) { f->asking_reset = f->want_wipe = 0; }
 
-void sg_flow_shown_anew(sg_flow *f) { f->anew = 1; }
+void sg_flow_shown_anew(sg_flow *f) {
+  f->anew = 1;
+  /* What was chosen on the frame that is no longer vouched for, and still waits behind a job, is not done later: the
+   * input that would have taken it back (a hold, "not my company?") is held back by the same new screen. */
+  f->want_wipe = f->want_store_confirmed = f->want_erase_pairing = 0;
+  sg_wipe(f->pressed_company, sizeof f->pressed_company);
+}
 
 int sg_flow_input_began_on_shown(const sg_flow *f, uint64_t down_ms) {
   if (f->anew || f->presenting) return 0;

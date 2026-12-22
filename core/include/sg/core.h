@@ -522,7 +522,8 @@ int sg_flow_input_began_on_shown(const sg_flow *f, uint64_t down_ms);
 /* The board put the flow's screen back on the glass after something of its own stood in front of it, or after the
  * glass was dark: the next screen handed out is new to the person. From this call on a committing button takes no
  * press, in a step before the next sg_flow_view_get as well, until that screen is presented (sg_flow_presented) and
- * SG_FLOW_COMMIT_GUARD_MS has passed, as for any new question. sg_flow_cover(f, 0) does this too. */
+ * SG_FLOW_COMMIT_GUARD_MS has passed, as for any new question. sg_flow_cover(f, 0) does this too. An "erase", a
+ * "correct" or a "pair again" still waiting behind a job is dropped: it must be chosen again. */
 void sg_flow_shown_anew(sg_flow *f);
 /* The frame of the screen sg_flow_view_get handed out last has reached the glass, at `now_ms` (the clock of mono_ms,
  * read after the frame was sent to the display, not before it was drawn). A board calls it after every frame it
