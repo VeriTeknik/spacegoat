@@ -7,8 +7,9 @@
  *   button:   released before 1 s: short. Released between 1 s and 5 s: long. Held 5 s: a hold, and its release
  *             is nothing.
  *   touch:    lifted before 5 s: a touch where it was lifted, or a swipe when it went at least 60 pixels across
- *             and more across than up or down between where it came down and where it was lifted. Held 5 s: a
- *             hold, and lifting is nothing, however far it went.
+ *             and more across than up or down between where it came down and where it was lifted. On a board that
+ *             sets `flick_px`, a flick is a swipe as well: lifted within 250 ms, at least that far across, and at
+ *             least twice as far across as up or down. Held 5 s: a hold, and lifting is nothing, however far it went.
  */
 #ifndef SG_PRESS_H
 #define SG_PRESS_H
@@ -20,6 +21,7 @@
 #define SG_PRESS_LONG_MS 1000u
 #define SG_PRESS_HOLD_MS 5000u
 #define SG_PRESS_SWIPE_PX 60
+#define SG_PRESS_FLICK_MS 250u
 
 typedef enum { SG_KEYC_OTHER, SG_KEYC_FOCUS, SG_KEYC_SELECT, SG_KEYC_TAP, SG_KEYC_HOLD } sg_key_class;
 
@@ -30,6 +32,10 @@ typedef struct {
   int spent; /* the hold was reported; the release means nothing */
   int32_t x, y;   /* where it is now */
   int32_t x0, y0; /* where it came down */
+  /* For a finger: how far across a flick goes at least, in pixels. The board's, set once and kept by every call here;
+   * 0: no flicks. A finger that goes over the glass fast is read only two or three times, so little of its way is
+   * seen. It has to be more than a plain tap drifts on that panel. */
+  int32_t flick_px;
 } sg_press;
 
 /* `value` as evdev gives it: 1 down, 0 up, 2 repeat. */

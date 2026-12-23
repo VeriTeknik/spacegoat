@@ -52,6 +52,9 @@ _Static_assert(LV_USE_TINY_TTF == 1, "LVGL is not built with boards/common/lvgl/
 static const char *TAG = "sg";
 
 #define TURN_MS 20u
+/* A flick (press.h): the finger is read about every 22 ms, so of a fast swipe only 17 to 47 pixels were seen; plain
+ * taps drifted at most 3 pixels within 150 ms, and one of 190 ms 8 (measured on the board, 24.12.2026). */
+#define FLICK_PX 15
 /* How long the setup network waits for a saved network, says how a session ended and waits for a late views call:
  * turn_rule.h. */
 /* The screen goes dark after this long with nothing to say and nobody touching it (design 6a; Maylo's 10 minutes). */
@@ -470,10 +473,13 @@ static int draw_views(const sg_flow_tick *tick, bool setup_on, int turn) {
   id = sg_rotation_showing(&app.rotation, body ? body->level : SG_LEVEL_UNKNOWN, body ? 1 : 0, tick->mono_ms, turn, &live);
   if (!body) return 0;
   if (body->level == SG_LEVEL_CRITICAL && strcmp(id, SG_VIEW_STATUS_ID) == 0) {
-    /* Back by itself in place of a view (its 15 seconds over, or the view gone): new to the person, though the flow's
-     * screen is the same. A finger that came down on the view answers nothing here: it would silence an alert, or
-     * turn it away again (8.1). */
-    if (app.view_id[0] && !turn) sg_flow_shown_anew(&app.flow);
+    /* Back in place of a view, by itself (its 15 seconds over, or the view gone) or by hand: new to the person, though
+     * the flow's screen is the same. A press that began on the view answers nothing here: it would silence an alert,
+     * or turn it away again (8.1). Told by what stood and what stands, not by the input: the rotation may not have
+     * taken it. */
+    if (app.view_id[0]) {
+      sg_flow_status_returned(&app.flow, tick->mono_ms);
+    }
     app.status_turns = true;
     return 0;
   }
@@ -871,6 +877,7 @@ void app_main(void) {
   }
 
   /* Lit from the start (app.sleep is not dark): the controller, just reset, is kept awake (sg_touch_keeper). */
+  app.finger.flick_px = FLICK_PX;
   open_touch(mono_ms());
   start();
   ESP_LOGI(TAG, "loop: free internal %u (largest block %u), PSRAM %u bytes; main stack left %u bytes",

@@ -294,6 +294,11 @@ void sg_flow_shown_anew(sg_flow *f) {
   sg_wipe(f->pressed_company, sizeof f->pressed_company);
 }
 
+void sg_flow_status_returned(sg_flow *f, uint64_t mono_ms) {
+  if (mono_ms > f->shown_at_ms) f->shown_at_ms = mono_ms;
+  f->presenting = 1;
+}
+
 int sg_flow_input_began_on_shown(const sg_flow *f, uint64_t down_ms) {
   if (f->anew || f->presenting) return 0;
   return !down_ms || down_ms >= f->shown_at_ms;

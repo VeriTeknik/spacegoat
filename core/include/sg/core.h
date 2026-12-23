@@ -527,6 +527,10 @@ int sg_flow_input_began_on_shown(const sg_flow *f, uint64_t down_ms);
  * SG_FLOW_COMMIT_GUARD_MS has passed, as for any new question. sg_flow_cover(f, 0) does this too. An "erase", a
  * "correct" or a "pair again" still waiting behind a job is dropped: it must be chosen again. */
 void sg_flow_shown_anew(sg_flow *f);
+/* The status screen stands again in place of a view, in the very frame being drawn: called after sg_flow_view_get, in
+ * the same turn. New from `mono_ms`, and presented with this frame, not with the next as after sg_flow_shown_anew: a
+ * press that began on the view answers nothing, and one that begins once the frame is on the glass is taken. */
+void sg_flow_status_returned(sg_flow *f, uint64_t mono_ms);
 /* The frame of the screen sg_flow_view_get handed out last has reached the glass, at `now_ms` (the clock of mono_ms,
  * read after the frame was sent to the display, not before it was drawn). A board calls it after every frame it
  * presents. The guard of a committing button counts from the moment the new question is on the glass: from a screen

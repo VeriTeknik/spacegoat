@@ -947,6 +947,13 @@ static void status_view(const sg_status_body *body, sg_view *out) {
   sg_wipe(&s, sizeof s);
 }
 
+/* The flow's screen became new: it was not waiting to be presented, or it is another one since (a new shown_at). */
+static void note_presenting(void) {
+  if (app.flow.presenting && (!app.flow_was_presenting || app.flow.shown_at_ms != app.flow_was_shown_at)) app.present_gen++;
+  app.flow_was_presenting = app.flow.presenting;
+  app.flow_was_shown_at = app.flow.shown_at_ms;
+}
+
 /*
  * The status screen as views (spec/device.md, section 10). Which view stands is the core's rotation, asked on every
  * frame with what is true now: the level, whether the flow hands out a status (only one of a confirmed company that
@@ -983,10 +990,14 @@ static int draw_views(const sg_flow_tick *tick, int setup_on, int menu_on, int t
   id = sg_rotation_showing(&app.rotation, body ? body->level : SG_LEVEL_UNKNOWN, body ? 1 : 0, tick->mono_ms, turn, &live);
   if (!body) return 0;
   if (body->level == SG_LEVEL_CRITICAL && strcmp(id, SG_VIEW_STATUS_ID) == 0) {
-    /* Back by itself in place of a view (its 15 seconds over, or the view gone): new to the person, though the flow's
-     * screen is the same. A finger that came down on the view answers nothing here: it would silence an alert, or
-     * turn it away again (8.1). */
-    if (app.view_id[0] && !turn) sg_flow_shown_anew(&app.flow);
+    /* Back in place of a view, by itself (its 15 seconds over, or the view gone) or by hand: new to the person, though
+     * the flow's screen is the same. A press that began on the view answers nothing here: it would silence an alert,
+     * or turn it away again (8.1). Told by what stood and what stands, not by the input: the rotation may not have
+     * taken it. */
+    if (app.view_id[0]) {
+      sg_flow_status_returned(&app.flow, tick->mono_ms);
+      note_presenting();
+    }
     app.status_turns = 1;
     return 0;
   }
@@ -1180,10 +1191,7 @@ void sg_app_turn(const sg_raw_input *input) {
   if (tones && app.config.tone) app.config.tone(tones);
 
   sg_flow_view_get(&app.flow, &tick, &app.view);
-  /* The flow's screen became new: it was not waiting to be presented, or it is another one since (a new shown_at). */
-  if (app.flow.presenting && (!app.flow_was_presenting || app.flow.shown_at_ms != app.flow_was_shown_at)) app.present_gen++;
-  app.flow_was_presenting = app.flow.presenting;
-  app.flow_was_shown_at = app.flow.shown_at_ms;
+  note_presenting();
   /* The focus starts on the safe button of every screen, and goes back to it when the question changes: a
    * person who had moved it to "correct" for one name has not moved it for the next. */
   if (app.view.screen != app.last_screen || strcmp(app.focus_company, app.view.company ? app.view.company : "") != 0) app.focus_secondary = 0;
