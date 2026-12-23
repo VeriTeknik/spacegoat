@@ -540,6 +540,7 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       if (events & SG_EV_ALERT_CRITICAL) {
         f->tones |= SG_FLOW_TONE_CRITICAL;
         f->flash_until_s = t->now_s + SG_FLOW_FLASH_S;
+        f->alerts++;
       }
       if (events & SG_EV_ALERT_RECOVERED) f->tones |= SG_FLOW_TONE_RECOVERED;
       /* A new or grown critical alert makes the status screen new at once: an input ending in this turn, before the
@@ -628,6 +629,7 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
 void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
   memset(out, 0, sizeof *out);
   out->remaining_s = -1;
+  out->alerts = f->alerts;
   out->screen = screen_of(f, t->now_s, t->net_up, &out->reason);
   switch (out->screen) {
     case SG_SCREEN_PAIRING:

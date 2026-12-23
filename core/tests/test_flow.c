@@ -1593,6 +1593,18 @@ static void test_tones_flash_and_turns(void) {
   rig_reading(&r, CRIT);
   CHECK_INT(sg_flow_take_tones(&r.f), SG_FLOW_TONE_CRITICAL);
   CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  /* Counted for the rotation: one with a new alert and one as it grows, none for the same or fewer. */
+  CHECK_INT(view(&r).alerts, 1);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_THREE);
+  CHECK_INT(view(&r).alerts, 2);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  CHECK_INT(view(&r).alerts, 2);
+
+  rig_reading(&r, CRIT);
   /* The frame of a fresh alert: on and off every 400 ms, for 10 seconds. */
   r.t.mono_ms = 0;
   CHECK_INT(view(&r).flash_on, 1);

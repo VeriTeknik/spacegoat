@@ -91,8 +91,8 @@ def why_refused(public, method, path, headers, key_id=KEY_ID, now=None):
 
 
 def status_body(level, pace=5, update=None):
-    if level == "critical":
-        headline = {"level": "critical", "label": "unreachable", "count": 1, "revision": "00000000000000c1",
+    if level in ("critical", "critical-more"):  # the second: the same alert, grown
+        headline = {"level": "critical", "label": "unreachable", "count": 1 if level == "critical" else 2, "revision": "00000000000000c1",
                     "items": [{"kind": "vps", "name": "web-1", "since": "2026-12-01T09:12:00.000Z"}]}
         reachable = 2
     elif level == "decision_pending":
@@ -939,11 +939,20 @@ def main():
             critical = [t for t, level in hub.served if level == "critical"]
             at, what = d.next_drawn(3)
             check("critical: the critical status screen is drawn at once", bool(critical) and what == "screen status-critical" and at - critical[0] < 1.0)
-            d.say("select")
+            _, what = d.next_drawn(12)
+            check("and nothing turns by itself while it is critical", what is None)
             d.say("swipe left")
-            d.say("focus")
-            at, what = d.next_drawn(12)
-            check("and nothing else is drawn while it is critical, no view and no card, not even by hand", what is None)
+            turned, what = d.next_drawn(3)
+            check("critical: a swipe shows the next view (%s)" % what, what == "view b")
+            back, what = d.next_drawn(18)
+            check("and the critical status is back 15 s later (%s)" % what,
+                  what == "screen status-critical" and turned is not None and back is not None and 14.0 <= back - turned <= 15.0 + MARGIN_S)
+            d.say("swipe right")
+            _, what = d.next_drawn(3)
+            check("critical: a swipe the other way shows the last view (%s)" % what, what == "view a")
+            hub.level = "critical-more"
+            _, what = d.next_drawn(8)
+            check("an alert that grows brings the critical status back at once (%s)" % what, what == "screen status-critical")
             hub.level = "calm"
             served = len(hub.served)
             end = time.monotonic() + 10

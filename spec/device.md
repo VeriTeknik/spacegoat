@@ -373,7 +373,7 @@ A board has at most four inputs, however it reads them (a touch panel, a keyboar
 | hold | Five seconds, on any screen but "stopped". On a board without a setup network it asks "reset this device?"; a board with one opens the setup screen instead (section 5), or a menu of its own in which the setup network and the reset question are items |
 
 There is no fifth input for views.
-While views turn (section 10.5), primary on the status screen is "next view" and secondary is "previous view"; on a touch board a horizontal swipe is delivered as one of these two (right to left as primary, left to right as secondary).
+While views turn, and under a critical level when there are views (section 10.5), primary on the status screen is "next view" and secondary is "previous view"; on a touch board a horizontal swipe is delivered as one of these two (right to left as primary, left to right as secondary).
 A board with no input does not change views by hand.
 None of this sends anything to the hub service.
 
@@ -709,7 +709,7 @@ Views take turns on the status screen according to the company's level:
 |---|---|
 | `calm` | The views of the turn, one after the other |
 | `decision_pending` | The views of the turn, one after the other, with the status view as every second view shown: status, a hub or local view, status, the next one. The status view's own place in the turn is not used then. This is a rule, not a setting |
-| `critical` | No turning: the status as section 7.5 describes, its items in turn, the flashing frame of a new alert (8.4) and the reminders of 7.6. A board may draw it with its status screen rather than as a view |
+| `critical` | The status as section 7.5 describes, its items in turn, the flashing frame of a new alert (8.4) and the reminders of 7.6. Nothing turns by itself; an input shows another view for a while (**Inputs**, below). A board may draw the status with its status screen rather than as a view |
 | `unknown` | The status view only |
 
 A status older than its 60 seconds, or a hub that cannot be read, is the "cannot be read" screen of section 8.2, with no views.
@@ -733,7 +733,11 @@ It orders local views (and may place the status view among them); it cannot name
 
 **Inputs.** While views turn, primary shows the next view of the turn and secondary the previous one, wrapping at the ends (section 8.1); the view shown stands for its whole time, and the turn goes on from it.
 On the status view a tap silences reminders, as section 7.6 says; on a hub view or a local view a tap does nothing.
-When nothing turns, primary and secondary do nothing on the status screen.
+Under `critical` they step through the same views, in the order of a `calm` turn, starting from the status.
+The status comes back 15 seconds after the last such input, and at once when an alert is new or its `count` grows; until then the views do not turn.
+Only the picture is away: the sounds and reminders of 7.6 go on, and the dot of a view keeps the company's level.
+An input that began on another screen than the one on the glass (8.1) turns nothing.
+When there is nothing to turn to, primary and secondary do nothing on the status screen.
 No input is an answer to a view: no view carries a button, and a touch on a view confirms nothing.
 
 **Sound.** Views turn without sound. Sounds and reminders are those of section 7.6, whatever view is on the screen.
