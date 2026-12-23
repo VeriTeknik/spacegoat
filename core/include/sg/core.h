@@ -926,9 +926,9 @@ int sg_rotation_parse(const char *line, sg_rotation *out);
 /*
  * The id of the view to draw now: SG_VIEW_STATUS_ID or one of `live`'s, as a string held in `r`. Asked on every
  * frame. The turn is the status, the hub views right after it in their order (wherever the line puts the status),
- * then the local views. Hub views are shown whether or not a line is set. Views turn only while the level is calm or
- * decision_pending, `fresh` is 1 (the status was read within its time) and a hub view or a local view of the
- * rotation is live; otherwise the status is returned in this very call and nothing turns. Under decision_pending the
+ * then the local views. Hub views are shown whether or not a line is set. Views turn by themselves only while the level is calm or
+ * decision_pending, and by hand under critical too, `fresh` is 1 (the status was read within its time) and a hub view
+ * or a local view of the rotation is live; otherwise the status is returned in this very call and nothing turns. Under decision_pending the
  * status is every second view. A hub or local view that stops being live on the screen gives way to the status at
  * once, for its whole time. Under a critical level nothing turns by itself: the status stands, an `input` shows the
  * next or previous view (the order of a calm turn), and SG_ROTATION_CRITICAL_BACK_S after the last input the status is

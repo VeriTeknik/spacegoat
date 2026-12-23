@@ -470,6 +470,10 @@ static int draw_views(const sg_flow_tick *tick, bool setup_on, int turn) {
   id = sg_rotation_showing(&app.rotation, body ? body->level : SG_LEVEL_UNKNOWN, body ? 1 : 0, tick->mono_ms, turn, &live);
   if (!body) return 0;
   if (body->level == SG_LEVEL_CRITICAL && strcmp(id, SG_VIEW_STATUS_ID) == 0) {
+    /* Back by itself in place of a view (its 15 seconds over, or the view gone): new to the person, though the flow's
+     * screen is the same. A finger that came down on the view answers nothing here: it would silence an alert, or
+     * turn it away again (8.1). */
+    if (app.view_id[0] && !turn) sg_flow_shown_anew(&app.flow);
     app.status_turns = true;
     return 0;
   }

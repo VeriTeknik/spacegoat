@@ -526,7 +526,7 @@ The body is in one of two formats: the first, below, and the second, which carri
 
 A card is shown as a local view (section 10).
 
-- A local view is drawn only in place of the status view, and only while that status is of a confirmed company, was read within its 60 seconds, and its level is `calm` or `decision_pending`. This is asked again for every frame: the moment one of the three is no longer true, the local view is gone and the status view is shown. A device that is not paired, or whose company is not confirmed, shows no card.
+- A local view is drawn only in place of the status view, and only while that status is of a confirmed company, was read within its 60 seconds, and its level is `calm` or `decision_pending`, or is `critical` and a person turned to the view (section 10.5). This is asked again for every frame: the moment one of the three is no longer true, the local view is gone and the status view is shown. A device that is not paired, or whose company is not confirmed, shows no card.
 - When views take turns, for how long each stands, in which order, and what an input does meanwhile, is section 10.5.
 - A local view is drawn so that it is not taken for the status: in a frame of its own, under a fixed label that says it is a local card, in the colours of section 10.3 and never in those of a level, never with the status's face, and without sound. This lowers the chance of a mix-up and does not remove it: the text of a card is its sender's, and whoever may send cards to a device is trusted by its owner.
 
@@ -735,6 +735,8 @@ It orders local views (and may place the status view among them); it cannot name
 On the status view a tap silences reminders, as section 7.6 says; on a hub view or a local view a tap does nothing.
 Under `critical` they step through the same views, in the order of a `calm` turn, starting from the status.
 The status comes back 15 seconds after the last such input, and at once when an alert is new or its `count` grows; until then the views do not turn.
+A status that comes back by itself is new on the glass (8.1): a press that began on the view before it does nothing.
+A connection that is lost changes this only when the status is 60 seconds old, as under every level.
 Only the picture is away: the sounds and reminders of 7.6 go on, and the dot of a view keeps the company's level.
 An input that began on another screen than the one on the glass (8.1) turns nothing.
 When there is nothing to turn to, primary and secondary do nothing on the status screen.

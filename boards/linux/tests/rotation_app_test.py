@@ -92,7 +92,7 @@ def why_refused(public, method, path, headers, key_id=KEY_ID, now=None):
 
 def status_body(level, pace=5, update=None):
     if level in ("critical", "critical-more"):  # the second: the same alert, grown
-        headline = {"level": "critical", "label": "unreachable", "count": 1 if level == "critical" else 2, "revision": "00000000000000c1",
+        headline = {"level": "critical", "label": "unreachable", "count": 1 if level == "critical" else 2, "revision": "00000000000000c1" if level == "critical" else "00000000000000c2",
                     "items": [{"kind": "vps", "name": "web-1", "since": "2026-12-01T09:12:00.000Z"}]}
         reachable = 2
     elif level == "decision_pending":
@@ -931,7 +931,7 @@ def main():
             d.say("select")
             _, second = d.next_view(3)
             check("with `views = b a`, b comes before a", (first, second) == ("b", "a"))
-            # Critical while a card stands: the status on the frame that read it, and no card while it lasts.
+            # Critical while a card stands: the status on the frame that read it, and a card only by hand while it lasts.
             hub.level = "critical"
             end = time.monotonic() + 10
             while not any(level == "critical" for _, level in hub.served) and time.monotonic() < end:
@@ -947,6 +947,9 @@ def main():
             back, what = d.next_drawn(18)
             check("and the critical status is back 15 s later (%s)" % what,
                   what == "screen status-critical" and turned is not None and back is not None and 14.0 <= back - turned <= 15.0 + MARGIN_S)
+            d.say("select-begun 1500")  # it came down on the view, before the status was back
+            _, what = d.next_drawn(2)
+            check("a press that began on the view does not turn the alert away (%s)" % what, what is None)
             d.say("swipe right")
             _, what = d.next_drawn(3)
             check("critical: a swipe the other way shows the last view (%s)" % what, what == "view a")
