@@ -1593,6 +1593,18 @@ static void test_tones_flash_and_turns(void) {
   rig_reading(&r, CRIT);
   CHECK_INT(sg_flow_take_tones(&r.f), SG_FLOW_TONE_CRITICAL);
   CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  /* Counted for the rotation: one with a new alert and one as it grows, none for the same or fewer. */
+  CHECK_INT(view(&r).alerts, 1);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_THREE);
+  CHECK_INT(view(&r).alerts, 2);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  CHECK_INT(view(&r).alerts, 2);
+
+  rig_reading(&r, CRIT);
   /* The frame of a fresh alert: on and off every 400 ms, for 10 seconds. */
   r.t.mono_ms = 0;
   CHECK_INT(view(&r).flash_on, 1);
@@ -1884,6 +1896,31 @@ static int commits_now(rig *r, sg_input input, sg_job commit_job) {
   r->t.input = SG_IN_NONE;
   r->t.input_down_ms = 0;
   return job == commit_job || r->f.want_wipe || r->f.want_store_confirmed || r->f.want_erase_pairing;
+}
+
+/* The status stands again in place of a view: new, and presented with the very frame that shows it. */
+static void test_status_returned_is_presented_with_its_frame(void) {
+  rig r;
+  sg_flow_view v;
+  uint64_t back, glass;
+  rig_on_question(&r, 2); /* any screen will do: what is new is the glass, not the flow's screen */
+  r.t.mono_ms += 5000u;
+  back = r.t.mono_ms;
+  sg_flow_view_get(&r.f, &r.t, &v);
+  CHECK(!r.f.presenting);
+  sg_flow_status_returned(&r.f, back);
+  CHECK(!sg_flow_input_began_on_shown(&r.f, back + 1u)); /* not on the glass yet */
+  glass = back + 40u;
+  sg_flow_presented(&r.f, glass);
+  CHECK(!sg_flow_input_began_on_shown(&r.f, back - 1u)); /* it began on the view */
+  CHECK(!sg_flow_input_began_on_shown(&r.f, glass - 1u));
+  CHECK(sg_flow_input_began_on_shown(&r.f, glass));
+  /* The next frame of the same screen is not new again: a swipe begun at once is taken. */
+  r.t.mono_ms = glass + 20u;
+  sg_flow_view_get(&r.f, &r.t, &v);
+  CHECK(!r.f.presenting);
+  CHECK_INT(r.f.shown_at_ms, glass);
+  CHECK(sg_flow_input_began_on_shown(&r.f, glass + 1u));
 }
 
 /* spec/device.md 8.1: the guard runs from the moment the question is on the glass. A board steps the flow before it
@@ -3124,6 +3161,7 @@ void test_flow(void) {
   test_a_screen_new_again_drops_what_was_waiting();
   test_a_smaller_alert_does_not_take_a_hold_away();
   test_committing_buttons_wait_for_a_look();
+  test_status_returned_is_presented_with_its_frame();
   test_guard_counts_from_the_glass();
   test_status_keeps_being_read_behind_the_reset_question();
   test_cancel_after_refusal_shows_refused();

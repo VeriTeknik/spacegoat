@@ -2,14 +2,15 @@
 /*
  * Rotation (spec/device.md, "Rotation"): which view stands on the status screen, and for how long. The status view
  * is always there; the hub views right after it, in the order the hub service sent them, and the local views take
- * their turns with it only while the level is calm or decision_pending and the status is fresh. Pure: the clock and
- * the live views come from the caller, and the state is the struct's.
+ * their turns with it only while the level is calm or decision_pending and the status is fresh. Under a critical level
+ * the status stands and nothing turns by itself; an input shows another view, for a while. Pure: the clock and the live
+ * views come from the caller, and the state is the struct's.
  */
 #include <string.h>
 
 #include "sg/core.h"
 
-enum { MODE_NONE, MODE_CALM, MODE_PENDING };
+enum { MODE_NONE, MODE_CALM, MODE_PENDING, MODE_CRITICAL };
 
 static int is_status(const char *id) { return strcmp(id, SG_VIEW_STATUS_ID) == 0; }
 
@@ -349,6 +350,8 @@ static unsigned rank(const sg_rotation *r, const sg_rotation_live *live, const c
 
 static uint64_t duration_ms(const sg_rotation *r) {
   unsigned s = r->seconds;
+  /* Under a critical level a view stands only until the status comes back: one time, whatever the line says. */
+  if (r->mode == MODE_CRITICAL) return (uint64_t)SG_ROTATION_CRITICAL_BACK_S * 1000u;
   if (s < SG_ROTATION_SECONDS_MIN || s > SG_ROTATION_SECONDS_MAX) s = SG_ROTATION_SECONDS_DEFAULT;
   return (uint64_t)s * 1000u;
 }
@@ -359,7 +362,7 @@ static void go_to(sg_rotation *r, const char *id, uint8_t interlude) {
 }
 
 static void advance(sg_rotation *r, const sg_rotation_live *live, int dir) {
-  if (r->mode == MODE_CALM) {
+  if (r->mode != MODE_PENDING) {
     const char *c = step(r, live, r->at, dir, 1);
     /* After a view that went, the status has just stood in its place: it is not shown twice in a row. */
     if (r->interlude && c && is_status(c)) c = step(r, live, SG_VIEW_STATUS_ID, dir, 1);
@@ -386,9 +389,10 @@ static const char *showing(sg_rotation *r, sg_level level, int fresh, uint64_t m
   if (fresh == 1 && n > 0) {
     if (level == SG_LEVEL_CALM) want = MODE_CALM;
     else if (level == SG_LEVEL_DECISION_PENDING) want = MODE_PENDING;
+    else if (level == SG_LEVEL_CRITICAL) want = MODE_CRITICAL;
   }
   if (want == MODE_NONE) {
-    /* Critical, unknown, a status that is not fresh, or nothing to turn with: the status, now. */
+    /* Unknown, a status that is not fresh, or nothing to turn with: the status, now. */
     r->mode = MODE_NONE;
     go_to(r, SG_VIEW_STATUS_ID, 0);
     r->index = r->total = 0;
@@ -398,24 +402,28 @@ static const char *showing(sg_rotation *r, sg_level level, int fresh, uint64_t m
     /* The turn starts from the status, for its whole time. */
     r->mode = want;
     r->since_ms = mono_ms;
-    if (want == MODE_CALM) go_to(r, SG_VIEW_STATUS_ID, 0);
-    else go_to(r, "", 1);
+    if (want == MODE_PENDING) go_to(r, "", 1);
+    else go_to(r, SG_VIEW_STATUS_ID, 0);
     input = 0;
   } else if (on_local(r) && !entry_live(r, live, r->at)) {
     /* The hub or local view on the screen went: the status at once, for its whole time; the turn goes on after it. */
     r->interlude = 1;
     r->since_ms = mono_ms;
     input = 0;
+    /* Under a critical level the turn does not go on after it: the status, from which an input starts. */
+    if (r->mode == MODE_CRITICAL) go_to(r, SG_VIEW_STATUS_ID, 0);
   }
   if (input == 1 || input == -1) {
     advance(r, live, input);
     r->since_ms = mono_ms;
   } else if (mono_ms >= r->since_ms && mono_ms - r->since_ms >= duration_ms(r)) {
-    /* One step per call: a clock read late does not make up the turns it missed. */
-    advance(r, live, 1);
+    /* One step per call: a clock read late does not make up the turns it missed. A critical level has no turn: what
+     * the person looked at gives way to the status, which stays. */
+    if (r->mode == MODE_CRITICAL) go_to(r, SG_VIEW_STATUS_ID, 0);
+    else advance(r, live, 1);
     r->since_ms = mono_ms;
   }
-  if (r->mode == MODE_CALM) {
+  if (r->mode != MODE_PENDING) {
     const char *shown = r->interlude ? SG_VIEW_STATUS_ID : r->at;
     r->total = n + 1;
     r->index = rank(r, live, shown, 1, 0);
@@ -440,9 +448,17 @@ const char *sg_rotation_showing(sg_rotation *r, sg_level level, int fresh, uint6
   return id;
 }
 
+void sg_rotation_alerts(sg_rotation *r, uint32_t alerts) {
+  if (r->alerts == alerts) return;
+  r->alerts = alerts;
+  /* The next call starts from the status and takes no input, as whenever a turn starts. */
+  r->mode = MODE_NONE;
+}
+
 unsigned sg_rotation_progress(const sg_rotation *r, uint64_t mono_ms, unsigned *index, unsigned *count) {
   uint64_t elapsed, dur = duration_ms(r);
-  int turning = r->mode != MODE_NONE && r->total > 0;
+  /* The critical status waits for nothing: there is no bar. */
+  int turning = r->mode != MODE_NONE && r->total > 0 && !(r->mode == MODE_CRITICAL && !on_local(r));
   if (index) *index = turning ? r->index : 0;
   if (count) *count = turning ? r->total : 0;
   if (!turning) return 0;

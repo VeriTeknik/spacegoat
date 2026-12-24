@@ -94,7 +94,10 @@ sg_raw_input sg_press_touch(sg_press *finger, int down, int32_t x, int32_t y, ui
     if (!was_down || spent) return none();
     /* Five seconds is a hold wherever the finger went: a swipe never stands in for it. */
     if (held >= SG_PRESS_HOLD_MS) return of(SG_RAW_HOLD, finger->since_ms);
-    if (across >= SG_PRESS_SWIPE_PX && across > up_down) return of(dx < 0 ? SG_RAW_SWIPE_NEXT : SG_RAW_SWIPE_PREV, finger->since_ms);
+    const int32_t flick = held < SG_PRESS_FLICK_QUICK_MS && finger->flick_quick_px > 0 ? finger->flick_quick_px : finger->flick_px;
+    if ((across >= SG_PRESS_SWIPE_PX && across > up_down) ||
+        (flick > 0 && held <= SG_PRESS_FLICK_MS && across >= flick && across >= 2 * up_down))
+      return of(dx < 0 ? SG_RAW_SWIPE_NEXT : SG_RAW_SWIPE_PREV, finger->since_ms);
     return in;
   }
 }

@@ -326,6 +326,54 @@ int main(void) {
   p.spent = 1;
   CHECK(KIND(sg_press_touch(&p, 1, 300, 200, 30100)) == SG_RAW_NONE);
   CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 30200)) == SG_RAW_NONE);
+  /* A flick, only on a board that asks for it: short, at least flick_px across, twice as far across as up or down.
+   * The first three are swipes the DFR1221 missed (24.12.2026), the fourth the widest plain tap measured on it. */
+  {
+    static const struct {
+      int32_t flick_px, dx, dy;
+      uint32_t held;
+      sg_raw_kind kind;
+    } f[] = {
+        {15, 17, -3, 47, SG_RAW_SWIPE_PREV},  {15, 25, -1, 67, SG_RAW_SWIPE_PREV}, {15, 47, 9, 169, SG_RAW_SWIPE_PREV},
+        {15, -8, 0, 190, SG_RAW_TOUCH},       {15, -15, 0, 250, SG_RAW_SWIPE_NEXT}, {15, -15, 0, 251, SG_RAW_TOUCH},
+        {15, -14, 0, 100, SG_RAW_TOUCH},      {15, 20, 10, 100, SG_RAW_SWIPE_PREV}, {15, 20, 11, 100, SG_RAW_TOUCH},
+        {15, 20, -11, 100, SG_RAW_TOUCH},     {15, -61, 50, 100, SG_RAW_SWIPE_NEXT}, {15, -61, 0, 900, SG_RAW_SWIPE_NEXT},
+        {0, 25, -1, 67, SG_RAW_TOUCH},        {0, 0, 0, 67, SG_RAW_TOUCH},
+    };
+    unsigned i;
+    for (i = 0; i < sizeof f / sizeof f[0]; i++) {
+      memset(&p, 0, sizeof p);
+      p.flick_px = f[i].flick_px;
+      CHECK(KIND(sg_press_touch(&p, 1, 200, 200, 1000)) == SG_RAW_NONE);
+      CHECK(KIND(sg_press_touch(&p, 1, 200 + f[i].dx, 200 + f[i].dy, 1000 + f[i].held - 10)) == SG_RAW_NONE);
+      CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 1000 + f[i].held)) == f[i].kind);
+      /* Kept from one finger to the next, and when a touch is dropped. */
+      sg_press_drop(&p);
+      CHECK(p.flick_px == f[i].flick_px);
+    }
+  }
+  /* Lifted in less than 100 ms, a flick goes less far: the first two are swipes the DFR1221 missed at 15 pixels, the
+   * next the widest plain taps measured on it. From 100 ms on it is flick_px again. */
+  {
+    static const struct {
+      int32_t dx, dy;
+      uint32_t held;
+      sg_raw_kind kind;
+    } f[] = {
+        {-10, 1, 46, SG_RAW_SWIPE_NEXT}, {-13, 1, 69, SG_RAW_SWIPE_NEXT}, {-2, -3, 85, SG_RAW_TOUCH}, {-8, 0, 190, SG_RAW_TOUCH},
+        {8, 4, 99, SG_RAW_SWIPE_PREV},   {8, 5, 99, SG_RAW_TOUCH},        {7, 0, 99, SG_RAW_TOUCH},   {14, 0, 100, SG_RAW_TOUCH},
+        {15, 0, 100, SG_RAW_SWIPE_PREV}, {0, 0, 23, SG_RAW_TOUCH},
+    };
+    unsigned i;
+    for (i = 0; i < sizeof f / sizeof f[0]; i++) {
+      memset(&p, 0, sizeof p);
+      p.flick_px = 15;
+      p.flick_quick_px = 8;
+      CHECK(KIND(sg_press_touch(&p, 1, 200, 200, 1000)) == SG_RAW_NONE);
+      CHECK(KIND(sg_press_touch(&p, 1, 200 + f[i].dx, 200 + f[i].dy, 1000 + f[i].held - 10)) == SG_RAW_NONE);
+      CHECK(KIND(sg_press_touch(&p, 0, 0, 0, 1000 + f[i].held)) == f[i].kind);
+    }
+  }
   /* A resistive panel reports in its own units: the swipe is measured in the pixels they are placed at. On an 800
    * pixel screen whose panel spans 200 to 3900, 270 units across are 59 pixels (a touch), 290 are 63 (a swipe). */
   memset(&p, 0, sizeof p);

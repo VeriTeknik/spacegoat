@@ -52,6 +52,11 @@ _Static_assert(LV_USE_TINY_TTF == 1, "LVGL is not built with boards/common/lvgl/
 static const char *TAG = "sg";
 
 #define TURN_MS 20u
+/* A flick (press.h): the finger is read about every 22 ms, so of a fast swipe only 10 to 47 pixels were seen (10 and 13
+ * in 46 and 69 ms); plain taps drifted at most 3 pixels within 150 ms, and one of 190 ms 8 (measured on the board,
+ * 24.12.2026). */
+#define FLICK_PX 15
+#define FLICK_QUICK_PX 8
 /* How long the setup network waits for a saved network, says how a session ended and waits for a late views call:
  * turn_rule.h. */
 /* The screen goes dark after this long with nothing to say and nobody touching it (design 6a; Maylo's 10 minutes). */
@@ -78,6 +83,7 @@ static struct {
   /* Views: the rotation and where its turn is, the view the last frame drew ("" when it drew another screen). */
   sg_rotation rotation;
   char view_id[SG_VIEW_ID_MAX + 1];
+  bool status_turns; /* the critical status screen was the last frame: a swipe shows a view from it (10.5) */
   char drawn[SG_VIEW_ID_MAX + 16];
   uint64_t started_ms; /* the views' clock starts here, so that it stays small enough for a float */
   /* The setup network: what the turn decides of it (turn_rule.h: asked for, closing, the note, the start's wait for
@@ -448,8 +454,9 @@ static void status_view(const sg_status_body *body, sg_view *out) {
  * then the hub views the flow hands out, in the order the hub service sent them. Which stands is the core's rotation,
  * asked on every frame with what is true now. Returns 1 when it drew the frame.
  *
- * Under a critical level the frame is the status screen (its items in turn, the flashing frame of a new alert) and
- * nothing turns. Every other screen (pairing, the company question, "cannot be read", the setup network) is not this
+ * Under a critical level the status is its own screen (its items in turn, the flashing frame of a new alert) and
+ * nothing turns by itself; a swipe shows another view, and the status comes back after a while, or at once when an
+ * alert is new or has grown (the core's rotation). Every other screen (pairing, the company question, "cannot be read", the setup network) is not this
  * function's; the rotation is told that no status is fresh, so that it starts from the status when the status screen
  * comes back.
  */
@@ -464,8 +471,20 @@ static int draw_views(const sg_flow_tick *tick, bool setup_on, int turn) {
   /* The hub views the flow just handed out, while their time stands. */
   if (body && app.view.hub_views && tick->now_s < sg_flow_hub_shown_until(&app.flow))
     for (i = 0; i < app.view.hub_count && i < SG_HUBVIEWS_MAX; i++) hub_ids[live.hub_count++] = app.view.hub_views[i].id;
+  sg_rotation_alerts(&app.rotation, app.view.alerts);
   id = sg_rotation_showing(&app.rotation, body ? body->level : SG_LEVEL_UNKNOWN, body ? 1 : 0, tick->mono_ms, turn, &live);
-  if (!body || body->level == SG_LEVEL_CRITICAL) return 0;
+  if (!body) return 0;
+  if (body->level == SG_LEVEL_CRITICAL && strcmp(id, SG_VIEW_STATUS_ID) == 0) {
+    /* Back in place of a view, by itself (its 15 seconds over, or the view gone) or by hand: new to the person, though
+     * the flow's screen is the same. A press that began on the view answers nothing here: it would silence an alert,
+     * or turn it away again (8.1). Told by what stood and what stands, not by the input: the rotation may not have
+     * taken it. */
+    if (app.view_id[0]) {
+      sg_flow_status_returned(&app.flow, tick->mono_ms);
+    }
+    app.status_turns = true;
+    return 0;
+  }
   for (i = 0; i < live.hub_count && !hub; i++)
     if (strcmp(app.view.hub_views[i].id, id) == 0) hub = &app.view.hub_views[i];
   /* The rotation names only what it was given as live; a view that is not there is the status. A hub view is
@@ -589,13 +608,13 @@ static void turn(const sg_raw_input *input) {
       setup_on = setup_seen = sg_setup_gate_on(&app.gate, &app.setup);
     }
     tick.input = SG_IN_NONE;
-  } else if (did && app.view_id[0]) {
-    /* The views were on the glass: swipes turn them and are nothing to the flow. A tap is the status's (it silences
-     * reminders) only while the status view stands; on a hub view it does nothing. */
+  } else if (did && (app.view_id[0] || app.status_turns)) {
+    /* The views were on the glass, or the critical status they turn from: swipes turn them and are nothing to the
+     * flow; one that began on another screen turns nothing (8.1). A tap is the status's (it silences reminders) only
+     * while the status stands; on a hub view it does nothing. */
     sg_input dir = sg_press_view_input(input->kind);
-    if (dir == SG_IN_PRIMARY) view_turn = 1;
-    else if (dir == SG_IN_SECONDARY) view_turn = -1;
-    tick.input = dir == SG_IN_NONE && strcmp(app.view_id, SG_VIEW_STATUS_ID) == 0 ? to_flow_input(input) : SG_IN_NONE;
+    if (dir != SG_IN_NONE && sg_flow_input_began_on_shown(&app.flow, tick.input_down_ms)) view_turn = dir == SG_IN_PRIMARY ? 1 : -1;
+    tick.input = dir == SG_IN_NONE && (app.status_turns || strcmp(app.view_id, SG_VIEW_STATUS_ID) == 0) ? to_flow_input(input) : SG_IN_NONE;
     TRACE(trace_route(input, view_turn ? "views: turned" : tick.input != SG_IN_NONE ? "views: to the flow" : "views: nothing", 0, -1));
   } else {
     tick.input = to_flow_input(input);
@@ -644,6 +663,7 @@ static void turn(const sg_raw_input *input) {
     frame.menu = sg_setup_menu(app.lang, &app.setup, &screen);
   }
   sg_wipe(app.setup.password, sizeof app.setup.password);
+  app.status_turns = false; /* said again by draw_views when it is so */
   /* Dark (spec/device.md 8.5): the flow went on, nothing is drawn. Decided on this turn's screen, so an update that
    * leaves calm draws in the very turn that lights the glass. */
   if (sleep_decide()) {
@@ -859,6 +879,8 @@ void app_main(void) {
   }
 
   /* Lit from the start (app.sleep is not dark): the controller, just reset, is kept awake (sg_touch_keeper). */
+  app.finger.flick_px = FLICK_PX;
+  app.finger.flick_quick_px = FLICK_QUICK_PX;
   open_touch(mono_ms());
   start();
   ESP_LOGI(TAG, "loop: free internal %u (largest block %u), PSRAM %u bytes; main stack left %u bytes",

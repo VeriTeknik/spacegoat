@@ -294,6 +294,11 @@ void sg_flow_shown_anew(sg_flow *f) {
   sg_wipe(f->pressed_company, sizeof f->pressed_company);
 }
 
+void sg_flow_status_returned(sg_flow *f, uint64_t mono_ms) {
+  if (mono_ms > f->shown_at_ms) f->shown_at_ms = mono_ms;
+  f->presenting = 1;
+}
+
 int sg_flow_input_began_on_shown(const sg_flow *f, uint64_t down_ms) {
   if (f->anew || f->presenting) return 0;
   return !down_ms || down_ms >= f->shown_at_ms;
@@ -540,6 +545,7 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       if (events & SG_EV_ALERT_CRITICAL) {
         f->tones |= SG_FLOW_TONE_CRITICAL;
         f->flash_until_s = t->now_s + SG_FLOW_FLASH_S;
+        f->alerts++;
       }
       if (events & SG_EV_ALERT_RECOVERED) f->tones |= SG_FLOW_TONE_RECOVERED;
       /* A new or grown critical alert makes the status screen new at once: an input ending in this turn, before the
@@ -628,6 +634,7 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
 void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
   memset(out, 0, sizeof *out);
   out->remaining_s = -1;
+  out->alerts = f->alerts;
   out->screen = screen_of(f, t->now_s, t->net_up, &out->reason);
   switch (out->screen) {
     case SG_SCREEN_PAIRING:

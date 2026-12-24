@@ -82,6 +82,7 @@ static struct {
    * ("" when it drew another screen), and what it drew, said as "view <id>" or "screen <name>" for tests. */
   sg_rotation rotation;
   char view_id[SG_VIEW_ID_MAX + 1];
+  int status_turns; /* the critical status screen was the last frame: an input shows a view from it (10.5) */
   char drawn[SG_VIEW_ID_MAX + 16];
   uint64_t started_ms; /* the views' clock starts here, so that it stays small enough for a float */
   /* The setup network (sg-setup): what the service last said, and what was asked of it. */
@@ -946,6 +947,13 @@ static void status_view(const sg_status_body *body, sg_view *out) {
   sg_wipe(&s, sizeof s);
 }
 
+/* The flow's screen became new: it was not waiting to be presented, or it is another one since (a new shown_at). */
+static void note_presenting(void) {
+  if (app.flow.presenting && (!app.flow_was_presenting || app.flow.shown_at_ms != app.flow_was_shown_at)) app.present_gen++;
+  app.flow_was_presenting = app.flow.presenting;
+  app.flow_was_shown_at = app.flow.shown_at_ms;
+}
+
 /*
  * The status screen as views (spec/device.md, section 10). Which view stands is the core's rotation, asked on every
  * frame with what is true now: the level, whether the flow hands out a status (only one of a confirmed company that
@@ -956,9 +964,9 @@ static void status_view(const sg_status_body *body, sg_view *out) {
  * drawn in its own tone; it makes no sound and changes neither the dot nor anything else of the status, and a tap on
  * it does nothing (sg_app_turn passes a tap to the flow only on the status view).
  *
- * Under a critical level the frame is the status screen the board always drew: its items in turn with their names
- * and for how long, and the flashing frame of a new alert. Nothing turns then, and a problem is never shown in less
- * than it was before views. Every other screen (pairing, the company question, "cannot be read", the menu, the setup
+ * Under a critical level the status is the screen the board always drew: its items in turn with their names and for
+ * how long, and the flashing frame of a new alert. Nothing turns by itself then; an input shows another view, and the
+ * status comes back after a while, or at once when an alert is new or has grown (the core's rotation). Every other screen (pairing, the company question, "cannot be read", the menu, the setup
  * network) is not this function's; the rotation is told that no status is fresh, so that it starts from the status
  * when the status screen comes back.
  */
@@ -973,13 +981,26 @@ static int draw_views(const sg_flow_tick *tick, int setup_on, int menu_on, int t
   sg_cards_expire(&app.cards, tick->now_s);
   for (i = 0; i < app.cards.count; i++) ids[live.count++] = app.cards.cards[i].id;
   /* Behind the menu the turn does not go on: it is told no status is fresh, and starts again from the status when
-   * the menu closes. Under a critical level the rotation itself holds the status and turns nothing. */
+   * the menu closes. */
   if (menu_on) body = NULL;
   /* The hub views the flow just handed out, while their time stands. */
   if (body && app.view.hub_views && tick->now_s < sg_flow_hub_shown_until(&app.flow))
     for (i = 0; i < app.view.hub_count && i < SG_HUBVIEWS_MAX; i++) hub_ids[live.hub_count++] = app.view.hub_views[i].id;
+  sg_rotation_alerts(&app.rotation, app.view.alerts);
   id = sg_rotation_showing(&app.rotation, body ? body->level : SG_LEVEL_UNKNOWN, body ? 1 : 0, tick->mono_ms, turn, &live);
-  if (!body || body->level == SG_LEVEL_CRITICAL) return 0;
+  if (!body) return 0;
+  if (body->level == SG_LEVEL_CRITICAL && strcmp(id, SG_VIEW_STATUS_ID) == 0) {
+    /* Back in place of a view, by itself (its 15 seconds over, or the view gone) or by hand: new to the person, though
+     * the flow's screen is the same. A press that began on the view answers nothing here: it would silence an alert,
+     * or turn it away again (8.1). Told by what stood and what stands, not by the input: the rotation may not have
+     * taken it. */
+    if (app.view_id[0]) {
+      sg_flow_status_returned(&app.flow, tick->mono_ms);
+      note_presenting();
+    }
+    app.status_turns = 1;
+    return 0;
+  }
   if (strcmp(id, SG_VIEW_STATUS_ID) == 0) status_view(body, &view);
   else {
     const sg_card *card = NULL;
@@ -1113,13 +1134,13 @@ void sg_app_turn(const sg_raw_input *input) {
       app.menu_focus = SG_UI_MENU_ITEMS; /* the last item, "close": the focus starts on what changes nothing */
       app.menu_until_ms = tick.mono_ms + MENU_IDLE_MS;
       tick.input = SG_IN_NONE;
-    } else if (did && app.view_id[0]) {
-      /* The views were on the glass: primary and secondary turn them, and are nothing to the flow. A tap is the
-       * status's (it silences reminders) only while the status view stands; on a local view it does nothing. */
+    } else if (did && (app.view_id[0] || app.status_turns)) {
+      /* The views were on the glass, or the critical status they turn from: primary and secondary turn them, and are
+       * nothing to the flow; one that began on another screen turns nothing (8.1). A tap is the status's (it silences
+       * reminders) only while the status stands; on a hub or local view it does nothing. */
       sg_input turn = sg_press_view_input(input->kind);
-      if (turn == SG_IN_PRIMARY) view_turn = 1;
-      else if (turn == SG_IN_SECONDARY) view_turn = -1;
-      tick.input = turn == SG_IN_NONE && strcmp(app.view_id, SG_VIEW_STATUS_ID) == 0 ? to_flow_input(input) : SG_IN_NONE;
+      if (turn != SG_IN_NONE && sg_flow_input_began_on_shown(&app.flow, tick.input_down_ms)) view_turn = turn == SG_IN_PRIMARY ? 1 : -1;
+      tick.input = turn == SG_IN_NONE && (app.status_turns || strcmp(app.view_id, SG_VIEW_STATUS_ID) == 0) ? to_flow_input(input) : SG_IN_NONE;
     } else {
       tick.input = to_flow_input(input);
     }
@@ -1170,10 +1191,7 @@ void sg_app_turn(const sg_raw_input *input) {
   if (tones && app.config.tone) app.config.tone(tones);
 
   sg_flow_view_get(&app.flow, &tick, &app.view);
-  /* The flow's screen became new: it was not waiting to be presented, or it is another one since (a new shown_at). */
-  if (app.flow.presenting && (!app.flow_was_presenting || app.flow.shown_at_ms != app.flow_was_shown_at)) app.present_gen++;
-  app.flow_was_presenting = app.flow.presenting;
-  app.flow_was_shown_at = app.flow.shown_at_ms;
+  note_presenting();
   /* The focus starts on the safe button of every screen, and goes back to it when the question changes: a
    * person who had moved it to "correct" for one name has not moved it for the next. */
   if (app.view.screen != app.last_screen || strcmp(app.focus_company, app.view.company ? app.view.company : "") != 0) app.focus_secondary = 0;
@@ -1192,6 +1210,7 @@ void sg_app_turn(const sg_raw_input *input) {
     app.menu_drawn = page;
     app.menu_sig = sig;
   }
+  app.status_turns = 0; /* said again by draw_views when it is so */
   if (draw_views(&tick, setup_on, frame.menu != NULL, view_turn)) return;
   frame.net_open = app.net_open;
   frame.view = &app.view;
