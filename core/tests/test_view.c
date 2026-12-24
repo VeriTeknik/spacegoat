@@ -303,6 +303,8 @@ static void test_service_fill_thresholds_75_90(void) {
   /* The thresholds are the same in every view that is not calm. */
   service_view(&v, SG_TONE_CRITICAL, 0);
   CHECK_INT(sg_view_fill_tone(&v, 10), SG_TONE_CRITICAL);
+  CHECK_INT(sg_view_fill_tone(&v, 74), SG_TONE_CRITICAL);
+  CHECK_INT(sg_view_fill_tone(&v, 75), SG_TONE_ATTENTION);
   CHECK_INT(sg_view_fill_tone(&v, 80), SG_TONE_ATTENTION);
   /* A view the hub service calls calm shows no alarm, however full: its number is not one to act on. */
   service_view(&v, SG_TONE_CALM, 0);

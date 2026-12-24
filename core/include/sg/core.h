@@ -608,7 +608,7 @@ uint64_t sg_flow_hub_shown_until(const sg_flow *f);
 #define SG_VIEW_NODE_COUNT_MAX 999
 #define SG_VIEW_STEPS_MAX 9
 /* A fill from this much on draws the filled part of a service view's shape in the attention, then the problem
- * colour (spec/device.md, "Colour"). */
+ * colour, unless the view is calm (spec/device.md, "Colour"). */
 #define SG_VIEW_FILL_ATTENTION 75u
 #define SG_VIEW_FILL_CRITICAL 90u
 

@@ -1943,6 +1943,7 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
       lv_obj_t *dot2;
       lv_area_t dot2_area;
       v = plain_view("svc-a", SG_VIEW_SERVICE, SG_SHAPE_RING, lang);
+      v.tone = SG_TONE_ATTENTION; /* a calm one has no level's colour to leave behind */
       v.shape.fill = 95;
       sg_view_forget();
       for (frame = 0; frame < 10; frame++) sg_view_draw(&v, SG_LEVEL_CALM, "Example Ltd", VIEW_T + (float)frame / 30.0f, 250, 0, 2);
@@ -2500,7 +2501,7 @@ static sg_view hub_view(const char *id, sg_tone tone, sg_shape_kind kind, int la
 }
 
 /* Hub views of three shapes in each tone: each fits, is drawn in its tone, its fills past 75 and 90 in the attention
- * and the problem colour, each node of a constellation in its own tone; and a card at 95 stays blue. */
+ * and the problem colour unless the view is calm, each node of a constellation in its own tone; and a card at 95 stays blue. */
 static int hub_view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const char *dir, int *drawn) {
   static const char *const names[] = {"svc-a", "svc-b", "svc-c", "node-1", "node-2", "node-3", "node-4"};
   static const sg_tone tones[] = {SG_TONE_CALM, SG_TONE_ATTENTION, SG_TONE_CRITICAL};
