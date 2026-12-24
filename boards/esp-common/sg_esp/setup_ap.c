@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_random.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -35,9 +36,14 @@ static bool have_pending, show_failed;
 /* A network was accepted in this opening. The first one that got the "saved" page is the one tried: a later one,
  * from a second phone, is refused rather than put in its place. */
 static bool submitted;
+/* The setup network is being closed: from here on no form is taken and a search leaves the radio alone. Read and set
+ * under the lock, and the radio's mode is changed from the server's task under it too: the closing task and the
+ * station after it then own the radio even if the server could not be stopped. */
+static bool closing;
 static char token[65];
 static char networks[MAX_NETWORKS][SG_SETUP_SSID_MAX];
 static int network_count;
+static bool scan_failed; /* the last look at the air gave no answer: the list is the one from before it */
 
 /* ---- helpers ---- */
 
@@ -177,16 +183,17 @@ static bool own_origin(httpd_req_t *req) {
 }
 
 static esp_err_t redirect_get(httpd_req_t *req);
+static bool look_around(void);
 
 static const char PAGE_HEAD[] =
     "<!doctype html><html lang=\"tr\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>SpaceGoat</title>"
     "<style>body{font-family:system-ui,sans-serif;margin:24px;max-width:420px}label{display:block;margin:14px 0 4px}"
-    "input,select,button{font-size:17px;padding:10px;width:100%;box-sizing:border-box}button{margin-top:20px}"
+    "input,select,button{font-size:17px;padding:10px;width:100%;box-sizing:border-box}button{margin-top:20px}.r{margin-top:0}"
     ".e{color:#b00020;margin:12px 0}.h{color:#555;font-size:14px}</style></head><body><h1>SpaceGoat</h1>";
 
 static esp_err_t page_get(httpd_req_t *req) {
-  char escaped[SG_SETUP_SSID_MAX * 6];
+  char escaped[SG_SETUP_SSID_MAX * 6], count[128];
   int i;
   trace_request(req, "form");
   if (!own_host(req) || req->content_len != 0) return redirect_get(req);
@@ -209,11 +216,26 @@ static esp_err_t page_get(httpd_req_t *req) {
     httpd_resp_sendstr_chunk(req, "\">");
   }
   httpd_resp_sendstr_chunk(req,
-      "</datalist><label for=\"p\">Parola / Password</label>"
+      "</datalist>");
+  /* The button belongs to the form at the end of the page: a form inside this one is not allowed, and a press here
+   * sends the token only, not a password typed below. */
+  snprintf(count, sizeof count, "<p class=\"h\">Görünen ağ: %d / Networks seen: %d</p>", network_count, network_count);
+  httpd_resp_sendstr_chunk(req, count);
+  if (scan_failed) {
+    httpd_resp_sendstr_chunk(req, "<p class=\"e\">Ağlar aranamadı, yeniden deneyin. / Could not look for networks; try again.</p>");
+  }
+  httpd_resp_sendstr_chunk(req,
+      "<button type=\"submit\" form=\"r\" class=\"r\">Ağları yenile / Refresh networks</button>"
+      "<p class=\"h\">Yalnız 2,4 GHz ağlar görünür. Arama birkaç saniye sürer. Ağınız listede yoksa adını yazın. / "
+      "Only 2.4 GHz networks are seen. A search takes a few seconds. If yours is not listed, type its name.</p>"
+      "<label for=\"p\">Parola / Password</label>"
       "<input id=\"p\" name=\"pass\" type=\"password\" maxlength=\"64\" autocomplete=\"off\">"
       "<p class=\"h\">8 ile 63 karakter ya da 64 haneli onaltılık anahtar. / 8 to 63 characters, or a 64-digit hexadecimal key.</p>"
       "<label for=\"l\">Dil / Language</label><select id=\"l\" name=\"lang\"><option value=\"tr\">Türkçe</option>"
-      "<option value=\"en\">English</option></select><button type=\"submit\">Kaydet / Save</button></form></body></html>");
+      "<option value=\"en\">English</option></select><button type=\"submit\">Kaydet / Save</button></form>"
+      "<form id=\"r\" method=\"post\" action=\"/refresh\"><input type=\"hidden\" name=\"token\" value=\"");
+  httpd_resp_sendstr_chunk(req, token);
+  httpd_resp_sendstr_chunk(req, "\"></form></body></html>");
   return httpd_resp_sendstr_chunk(req, NULL);
 }
 
@@ -230,13 +252,16 @@ static esp_err_t refuse(httpd_req_t *req, const char *status, const char *text) 
   return ESP_FAIL;
 }
 
-static esp_err_t save_post(httpd_req_t *req) {
-  static char body[BODY_MAX + 1];
-  char type[64] = "", sent_token[80], ssid[SG_SETUP_SSID_MAX], pass[65], lang[8];
+/* One body at a time: the server has one task. */
+static char body[BODY_MAX + 1];
+
+/* Reads the body of a form this page posted into `body` and checks that it is one: from this
+ * address, of the form's type, with this opening's token. Anything but ESP_OK is the handler's result, the answer
+ * already sent and `body` wiped. */
+static esp_err_t read_form(httpd_req_t *req) {
+  char type[64] = "", sent_token[80];
   size_t got = 0;
   int64_t until = esp_timer_get_time() + BODY_DEADLINE_US;
-  int ssid_len, pass_len, i;
-  esp_err_t result;
 
   /* Too large is refused unread (the connection is then cut, which may cost the client the answer). Anything
    * that fits is read first, so that every other refusal reaches the client as an answer and not as a reset. */
@@ -263,6 +288,14 @@ static esp_err_t save_post(httpd_req_t *req) {
     sg_wipe(body, sizeof body);
     return refuse(req, "403 Forbidden", "forbidden");
   }
+  return ESP_OK;
+}
+
+static esp_err_t save_post(httpd_req_t *req) {
+  char ssid[SG_SETUP_SSID_MAX], pass[65], lang[8];
+  int ssid_len, pass_len, i;
+  esp_err_t result = read_form(req);
+  if (result != ESP_OK) return result;
   ssid_len = form_field(body, "ssid", ssid, sizeof ssid);
   pass_len = form_field(body, "pass", pass, sizeof pass);
   if (form_field(body, "lang", lang, sizeof lang) < 0) lang[0] = 0;
@@ -284,6 +317,12 @@ static esp_err_t save_post(httpd_req_t *req) {
   }
 
   xSemaphoreTake(lock, portMAX_DELAY);
+  if (closing) {
+    /* A save that waited behind a search: nobody will take it any more, so it is not said to be saved. */
+    xSemaphoreGive(lock);
+    sg_wipe(pass, sizeof pass);
+    return refuse(req, "503 Service Unavailable", "Kurulum ağı kapanıyor, kaydedilmedi. / The setup network is closing; nothing was saved.");
+  }
   if (submitted) {
     xSemaphoreGive(lock);
     sg_wipe(pass, sizeof pass);
@@ -316,6 +355,34 @@ static esp_err_t save_post(httpd_req_t *req) {
   httpd_resp_sendstr_chunk(req, "<p>Kaydedildi. Cihaz şimdi ağa bağlanmayı deniyor; ekranına bakın.</p>"
                                 "<p>Saved. The device is now trying to join the network; look at its screen.</p></body></html>");
   return httpd_resp_sendstr_chunk(req, NULL);
+}
+
+/* "Refresh networks": looks at the air again while the setup network stays open, then shows the form anew. It runs on
+ * the server's only task, which answers nothing else for those seconds; closing the setup network waits for that task,
+ * so the radio's mode is never changed from two places at once. */
+static esp_err_t refresh_post(httpd_req_t *req) {
+  bool look, found = false;
+  esp_err_t result = read_form(req);
+  if (result != ESP_OK) return result;
+  sg_wipe(body, sizeof body);
+  xSemaphoreTake(lock, portMAX_DELAY);
+  /* Once a network was taken the setup network is about to close for it: nothing holds that up. */
+  look = !submitted && !closing;
+  if (look) found = esp_wifi_set_mode(WIFI_MODE_APSTA) == ESP_OK;
+  xSemaphoreGive(lock);
+  if (look) {
+    scan_failed = !(found && look_around());
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (!closing && esp_wifi_set_mode(WIFI_MODE_AP) != ESP_OK) ESP_LOGW(TAG, "the station interface stayed up after a search");
+    xSemaphoreGive(lock);
+    ESP_LOGI(TAG, "networks looked for again: %s, %d listed", scan_failed ? "failed" : "done", network_count); /* never their names */
+  }
+  common_headers(req);
+  no_referrer(req);
+  /* 303: the browser gets the form with a GET, so that reloading the page does not search again. */
+  httpd_resp_set_status(req, "303 See Other");
+  httpd_resp_set_hdr(req, "Location", "http://" AP_ADDR_TEXT "/");
+  return httpd_resp_send(req, NULL, 0);
 }
 
 /* Anything else a phone asks for (its connectivity probes) is sent to the form. */
@@ -385,19 +452,21 @@ static void dns_loop(void *arg) {
 
 /* ---- open and close ---- */
 
-static void scan_networks(void) {
+/* Fills the form's list with what is on the air. False, and the list as it was, when the radio gives
+ * no answer. A search needs the station interface: the caller sets STA before the setup network opens and APSTA while it
+ * is open, where the driver returns to the setup network's channel between two others so that a phone can stay on it. */
+static bool look_around(void) {
   static wifi_ap_record_t records[MAX_NETWORKS];
   uint16_t count = MAX_NETWORKS, i;
   int j;
   esp_err_t err;
-  network_count = 0;
-  esp_wifi_set_mode(WIFI_MODE_STA);
   /* Refused while the driver is still busy with the network it was told to leave: it is told again. */
   for (j = 0; (err = esp_wifi_scan_start(NULL, true)) == ESP_ERR_WIFI_STATE && j < 20; j++) {
     (void)esp_wifi_disconnect();
     vTaskDelay(pdMS_TO_TICKS(100));
   }
-  if (err != ESP_OK || esp_wifi_scan_get_ap_records(&count, records) != ESP_OK) return;
+  if (err != ESP_OK || esp_wifi_scan_get_ap_records(&count, records) != ESP_OK) return false;
+  network_count = 0;
   for (i = 0; i < count && network_count < MAX_NETWORKS; i++) {
     const char *name = (const char *)records[i].ssid;
     bool seen = false;
@@ -405,6 +474,7 @@ static void scan_networks(void) {
     for (j = 0; j < network_count; j++) seen |= strcmp(networks[j], name) == 0;
     if (!seen) strcpy(networks[network_count++], name);
   }
+  return true;
 }
 
 esp_err_t sg_setup_open(const char *name, const char *password, bool failed) {
@@ -414,6 +484,7 @@ esp_err_t sg_setup_open(const char *name, const char *password, bool failed) {
   esp_err_t err;
   static const httpd_uri_t page = {.uri = "/", .method = HTTP_GET, .handler = page_get};
   static const httpd_uri_t save = {.uri = "/save", .method = HTTP_POST, .handler = save_post};
+  static const httpd_uri_t refresh = {.uri = "/refresh", .method = HTTP_POST, .handler = refresh_post};
   static const httpd_uri_t other = {.uri = "/*", .method = HTTP_GET, .handler = redirect_get};
 
   if (!lock) lock = xSemaphoreCreateMutex();
@@ -422,12 +493,15 @@ esp_err_t sg_setup_open(const char *name, const char *password, bool failed) {
   show_failed = failed;
   have_pending = false;
   submitted = false;
+  closing = false;
   esp_fill_random(raw, sizeof raw);
   sg_hex(token, raw, sizeof raw);
 
-  scan_networks();
+  network_count = 0;
+  scan_failed = esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || !look_around();
 
-  /* The device's own network only: the station interface is down, so nothing can go to the hub service. */
+  /* The device's own network only: the station interface is down, so nothing can go to the hub service. A search from
+   * the form brings it up for those seconds, joined to nothing. */
   memcpy(ap.ap.ssid, name, strlen(name));
   ap.ap.ssid_len = (uint8_t)strlen(name);
   memcpy(ap.ap.password, password, strlen(password));
@@ -445,9 +519,10 @@ esp_err_t sg_setup_open(const char *name, const char *password, bool failed) {
   cfg.recv_wait_timeout = 5;
   cfg.send_wait_timeout = 5;
   if ((err = httpd_start(&server, &cfg)) != ESP_OK) return err;
-  httpd_register_uri_handler(server, &page);
-  httpd_register_uri_handler(server, &save);
-  httpd_register_uri_handler(server, &other);
+  if ((err = httpd_register_uri_handler(server, &page)) != ESP_OK) return err;
+  if ((err = httpd_register_uri_handler(server, &save)) != ESP_OK) return err;
+  if ((err = httpd_register_uri_handler(server, &refresh)) != ESP_OK) return err;
+  if ((err = httpd_register_uri_handler(server, &other)) != ESP_OK) return err;
 
   dns_run = true;
   if (xTaskCreate(dns_loop, "sg_dns", 4096, NULL, 4, &dns_task) != pdPASS) {
@@ -474,8 +549,25 @@ bool sg_setup_take(sg_setup_result *out) {
 }
 
 void sg_setup_close(void) {
+  int i;
+  if (lock) {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    closing = true;
+    xSemaphoreGive(lock);
+  }
   if (server) {
-    httpd_stop(server);
+    /* It waits for the handler that runs, a search among them. It fails, without waiting, only when its message to
+     * the server could not be sent. A server that never stops could still use the radio and hold the port, so the radio
+     * is never handed back beside it: the device starts again. What it knows is kept, a form not yet tried is not. */
+    esp_err_t err = httpd_stop(server);
+    for (i = 0; err != ESP_OK && i < 20; i++) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+      err = httpd_stop(server);
+    }
+    if (err != ESP_OK) {
+      ESP_LOGE(TAG, "the setup form's server did not stop: starting again");
+      esp_restart();
+    }
     server = NULL;
   }
   dns_run = false;

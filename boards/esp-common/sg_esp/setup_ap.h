@@ -20,7 +20,7 @@ typedef struct {
   char lang[3];
 } sg_setup_result;
 
-/* Scans once, then opens the network. `name` and `password` are what the screen shows. `failed` makes the form
+/* Looks for the networks nearby, then opens its own; the form has a button that looks again. `name` and `password` are what the screen shows. `failed` makes the form
  * say that the last network could not be joined. */
 esp_err_t sg_setup_open(const char *name, const char *password, bool failed);
 /* True once a form was submitted; `out` then holds what was entered. The caller wipes it. */
