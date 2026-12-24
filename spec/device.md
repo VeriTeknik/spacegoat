@@ -377,7 +377,9 @@ A board has at most four inputs, however it reads them (a touch panel, a keyboar
 | hold | Five seconds, on any screen but "stopped". On a board without a setup network it asks "reset this device?"; a board with one opens the setup screen instead (section 5), or a menu of its own in which the setup network and the reset question are items |
 
 There is no fifth input for views.
-While views turn (section 10.5), primary on the status screen is "next view" and secondary is "previous view"; on a touch board a horizontal swipe is delivered as one of these two (right to left as primary, left to right as secondary).
+While views turn, and under a critical level when there are views (section 10.5), primary on the status screen is "next view" and secondary is "previous view"; on a touch board a horizontal swipe is delivered as one of these two (right to left as primary, left to right as secondary).
+A swipe goes at least 60 pixels across, and more across than up or down.
+On the DFR1221 a flick is a swipe too: lifted within 250 ms, at least 15 pixels across (8 when lifted in less than 100 ms) and at least twice as far across as up or down (its touch is read about every 22 ms, so only a part of a fast finger's way is seen; plain taps on it were measured to drift at most 3 within 150 ms).
 A board with no input does not change views by hand.
 None of this sends anything to the hub service.
 
@@ -395,6 +397,8 @@ A frame not known to have reached the display is not presented: its committing b
 On Linux a flip out for a second whose event the kernel has still not sent is given up on: the frame it was to show is not presented, frames are copied from then on, and the next copy presents the screen. Until that flip's event is read, a frame drawn on the buffer on the glass is copied whole onto the other buffer as well before it counts, so that it is on the glass whichever buffer the late flip leaves there. The kernel's events are read, and a flip out for a second is given up on and its frame drawn again, on every turn, also while no screen waits to be presented: should that flip come after all, even on a screen that stands still, the screen is new again (its committing buttons are refused and its guard starts again from the frame drawn next, as after a blank) and is drawn again.
 What counts is when the press began (a key went down, a finger came down), not when it was lifted.
 A moved focus is presented like a new screen (Linux): until the frame that shows it is on the glass, Enter (or the one button's long press) chooses nothing, and neither does one that began before that frame was on the glass (a key held, or queued, from when the glass showed the focus elsewhere; the times are whole milliseconds, so one that began in the millisecond the frame was presented counts as before it), so it never chooses a button the glass showed unfocused; pressed again once it is shown, it is taken. A touch on a button is not held back by it.
+A press that began before the screen it ends on was new on the glass began on another screen: it answers nothing on this one, not even a tap that commits nothing (the flow, from the same beginning).
+On the status screen a critical alert that is new, or has a larger `count`, is a new screen from the moment it is read: no press answers it until its frame is on the glass. A reset question that stays open is not a new screen, so its "cancel" is taken as ever, and while an "erase" waits, "cancel" is always taken.
 A board that cannot tell takes the moment the input reached it, which is never earlier: the SDL window and the headless runner always, the CoreS3 for a press whose beginning it missed while a request held its loop.
 A press whose beginning cannot be placed on the board's clock is not taken: on Linux a press begun before a suspend (the input's clock stands still while the machine sleeps, the loop's does not).
 Linux sees a suspend only when it is longer than 20 ms (`SG_PRESS_SLEEP_SLACK_MS`): a shorter one is not seen, and may move the beginning of a press by up to that much.
@@ -445,7 +449,7 @@ A button that commits nothing is not held back, on every board: the CoreS3 match
 - "Pair again" erases the stored pairing code first, then the confirmation, then the device id, so that a power cut in between leaves a pairing that is asked about again, and the next pairing starts under a new code even when the spent code could not be erased before.
 - "Erase everything" erases the key first, and stops with nothing touched if that fails. A device that starts without a key erases every pairing value before it makes a new one, so a reset cut short by a power cut or a failed erase never leaves the old key, and never leaves an old pairing beside the new key. A device that keeps a network of its own (the ESP32 boards) erases that network first of all, before it is used: the next owner never finds the device on the last owner's network, however the reset was cut short. The language can survive such a reset. A development image that keeps its storage (`SG_DEV_KEEP_NVS`) refuses the reset and keeps its network.
 - The reset question names what goes: the key and the pairing, and the saved network on a device that keeps one.
-- The device asks for one thing at a time. What a person asked for while a request was out waits for it, and is dropped if its screen changed in the meantime: an "erase" whose question was cancelled is not carried out later.
+- The device asks for one thing at a time. What a person asked for while a request was out waits for it, and is dropped if its screen changed in the meantime: an "erase" whose question was cancelled is not carried out later. It is dropped as well when the board says the screen is new to the person again (8.1: after the glass was dark, or after a page flip that came late): it must be chosen again.
 - The views request is one of these things, and the last in line: when it may start, and its limit of 5 seconds, are in section 7.7.
 
 ### 8.4 Sounds, timing and a waiting board
@@ -528,7 +532,7 @@ The body is in one of two formats: the first, below, and the second, which carri
 
 A card is shown as a local view (section 10).
 
-- A local view is drawn only in place of the status view, and only while that status is of a confirmed company, was read within its 60 seconds, and its level is `calm` or `decision_pending`. This is asked again for every frame: the moment one of the three is no longer true, the local view is gone and the status view is shown. A device that is not paired, or whose company is not confirmed, shows no card.
+- A local view is drawn only in place of the status view, and only while that status is of a confirmed company, was read within its 60 seconds, and its level is `calm` or `decision_pending`, or is `critical` and a person turned to the view (section 10.5). This is asked again for every frame: the moment one of the three is no longer true, the local view is gone and the status view is shown. A device that is not paired, or whose company is not confirmed, shows no card.
 - When views take turns, for how long each stands, in which order, and what an input does meanwhile, is section 10.5.
 - A local view is drawn so that it is not taken for the status: in a frame of its own, under a fixed label that says it is a local card, in the colours of section 10.3 and never in those of a level, never with the status's face, and without sound. This lowers the chance of a mix-up and does not remove it: the text of a card is its sender's, and whoever may send cards to a device is trusted by its owner.
 
@@ -711,7 +715,7 @@ Views take turns on the status screen according to the company's level:
 |---|---|
 | `calm` | The views of the turn, one after the other |
 | `decision_pending` | The views of the turn, one after the other, with the status view as every second view shown: status, a hub or local view, status, the next one. The status view's own place in the turn is not used then. This is a rule, not a setting |
-| `critical` | No turning: the status as section 7.5 describes, its items in turn, the flashing frame of a new alert (8.4) and the reminders of 7.6. A board may draw it with its status screen rather than as a view |
+| `critical` | The status as section 7.5 describes, its items in turn, the flashing frame of a new alert (8.4) and the reminders of 7.6. Nothing turns by itself; an input shows another view for a while (**Inputs**, below). A board may draw the status with its status screen rather than as a view |
 | `unknown` | The status view only |
 
 A status older than its 60 seconds, or a hub that cannot be read, is the "cannot be read" screen of section 8.2, with no views.
@@ -735,7 +739,13 @@ It orders local views (and may place the status view among them); it cannot name
 
 **Inputs.** While views turn, primary shows the next view of the turn and secondary the previous one, wrapping at the ends (section 8.1); the view shown stands for its whole time, and the turn goes on from it.
 On the status view a tap silences reminders, as section 7.6 says; on a hub view or a local view a tap does nothing.
-When nothing turns, primary and secondary do nothing on the status screen.
+Under `critical` they step through the same views, in the order of a `calm` turn, starting from the status.
+The status comes back 15 seconds after the last such input, and at once when an alert is new or its `count` grows; until then the views do not turn.
+A status that comes back by itself is new on the glass (8.1): a press that began on the view before it does nothing.
+A connection that is lost changes this only when the status is 60 seconds old, as under every level.
+Only the picture is away: the sounds and reminders of 7.6 go on, and the dot of a view keeps the company's level.
+An input that began on another screen than the one on the glass (8.1) turns nothing.
+When there is nothing to turn to, primary and secondary do nothing on the status screen.
 No input is an answer to a view: no view carries a button, and a touch on a view confirms nothing.
 
 **Sound.** Views turn without sound. Sounds and reminders are those of section 7.6, whatever view is on the screen.

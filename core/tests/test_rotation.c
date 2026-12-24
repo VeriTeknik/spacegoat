@@ -160,9 +160,7 @@ static void test_critical_shows_only_status_same_call(void) {
   CHECK_INT(sg_rotation_progress(&r, 11000, &index, &count), 0);
   CHECK_INT(index, 0);
   CHECK_INT(count, 0);
-  /* Input does not move it, and time does not either. */
-  CHECK_STR(sg_rotation_showing(&r, SG_LEVEL_CRITICAL, 1, 12000, 1, &l), S);
-  CHECK_STR(sg_rotation_showing(&r, SG_LEVEL_CRITICAL, 1, 12001, -1, &l), S);
+  /* Time does not move it. */
   CHECK_STR(sg_rotation_showing(&r, SG_LEVEL_CRITICAL, 1, 100000, 0, &l), S);
   /* Back to calm: the turn starts from the status, for its whole time. */
   CHECK_STR(at(&r, 200000, &l), S);
@@ -174,6 +172,66 @@ static void test_critical_shows_only_status_same_call(void) {
   CHECK_STR(sg_rotation_showing(&r, (sg_level)42, 1, 210000, 0, &l), S);
   CHECK_INT(sg_rotation_progress(&r, 210000, &index, &count), 0);
   CHECK_INT(count, 0);
+}
+
+static const char *crit(sg_rotation *r, uint64_t ms, int input, const sg_rotation_live *l) {
+  return sg_rotation_showing(r, SG_LEVEL_CRITICAL, 1, ms, input, l);
+}
+
+static void test_critical_turns_by_hand(void) {
+  sg_rotation r;
+  static const char *const ids[] = {"a"}, *const hub_ids[] = {"hub-one", "hub-two"}, *const one[] = {"hub-two"};
+  sg_rotation_live l = live_with(ids, 1, hub_ids, 2), fewer = live_with(ids, 1, one, 1);
+  unsigned index = 99, count = 99;
+  sg_rotation_init(&r);
+  /* The input of the call that turns critical is not taken: it was for the screen before. */
+  CHECK_STR(crit(&r, 0, 1, &l), S);
+  /* The order of a calm turn, both ways, wrapping. */
+  CHECK_STR(crit(&r, 1000, 1, &l), "hub-one");
+  CHECK_STR(crit(&r, 2000, 1, &l), "hub-two");
+  CHECK_STR(crit(&r, 3000, 1, &l), "a");
+  CHECK_STR(crit(&r, 4000, 1, &l), S);
+  CHECK_STR(crit(&r, 5000, -1, &l), "a");
+  CHECK_STR(crit(&r, 6000, -1, &l), "hub-two");
+  /* It stands until 15 s after the last input, not the turn's 9, and the status then stays. */
+  CHECK_INT(sg_rotation_progress(&r, 13500, &index, &count), 500);
+  CHECK_INT(index, 2);
+  CHECK_INT(count, 4);
+  CHECK_STR(crit(&r, 20999, 0, &l), "hub-two");
+  CHECK_STR(crit(&r, 21000, 0, &l), S);
+  CHECK_INT(sg_rotation_progress(&r, 28000, &index, &count), 0);
+  CHECK_STR(crit(&r, 36000, 0, &l), S);
+  CHECK_STR(crit(&r, 99000, 0, &l), S);
+  /* The view on the screen goes: the status, and the next input starts from it. */
+  CHECK_STR(crit(&r, 100000, 1, &l), "hub-one");
+  CHECK_STR(crit(&r, 100001, 0, &fewer), S);
+  CHECK_STR(crit(&r, 100002, 1, &fewer), "hub-two");
+  /* No view to turn to, a status that is not fresh: the status. */
+  CHECK_STR(crit(&r, 100003, 1, NULL), S);
+  CHECK_STR(crit(&r, 100004, 0, &l), S);
+  CHECK_STR(crit(&r, 100005, 1, &l), "hub-one");
+  CHECK_STR(sg_rotation_showing(&r, SG_LEVEL_CRITICAL, 0, 100006, 1, &l), S);
+  /* The alert is over: the turn starts from the status. */
+  CHECK_STR(crit(&r, 100007, 0, &l), S);
+  CHECK_STR(crit(&r, 100008, 1, &l), "hub-one");
+  CHECK_STR(at(&r, 100009, &l), S);
+}
+
+static void test_a_new_alert_brings_the_status_back(void) {
+  sg_rotation r;
+  static const char *const ids[] = {"a", "b"};
+  sg_rotation_live l = live_of(ids, 2);
+  sg_rotation_init(&r);
+  sg_rotation_alerts(&r, 1);
+  CHECK_STR(crit(&r, 0, 0, &l), S);
+  CHECK_STR(crit(&r, 1000, 1, &l), "a");
+  /* The same number again changes nothing. */
+  sg_rotation_alerts(&r, 1);
+  CHECK_STR(crit(&r, 2000, 0, &l), "a");
+  /* One more: the status, and an input of that very call was for the view, not for the alert. */
+  sg_rotation_alerts(&r, 2);
+  CHECK_STR(crit(&r, 3000, 1, &l), S);
+  CHECK_STR(crit(&r, 4000, 1, &l), "a");
 }
 
 static void test_unknown_or_stale_shows_only_status(void) {
@@ -615,7 +673,7 @@ static void test_hub_views_only_while_views_turn(void) {
   CHECK_STR(sg_rotation_showing(&r, SG_LEVEL_CRITICAL, 1, 10000, 0, &l), S);
   CHECK_INT(sg_rotation_progress(&r, 10000, &index, &count), 0);
   CHECK_INT(count, 0);
-  CHECK_STR(sg_rotation_showing(&r, SG_LEVEL_CRITICAL, 1, 50000, 1, &l), S);
+  CHECK_STR(sg_rotation_showing(&r, SG_LEVEL_CRITICAL, 1, 50000, 0, &l), S);
   CHECK_STR(at(&r, 60000, &l), S);
   CHECK_STR(at(&r, 69000, &l), "hub-z");
   CHECK_STR(sg_rotation_showing(&r, SG_LEVEL_UNKNOWN, 1, 70000, 0, &l), S);
@@ -714,6 +772,8 @@ void test_rotation(void) {
   test_default_9s_and_bounds_5_60();
   test_pending_inserts_status_every_second_view();
   test_critical_shows_only_status_same_call();
+  test_critical_turns_by_hand();
+  test_a_new_alert_brings_the_status_back();
   test_unknown_or_stale_shows_only_status();
   test_dead_views_are_skipped();
   test_nothing_live_means_status_and_no_progress();

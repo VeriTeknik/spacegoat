@@ -283,6 +283,7 @@ typedef struct {
   /* internal */
   uint64_t next_at, last_ok_at, reminder_at;
   uint32_t backoff_s, alert_count;
+  uint32_t reads; /* status bodies read from the hub; only ever counts up (wraps) */
   sg_status_view fault; /* what the last failure looked like; SG_SVIEW_CONNECTING: none */
   uint8_t unauthorized, resync, alert_critical, muted;
 } sg_status;
@@ -430,6 +431,7 @@ typedef struct {
   const sg_status_body *status; /* SG_SCREEN_STATUS only, else NULL */
   unsigned item_index;          /* which item of a critical headline is shown; always below its item count, 0 when none */
   int flash_on;
+  uint32_t alerts;              /* one more with every critical alert, new or grown; for sg_rotation_alerts */
   int has_primary, has_secondary;
   /* SG_SCREEN_STATUS only: the hub views the device holds, in the order the hub service sent them, else NULL and 0.
    * They live in the memory the board gave sg_flow_views. */
@@ -447,6 +449,7 @@ typedef struct {
   char pressed_company[SG_COMPANY_NAME_POINTS * 4 + 1]; /* the name "correct" was pressed on, while it waits */
   uint8_t (*random_byte)(void *ctx);
   void *random_ctx;
+  uint32_t alerts; /* critical alerts so far: new, or with a larger count */
   uint64_t flash_until_s, clock_retry_at, shown_until_s, hub_shown_until_s;
   uint32_t clock_backoff_s;
   unsigned tones;
@@ -468,6 +471,13 @@ typedef struct {
   uint8_t anew;    /* the next screen handed out is new to the person, whatever was handed out before */
   uint8_t presenting; /* the screen handed out last is new and not yet on the glass (sg_flow_presented) */
   uint64_t shown_at_ms; /* when the screen handed out last was new on the glass (mono_ms) */
+  /* The status screen handed out last, while it was the status screen: whether its level was critical, and its count.
+   * And the same as it stood when the reset question was opened: a critical alert beyond it closes the question. */
+  uint8_t shown_critical, reset_from_critical;
+  uint32_t shown_count, reset_from_count;
+  /* What the frame handed out last shows, made shown_* once the board says it is on the glass. */
+  uint8_t drawn_critical, drawn_pending;
+  uint32_t drawn_count;
 } sg_flow;
 
 /*
@@ -507,11 +517,20 @@ void sg_flow_ask_reset(sg_flow *f);
  * it that waits behind a request is not done. Leaving setup goes back to the device's own screen, never to the erase
  * question; only the person asks it again (the setup screen's "Reset", or the board's own way). */
 void sg_flow_drop_reset(sg_flow *f);
+/* 1 when an input that went down at `down_ms` (0: not known) began on the flow's screen as it stands on the glass:
+ * not on a screen before it, nor while that screen is not on the glass yet (spec/device.md 8.1). A board that routes
+ * an input past the flow (a hold that opens its own menu or setup) asks this first and drops the input on 0. */
+int sg_flow_input_began_on_shown(const sg_flow *f, uint64_t down_ms);
 /* The board put the flow's screen back on the glass after something of its own stood in front of it, or after the
  * glass was dark: the next screen handed out is new to the person. From this call on a committing button takes no
  * press, in a step before the next sg_flow_view_get as well, until that screen is presented (sg_flow_presented) and
- * SG_FLOW_COMMIT_GUARD_MS has passed, as for any new question. sg_flow_cover(f, 0) does this too. */
+ * SG_FLOW_COMMIT_GUARD_MS has passed, as for any new question. sg_flow_cover(f, 0) does this too. An "erase", a
+ * "correct" or a "pair again" still waiting behind a job is dropped: it must be chosen again. */
 void sg_flow_shown_anew(sg_flow *f);
+/* The status screen stands again in place of a view, in the very frame being drawn: called after sg_flow_view_get, in
+ * the same turn. New from `mono_ms`, and presented with this frame, not with the next as after sg_flow_shown_anew: a
+ * press that began on the view answers nothing, and one that begins once the frame is on the glass is taken. */
+void sg_flow_status_returned(sg_flow *f, uint64_t mono_ms);
 /* The frame of the screen sg_flow_view_get handed out last has reached the glass, at `now_ms` (the clock of mono_ms,
  * read after the frame was sent to the display, not before it was drawn). A board calls it after every frame it
  * presents. The guard of a committing button counts from the moment the new question is on the glass: from a screen
@@ -862,6 +881,8 @@ const sg_card *sg_cards_showing(sg_cards *t, uint64_t now_s, uint64_t mono_ms, i
 #define SG_ROTATION_SECONDS_MIN 5
 #define SG_ROTATION_SECONDS_MAX 60
 #define SG_ROTATION_SECONDS_DEFAULT 9
+/* Under a critical level: how long a view a person turned to stands before the status comes back. */
+#define SG_ROTATION_CRITICAL_BACK_S 15
 
 /*
  * The views that can be drawn now: an array of `count` local view ids, in any order, the caller's. An entry that is
@@ -888,6 +909,7 @@ typedef struct {
   char at[SG_VIEW_ID_MAX + 1]; /* the view on the screen, or the view the status stands after */
   uint64_t since_ms;
   unsigned index, total;
+  uint32_t alerts; /* as last told by sg_rotation_alerts */
   uint8_t hub_place; /* where the hub view in `at` last stood among the hub views: the turn goes on from there if it goes */
 } sg_rotation;
 
@@ -908,19 +930,27 @@ int sg_rotation_parse(const char *line, sg_rotation *out);
 /*
  * The id of the view to draw now: SG_VIEW_STATUS_ID or one of `live`'s, as a string held in `r`. Asked on every
  * frame. The turn is the status, the hub views right after it in their order (wherever the line puts the status),
- * then the local views. Hub views are shown whether or not a line is set. Views turn only while the level is calm or
- * decision_pending, `fresh` is 1 (the status was read within its time) and a hub view or a local view of the
- * rotation is live; otherwise the status is returned in this very call and nothing turns. Under decision_pending the
+ * then the local views. Hub views are shown whether or not a line is set. Views turn by themselves only while the level is calm or
+ * decision_pending, and by hand under critical too, `fresh` is 1 (the status was read within its time) and a hub view
+ * or a local view of the rotation is live; otherwise the status is returned in this very call and nothing turns. Under decision_pending the
  * status is every second view. A hub or local view that stops being live on the screen gives way to the status at
- * once, for its whole time. `input`: 1 the next view, -1 the previous one, wrapping; the
+ * once, for its whole time. Under a critical level nothing turns by itself: the status stands, an `input` shows the
+ * next or previous view (the order of a calm turn), and SG_ROTATION_CRITICAL_BACK_S after the last input the status is
+ * back. `input`: 1 the next view, -1 the previous one, wrapping; the
  * view chosen stands for its whole time; anything else, and any input while nothing turns or in the call in which
  * the turn starts, is no input. `mono_ms` is a clock that only runs forward. `live` may be NULL: nothing is live.
  */
 const char *sg_rotation_showing(sg_rotation *r, sg_level level, int fresh, uint64_t mono_ms, int input, const sg_rotation_live *live);
 /*
+ * How many critical alerts there have been (sg_flow_view.alerts), told before sg_rotation_showing on every frame. One
+ * more than at the last call brings the status back in the next sg_rotation_showing call, which takes no input: a new
+ * alert is seen whatever a person had turned to.
+ */
+void sg_rotation_alerts(sg_rotation *r, uint32_t alerts);
+/*
  * How far the view of the last sg_rotation_showing call is through its time, in thousandths (0 to 1000), and its
  * place in the turn: `*index` of `*count`. Under decision_pending the count holds every showing of the status. When
- * nothing turns, 0 with `*index` and `*count` 0: there is no bar to draw.
+ * nothing turns, and on the status under a critical level, 0 with `*index` and `*count` 0: there is no bar to draw.
  */
 unsigned sg_rotation_progress(const sg_rotation *r, uint64_t mono_ms, unsigned *index, unsigned *count);
 

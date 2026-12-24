@@ -91,8 +91,8 @@ def why_refused(public, method, path, headers, key_id=KEY_ID, now=None):
 
 
 def status_body(level, pace=5, update=None):
-    if level == "critical":
-        headline = {"level": "critical", "label": "unreachable", "count": 1, "revision": "00000000000000c1",
+    if level in ("critical", "critical-more"):  # the second: the same alert, grown
+        headline = {"level": "critical", "label": "unreachable", "count": 1 if level == "critical" else 2, "revision": "00000000000000c1" if level == "critical" else "00000000000000c2",
                     "items": [{"kind": "vps", "name": "web-1", "since": "2026-12-01T09:12:00.000Z"}]}
         reachable = 2
     elif level == "decision_pending":
@@ -931,7 +931,7 @@ def main():
             d.say("select")
             _, second = d.next_view(3)
             check("with `views = b a`, b comes before a", (first, second) == ("b", "a"))
-            # Critical while a card stands: the status on the frame that read it, and no card while it lasts.
+            # Critical while a card stands: the status on the frame that read it, and a card only by hand while it lasts.
             hub.level = "critical"
             end = time.monotonic() + 10
             while not any(level == "critical" for _, level in hub.served) and time.monotonic() < end:
@@ -939,11 +939,36 @@ def main():
             critical = [t for t, level in hub.served if level == "critical"]
             at, what = d.next_drawn(3)
             check("critical: the critical status screen is drawn at once", bool(critical) and what == "screen status-critical" and at - critical[0] < 1.0)
-            d.say("select")
+            _, what = d.next_drawn(12)
+            check("and nothing turns by itself while it is critical", what is None)
             d.say("swipe left")
-            d.say("focus")
-            at, what = d.next_drawn(12)
-            check("and nothing else is drawn while it is critical, no view and no card, not even by hand", what is None)
+            turned, what = d.next_drawn(3)
+            check("critical: a swipe shows the next view (%s)" % what, what == "view b")
+            back, what = d.next_drawn(18)
+            check("and the critical status is back 15 s later (%s)" % what,
+                  what == "screen status-critical" and turned is not None and back is not None and 14.0 <= back - turned <= 15.0 + MARGIN_S)
+            d.say("select-begun 1500")  # it came down on the view, before the status was back
+            _, what = d.next_drawn(2)
+            check("a press that began on the view does not turn the alert away (%s)" % what, what is None)
+            d.say("swipe right")
+            _, what = d.next_drawn(3)
+            check("critical: a swipe the other way shows the last view (%s)" % what, what == "view a")
+            # Back by hand: the status is as new as when it comes back by itself, until its frame is on the glass.
+            d.say("stall")
+            d.say("swipe left")
+            _, what = d.next_drawn(3)
+            check("critical: past the last view the status is back (%s)" % what, what == "screen status-critical")
+            d.say("select")
+            _, what = d.next_drawn(1)
+            check("a press before the status is on the glass turns nothing (%s)" % what, what is None)
+            d.say("present")
+            time.sleep(0.3)
+            d.say("select-begun 100")
+            _, what = d.next_drawn(3)
+            check("one that begins right after it is taken (%s)" % what, what == "view b")
+            hub.level = "critical-more"
+            _, what = d.next_drawn(8)
+            check("an alert that grows brings the critical status back at once (%s)" % what, what == "screen status-critical")
             hub.level = "calm"
             served = len(hub.served)
             end = time.monotonic() + 10

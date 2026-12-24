@@ -100,6 +100,7 @@ static unsigned accept(sg_status *s, const sg_status_body *parsed, uint64_t now_
   if (pace > SG_STATUS_POLL_MAX_S) pace = SG_STATUS_POLL_MAX_S;
   s->next_at = now_s + pace;
   s->last_ok_at = now_s;
+  s->reads++;
   s->backoff_s = 0;
   s->unauthorized = 0;
   s->fault = SG_SVIEW_CONNECTING;
