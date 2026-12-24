@@ -375,7 +375,7 @@ A board has at most four inputs, however it reads them (a touch panel, a keyboar
 There is no fifth input for views.
 While views turn, and under a critical level when there are views (section 10.5), primary on the status screen is "next view" and secondary is "previous view"; on a touch board a horizontal swipe is delivered as one of these two (right to left as primary, left to right as secondary).
 A swipe goes at least 60 pixels across, and more across than up or down.
-On the DFR1221 a flick is a swipe too: lifted within 250 ms, at least 15 pixels across and at least twice as far across as up or down (its touch is read about every 22 ms, so only a part of a fast finger's way is seen; plain taps on it were measured to drift less than 10).
+On the DFR1221 a flick is a swipe too: lifted within 250 ms, at least 15 pixels across (8 when lifted in less than 100 ms) and at least twice as far across as up or down (its touch is read about every 22 ms, so only a part of a fast finger's way is seen; plain taps on it were measured to drift at most 3 within 150 ms).
 A board with no input does not change views by hand.
 None of this sends anything to the hub service.
 

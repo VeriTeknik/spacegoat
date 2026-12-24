@@ -52,9 +52,11 @@ _Static_assert(LV_USE_TINY_TTF == 1, "LVGL is not built with boards/common/lvgl/
 static const char *TAG = "sg";
 
 #define TURN_MS 20u
-/* A flick (press.h): the finger is read about every 22 ms, so of a fast swipe only 17 to 47 pixels were seen; plain
- * taps drifted at most 3 pixels within 150 ms, and one of 190 ms 8 (measured on the board, 24.12.2026). */
+/* A flick (press.h): the finger is read about every 22 ms, so of a fast swipe only 10 to 47 pixels were seen (10 and 13
+ * in 46 and 69 ms); plain taps drifted at most 3 pixels within 150 ms, and one of 190 ms 8 (measured on the board,
+ * 24.12.2026). */
 #define FLICK_PX 15
+#define FLICK_QUICK_PX 8
 /* How long the setup network waits for a saved network, says how a session ended and waits for a late views call:
  * turn_rule.h. */
 /* The screen goes dark after this long with nothing to say and nobody touching it (design 6a; Maylo's 10 minutes). */
@@ -878,6 +880,7 @@ void app_main(void) {
 
   /* Lit from the start (app.sleep is not dark): the controller, just reset, is kept awake (sg_touch_keeper). */
   app.finger.flick_px = FLICK_PX;
+  app.finger.flick_quick_px = FLICK_QUICK_PX;
   open_touch(mono_ms());
   start();
   ESP_LOGI(TAG, "loop: free internal %u (largest block %u), PSRAM %u bytes; main stack left %u bytes",
