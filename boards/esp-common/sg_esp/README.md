@@ -10,7 +10,9 @@ A board adds it with `set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../esp
 | `net.c`, `net.h` | Joining a network and setting the clock (`sg_net_*`) |
 | `setup_ap.c`, `setup_ap.h` | The setup network and its form (`sg_setup_*`) |
 | `hub_client.c`, `hub_client.h` | The HTTPS client to the hub service (`sg_hub_enroll`, `sg_hub_status`, `sg_hub_views`) |
-| `wifi_pair.c`, `wifi_pair.h` | The saved network's name and password as one stored value (`sg_wifi_pair_*`) |
+| `known_networks.c`, `known_networks.h` | The last five networks joined, kept in storage and handed to the network layer (`sg_known_*`) |
+| `wifi_list.c`, `wifi_list.h` | Their order, stored form and whose turn it is to be tried (`sg_wifi_list_*`, `sg_wifi_turn_*`) |
+| `wifi_pair.c`, `wifi_pair.h` | One network's name and password as one stored value (`sg_wifi_pair_*`) |
 | `face_layout.c`, `face_layout.h` | Where the face is drawn |
 | `hub_url.cmake` | The hub origin rule, checked when the project is configured |
 | `Kconfig` | The options these files read: the hub origin, the time server, storage and the development options |

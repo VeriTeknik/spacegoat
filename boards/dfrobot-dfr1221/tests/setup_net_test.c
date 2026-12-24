@@ -9,7 +9,7 @@
  * Build: from boards/dfrobot-dfr1221,
  *   cc -std=c11 -Wall -Wextra -Werror -I tests/stubs -I main -I ../esp-common/sg_esp -I ../esp-common/sg_esp/tests/stubs \
  *     -I ../../core/include -I ../../core/third_party/monocypher tests/setup_net_test.c main/setup_net.c \
- *     ../esp-common/sg_esp/wifi_pair.c, every ../../core/src .c and ../../core/third_party/monocypher .c, -lm \
+ *     ../esp-common/sg_esp/known_networks.c ../esp-common/sg_esp/wifi_list.c ../esp-common/sg_esp/wifi_pair.c, every ../../core/src .c and ../../core/third_party/monocypher .c, -lm \
  *     -o /tmp/setup_net_test && /tmp/setup_net_test
  */
 #include <stdio.h>
@@ -100,6 +100,16 @@ bool sg_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
   (void)password;
   joins++;
   clock_ms += timeout_ms; /* tried to the end, and not joined */
+  return false;
+}
+bool sg_net_join_known(const sg_wifi_list *list, uint32_t timeout_ms) {
+  (void)list;
+  (void)timeout_ms;
+  return false;
+}
+void sg_net_set_known(const sg_wifi_list *list) { (void)list; }
+bool sg_net_settled_elsewhere(char ssid[SG_WIFI_SSID_MAX + 1]) {
+  (void)ssid;
   return false;
 }
 void sg_net_leave(void) {}

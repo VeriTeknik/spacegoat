@@ -12,7 +12,8 @@ typedef enum { SG_KEY_SEED, SG_KEY_DEVICE_ID, SG_KEY_CODE,
                SG_KEY_SSID, SG_KEY_WIFI_PASS, /* the saved network as two values: read only, from earlier firmware */
                SG_KEY_LANG,
                SG_KEY_CONFIRMED, /* the device id whose company the person confirmed on the device */
-               SG_KEY_WIFI /* the saved network, name and password as one value (wifi_pair.h) */ } sg_store_key;
+               SG_KEY_WIFI, /* the saved network, name and password as one value (wifi_pair.h): the one used last */
+               SG_KEY_WIFI_KNOWN /* every network the device knows, as one value (wifi_list.h) */ } sg_store_key;
 
 #define SG_STORE_ABSENT (-1)
 #define SG_STORE_FAULT (-2)
@@ -34,7 +35,7 @@ esp_err_t sg_store_erase(sg_store_key key);
  * is touched and ESP_ERR_NOT_ALLOWED returned. */
 esp_err_t sg_store_wipe(void);
 /* What a device without a key must not keep from whoever had it before, erased before a new key is made: the saved
- * network first (both forms), then the confirmation, the device id and the pairing code. A reset cut short after its
+ * networks first (every form), then the confirmation, the device id and the pairing code. A reset cut short after its
  * key went (sg_store_wipe) is finished by this at the next start, before the saved network can be used: the next
  * owner never gets the device on the last owner's network. The first error stops it and is returned; the next start
  * tries again, because the key is still absent. With CONFIG_SG_DEV_KEEP_NVS (which never resets) the saved network

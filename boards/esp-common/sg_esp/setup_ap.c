@@ -389,9 +389,15 @@ static void scan_networks(void) {
   static wifi_ap_record_t records[MAX_NETWORKS];
   uint16_t count = MAX_NETWORKS, i;
   int j;
+  esp_err_t err;
   network_count = 0;
   esp_wifi_set_mode(WIFI_MODE_STA);
-  if (esp_wifi_scan_start(NULL, true) != ESP_OK || esp_wifi_scan_get_ap_records(&count, records) != ESP_OK) return;
+  /* Refused while the driver is still busy with the network it was told to leave: it is told again. */
+  for (j = 0; (err = esp_wifi_scan_start(NULL, true)) == ESP_ERR_WIFI_STATE && j < 20; j++) {
+    (void)esp_wifi_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
+  if (err != ESP_OK || esp_wifi_scan_get_ap_records(&count, records) != ESP_OK) return;
   for (i = 0; i < count && network_count < MAX_NETWORKS; i++) {
     const char *name = (const char *)records[i].ssid;
     bool seen = false;

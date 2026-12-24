@@ -9,7 +9,7 @@
 
 #define NAMESPACE "sg"
 
-static const char *const names[] = {"seed", "device_id", "code", "ssid", "wifi_pass", "lang", "confirmed", "wifi"};
+static const char *const names[] = {"seed", "device_id", "code", "ssid", "wifi_pass", "lang", "confirmed", "wifi", "wifi_known"};
 
 /* The project option promises encryption with the key held by the HMAC peripheral; ESP-IDF's options are what
  * provide it. The other key protection scheme keeps the keys in a flash partition that is plain text without flash
@@ -110,7 +110,7 @@ esp_err_t sg_store_wipe(void) {
 esp_err_t sg_store_forget_owner(void) {
   static const sg_store_key keys[] = {
 #if !defined(CONFIG_SG_DEV_KEEP_NVS)
-      SG_KEY_WIFI, SG_KEY_SSID, SG_KEY_WIFI_PASS,
+      SG_KEY_WIFI_KNOWN, SG_KEY_WIFI, SG_KEY_SSID, SG_KEY_WIFI_PASS,
 #endif
       SG_KEY_CONFIRMED, SG_KEY_DEVICE_ID, SG_KEY_CODE};
   size_t i;
