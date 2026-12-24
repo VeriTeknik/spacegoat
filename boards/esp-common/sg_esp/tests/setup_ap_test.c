@@ -8,12 +8,14 @@
  *     tests/setup_ap_test.c setup_ap.c wifi_pair.c ../../../core/src/[*].c ../../../core/third_party/monocypher/[*].c -lm \
  *     -o /tmp/setup_ap_test && /tmp/setup_ap_test      ([*] is *)
  */
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "esp_http_server.h"
 #include "esp_random.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/semphr.h"
@@ -34,8 +36,14 @@ static int failures, checks;
 
 static int lock_token, server_token;
 SemaphoreHandle_t xSemaphoreCreateMutex(void) { return &lock_token; }
-BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t wait) { (void)s; (void)wait; return pdPASS; }
-BaseType_t xSemaphoreGive(SemaphoreHandle_t s) { (void)s; return pdPASS; }
+static bool lock_held;
+BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t wait) {
+  (void)s; (void)wait;
+  CHECK("the lock is not taken twice", !lock_held);
+  lock_held = true;
+  return pdPASS;
+}
+BaseType_t xSemaphoreGive(SemaphoreHandle_t s) { (void)s; lock_held = false; return pdPASS; }
 BaseType_t xTaskCreate(void (*fn)(void *), const char *name, uint32_t stack, void *arg, UBaseType_t prio, TaskHandle_t *out) {
   (void)fn; (void)name; (void)stack; (void)arg; (void)prio;
   *out = NULL;
@@ -45,12 +53,13 @@ void vTaskDelay(TickType_t ticks) { (void)ticks; }
 void vTaskDelete(TaskHandle_t t) { (void)t; }
 void esp_fill_random(void *buf, size_t len) { memset(buf, 0x5a, len); }
 int64_t esp_timer_get_time(void) { return 0; }
+static jmp_buf restarted;
+void esp_restart(void) { longjmp(restarted, 1); }
 
 /* ---- the radio ---- */
 
 static wifi_mode_t radio_mode, scanned_in;
 static int scans, busy, modes_without_ap;
-static void (*close_in_scan)(void);
 static bool scan_refused, records_refused, apsta_refused, open_now;
 static const char *air[30];
 static int on_air;
@@ -69,7 +78,6 @@ esp_err_t esp_wifi_scan_start(const void *config, bool block) {
   if (busy > 0) { busy--; return ESP_ERR_WIFI_STATE; }
   scans++;
   scanned_in = radio_mode;
-  if (close_in_scan) close_in_scan();
   return scan_refused ? ESP_FAIL : ESP_OK;
 }
 esp_err_t esp_wifi_scan_get_ap_records(uint16_t *number, wifi_ap_record_t *records) {
@@ -86,20 +94,28 @@ static httpd_uri_t handlers[8];
 static int handler_count;
 static char answer[8192], status[64], location[64], posted[1200], host[32], origin[48], type[64];
 static size_t posted_at;
-static bool server_stopped;
+static bool server_alive;
 static const char *refused_uri;
 
 bool httpd_uri_match_wildcard(const char *a, const char *b, size_t n) { (void)a; (void)b; (void)n; return false; }
-esp_err_t httpd_start(httpd_handle_t *out, const httpd_config_t *cfg) { (void)cfg; *out = &server_token; handler_count = 0; return ESP_OK; }
+esp_err_t httpd_start(httpd_handle_t *out, const httpd_config_t *cfg) {
+  (void)cfg;
+  if (server_alive) return ESP_FAIL; /* the port is taken */
+  server_alive = true;
+  *out = &server_token;
+  handler_count = 0;
+  return ESP_OK;
+}
 static int stops_refused;
 static void (*while_stopping)(void);
 esp_err_t httpd_stop(httpd_handle_t s) {
   void (*run)(void) = while_stopping;
   (void)s;
+  CHECK("the server is waited for without the lock its handlers take", !lock_held);
   while_stopping = NULL;
   if (run) run();
   if (stops_refused > 0) { stops_refused--; return ESP_FAIL; }
-  server_stopped = true;
+  server_alive = false;
   return ESP_OK;
 }
 esp_err_t httpd_register_uri_handler(httpd_handle_t s, const httpd_uri_t *u) {
@@ -191,12 +207,6 @@ static void late_requests(void) {
   radio_mode = WIFI_MODE_STA; /* as the closing leaves it when the server could not be stopped */
   CHECK("a press while closing leaves the radio alone", ask(HTTP_POST, "/refresh", token_field) == ESP_OK && scans == before && radio_mode == WIFI_MODE_STA);
 }
-static void close_in_a_search(void) {
-  close_in_scan = NULL;
-  stops_refused = 100;
-  sg_setup_close();
-  stops_refused = 0;
-}
 static void close_network(void) { open_now = false; sg_setup_close(); }
 
 int main(void) {
@@ -263,19 +273,27 @@ int main(void) {
   CHECK("nor once the board took it", ask(HTTP_POST, "/refresh", token_field) == ESP_OK && scans == 0);
   close_network();
 
-  /* Closing: what the server still answers, a stop that fails at first, and one that fails for good during a search. */
+  /* Closing: what the server still answers, a stop that fails at first, and one that fails for good. */
   open_network();
   snprintf(late_save, sizeof late_save, "%s&ssid=Late&pass=secret%%2199&lang=tr", token_field);
   while_stopping = late_requests;
   stops_refused = 3;
-  server_stopped = false;
   close_network();
-  CHECK("a stop that failed is asked again", server_stopped && radio_mode == WIFI_MODE_STA && !sg_setup_take(&got));
+  CHECK("a stop that failed is asked again", !server_alive && radio_mode == WIFI_MODE_STA && !sg_setup_take(&got));
   open_network();
-  open_now = false;
-  close_in_scan = close_in_a_search;
-  ask(HTTP_POST, "/refresh", token_field);
-  CHECK("a search that outlives the closing does not open the network again", radio_mode == WIFI_MODE_STA);
+  stops_refused = 20;
+  close_network();
+  CHECK("the last of the tries counts", !server_alive && radio_mode == WIFI_MODE_STA);
+  open_network();
+  stops_refused = 1000;
+  if (setjmp(restarted) == 0) {
+    close_network();
+    CHECK("the radio is not handed back beside a server that lives on", false);
+  } else {
+    CHECK("the device starts again instead, the radio untouched", server_alive && !lock_held && radio_mode == WIFI_MODE_AP);
+  }
+  stops_refused = 0;
+  sg_setup_close();
 
   refused_uri = "/refresh";
   CHECK("a form whose button would not work is not opened", sg_setup_open("SpaceGoat-1a2B", "abcdefghjkmn", false) != ESP_OK);

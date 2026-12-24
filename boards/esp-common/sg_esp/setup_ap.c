@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_random.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -556,9 +557,17 @@ void sg_setup_close(void) {
   }
   if (server) {
     /* It waits for the handler that runs, a search among them. It fails, without waiting, only when its message to
-     * the server found no memory. */
-    for (i = 0; httpd_stop(server) != ESP_OK && i < 20; i++) vTaskDelay(pdMS_TO_TICKS(100));
-    if (i == 20) ESP_LOGE(TAG, "the setup form's server did not stop");
+     * the server could not be sent. A server that never stops could still use the radio and hold the port, so the radio
+     * is never handed back beside it: the device starts again. What it knows is kept, a form not yet tried is not. */
+    esp_err_t err = httpd_stop(server);
+    for (i = 0; err != ESP_OK && i < 20; i++) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+      err = httpd_stop(server);
+    }
+    if (err != ESP_OK) {
+      ESP_LOGE(TAG, "the setup form's server did not stop: starting again");
+      esp_restart();
+    }
     server = NULL;
   }
   dns_run = false;
