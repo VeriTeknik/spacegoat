@@ -608,7 +608,7 @@ uint64_t sg_flow_hub_shown_until(const sg_flow *f);
 #define SG_VIEW_NODE_COUNT_MAX 999
 #define SG_VIEW_STEPS_MAX 9
 /* A fill from this much on draws the filled part of a service view's shape in the attention, then the problem
- * colour (spec/device.md, "Colour"). */
+ * colour, unless the view is calm (spec/device.md, "Colour"). */
 #define SG_VIEW_FILL_ATTENTION 75u
 #define SG_VIEW_FILL_CRITICAL 90u
 
@@ -681,9 +681,9 @@ int sg_view_from_card(const char *body, size_t len, const char *id, sg_view *out
 /* 1 when every part of `v` is in its range, as a view must be to take its turn: one that did not come through
  * sg_view_from_card is checked all the same. */
 int sg_view_ok(const sg_view *v);
-/* The colour of the filled part of `v`'s shape at `fill`: in a local view always LOCAL, whatever the fill; in a
- * service view the problem colour from SG_VIEW_FILL_CRITICAL, the attention colour from SG_VIEW_FILL_ATTENTION, and
- * the view's own tone below. NONE for no view. */
+/* The colour of the filled part of `v`'s shape at `fill`: in a local view always LOCAL, whatever the fill; in a calm
+ * service view always CALM; in any other service view the problem colour from SG_VIEW_FILL_CRITICAL, the attention
+ * colour from SG_VIEW_FILL_ATTENTION, and the view's own tone below. NONE for no view. */
 sg_tone sg_view_fill_tone(const sg_view *v, unsigned fill);
 
 /* ---- hub views: views of the company's services, made by the hub service (spec/device.md, "Views from the hub

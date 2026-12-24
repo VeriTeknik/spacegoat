@@ -79,7 +79,7 @@ While a view is up the ground is drawn without its arcs (`sg_dial_views`), becau
 ### Views
 
 Every view, the status and the hub's, is a dial after Maylo Quota Dial's (`boards/common/lvgl/src/view_draw.c`, "a round display: the dial"; see "Third-party code"): ticks around the edge, a gauge with its gap at the foot, the view's title in capitals, its number in seven-segment digits when it has one of up to four digits, its line under it, bars for disks and nodes, and a pill for each view of the turn.
-The colours are spec/device.md section 10.3's: the gauge is the view's tone, amber from 75 and red from 90, a local view blue only; the status dot stands in the circle's upper left quarter and the status says its level in words.
+The colours are spec/device.md section 10.3's: the gauge is the view's tone, amber from 75 and red from 90 unless the view is calm, a local view blue only; the status dot stands in the circle's upper left quarter and the status says its level in words.
 Nothing else is on a view: the company is left out, and the figures (or else the "more" line) show only as one small line, when they fit on it and the line under the number does not already say the view.
 Every view shows a small "!" in a ring across from the dot (`sg_view_set_dev_mark`) and nothing more, because no build of this firmware encrypts its storage yet (see "Known limits"); the sentence it stands for ("storage not encrypted") is said in full on the board's other screens, the setup network's menu among them.
 A notice of spec/device.md section 9.5 never shows on this board, which takes no cards; on a dial that shows two, they stand under the dot's row and push the title and the number down, in smaller letters, and a list too long for its room goes into two columns.

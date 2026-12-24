@@ -308,17 +308,18 @@ static void test_local_view_never_yields_attention_or_critical_tone(void) {
 /* A service view's filled part takes the colour of its fill, and the rest the view's own tone, dim. */
 static void test_service_fill_colours_only_the_lit_part(void) {
   sg_view v = view_of(SG_SHAPE_RING, SG_VIEW_SERVICE);
-  unsigned i, critical = 0, calm_dim = 0, other = 0;
+  unsigned i, critical = 0, own_dim = 0, other = 0;
   sg_point p;
   v.shape.fill = 92;
+  v.tone = SG_TONE_ATTENTION;
   for (i = 0; i < 1000; i++) {
     sg_shape_point(&v, i, 1000, 1.0f, &p);
     if (p.lit && p.tone == SG_TONE_CRITICAL) critical++;
-    else if (!p.lit && p.tone == SG_TONE_CALM) calm_dim++;
+    else if (!p.lit && p.tone == SG_TONE_ATTENTION) own_dim++;
     else other++;
   }
   CHECK_INT(critical, 920);
-  CHECK_INT(calm_dim, 80);
+  CHECK_INT(own_dim, 80);
   CHECK_INT(other, 0);
 }
 
