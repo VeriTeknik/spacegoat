@@ -35,10 +35,11 @@ typedef struct {
   int32_t x, y;   /* where it is now */
   int32_t x0, y0; /* where it came down */
   /* For a finger: how far across a flick goes at least, in pixels. The board's, set once and kept by every call here;
-   * 0: no flicks. A finger that goes over the glass fast is read only two or three times, so little of its way is
+   * both 0: no flicks. A finger that goes over the glass fast is read only two or three times, so little of its way is
    * seen. It has to be more than a plain tap drifts on that panel. */
   int32_t flick_px;
-  /* The same for a finger lifted in less than 100 ms, of which less still is seen; 0: flick_px. */
+  /* The same for a finger lifted in less than 100 ms, of which less still is seen; 0: flick_px. Set by itself, with
+   * flick_px 0, only such quick ones are flicks. */
   int32_t flick_quick_px;
 } sg_press;
 
