@@ -88,6 +88,7 @@ This is the one case in which a SpaceGoat device accepts a connection, and it is
 - It serves one page with one form (network name, password, language), only on the setup network's own address.
 - The form carries a token made for that session; a submission without it is refused. The body is at most 1024 bytes.
 - The network password is written to no log.
+- A board may look for the networks nearby again while its setup network is open, when a person presses "Refresh networks" on the form. The press carries the form's token as a submission does, the setup network stays up, the device joins nothing for it, and once a network was submitted no search is made. The ESP32 boards do this; the Linux board lists what it saw before it opened.
 - It closes after 15 minutes, or when the submitted network has been joined. If the network cannot be joined, nothing is saved and the setup network opens again.
 - Names resolve to the device's own address inside the setup network only, so that a phone opens the form by itself.
 

@@ -139,6 +139,13 @@ jobs:
           /tmp/wifi_list_test
           cc -Wall -Wextra -Werror -I . tests/wifi_seek_test.c wifi_seek.c wifi_list.c wifi_pair.c -o /tmp/wifi_seek_test
           /tmp/wifi_seek_test
+      - name: The setup form looks for networks again when it is asked to, and only then
+        working-directory: boards/esp-common/sg_esp
+        shell: bash
+        run: |
+          set -eu
+          cc -Wall -Wextra -Werror -fsanitize=address,undefined -I tests/stubs -I . -I ../../../core/include -I ../../../core/third_party/monocypher tests/setup_ap_test.c setup_ap.c wifi_pair.c ../../../core/src/*.c ../../../core/third_party/monocypher/*.c -lm -o /tmp/setup_ap_test
+          /tmp/setup_ap_test
       - name: Only a button that commits waits out its screen's guard; cancel is taken at once
         working-directory: boards/m5stack-cores3
         shell: bash
