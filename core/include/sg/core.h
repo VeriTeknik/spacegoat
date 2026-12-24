@@ -681,9 +681,9 @@ int sg_view_from_card(const char *body, size_t len, const char *id, sg_view *out
 /* 1 when every part of `v` is in its range, as a view must be to take its turn: one that did not come through
  * sg_view_from_card is checked all the same. */
 int sg_view_ok(const sg_view *v);
-/* The colour of the filled part of `v`'s shape at `fill`: in a local view always LOCAL, whatever the fill; in a
- * service view the problem colour from SG_VIEW_FILL_CRITICAL, the attention colour from SG_VIEW_FILL_ATTENTION, and
- * the view's own tone below. NONE for no view. */
+/* The colour of the filled part of `v`'s shape at `fill`: in a local view always LOCAL, whatever the fill; in a calm
+ * service view always CALM; in any other service view the problem colour from SG_VIEW_FILL_CRITICAL, the attention
+ * colour from SG_VIEW_FILL_ATTENTION, and the view's own tone below. NONE for no view. */
 sg_tone sg_view_fill_tone(const sg_view *v, unsigned fill);
 
 /* ---- hub views: views of the company's services, made by the hub service (spec/device.md, "Views from the hub

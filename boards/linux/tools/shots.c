@@ -1832,18 +1832,25 @@ static int view_checks(lv_display_t *disp, uint8_t *rgb, int w, int h, const cha
         }
         if (k == 0) save(dir, lang == SG_LANG_EN ? "view-en-local-95" : "view-tr-local-95", rgb, w, h);
       }
-      /* The count is not blind: a service view at 95 has red in it. */
-      v = plain_view("svc-a", SG_VIEW_SERVICE, SG_SHAPE_RING, lang);
-      v.shape.fill = 95;
-      sg_view_forget();
-      failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 3, "service-95", w, h, lang, drawn);
-      lv_refr_now(disp);
-      collect(lv_display_get_screen_active(disp), "dot", &dot, 1, 0);
-      lv_obj_get_coords(dot, &dot_area);
-      warm_pixels(rgb, w, h, &dot_area, &amber, &red);
-      if (red < 50) {
-        printf("THE COLOUR CHECK IS BLIND %dx%d: a service view at 95 shows %u red pixels\n", w, h, red);
-        failures++;
+      /* A calm service view shows no alarm at 95 either; and the count is not blind: one that is not calm has red in it. */
+      for (k = 0; k < 2; k++) {
+        v = plain_view("svc-a", SG_VIEW_SERVICE, SG_SHAPE_RING, lang);
+        v.tone = k ? SG_TONE_ATTENTION : SG_TONE_CALM;
+        v.shape.fill = 95;
+        sg_view_forget();
+        failures += check_view(disp, &v, SG_LEVEL_CALM, "Example Ltd", 3, k ? "service-95" : "service-calm-95", w, h, lang, drawn);
+        lv_refr_now(disp);
+        collect(lv_display_get_screen_active(disp), "dot", &dot, 1, 0);
+        lv_obj_get_coords(dot, &dot_area);
+        warm_pixels(rgb, w, h, &dot_area, &amber, &red);
+        if (k && red < 50) {
+          printf("THE COLOUR CHECK IS BLIND %dx%d: a service view at 95 shows %u red pixels\n", w, h, red);
+          failures++;
+        }
+        if (!k && (amber || red)) {
+          printf("A CALM VIEW DRAWS AN ALARM %dx%d: %u amber, %u red pixels\n", w, h, amber, red);
+          failures++;
+        }
       }
     }
     /* The progress bar: none for one view; for three, the first done, the second half, the third not begun. */
@@ -2041,7 +2048,7 @@ static uint32_t expected_mark(const sg_view *v, unsigned k) {
   if (v->source == SG_VIEW_LOCAL) return 0x64AAFF;
   if (v->shape.kind == SG_SHAPE_BODIES) {
     unsigned fill = v->shape.bodies[k].fill;
-    tone = fill >= 90 ? SG_TONE_CRITICAL : fill >= 75 ? SG_TONE_ATTENTION : v->tone;
+    tone = v->tone == SG_TONE_CALM ? SG_TONE_CALM : fill >= 90 ? SG_TONE_CRITICAL : fill >= 75 ? SG_TONE_ATTENTION : v->tone;
   } else {
     tone = v->shape.nodes[k].tone;
   }
@@ -2446,7 +2453,10 @@ static void hues_in(const uint8_t *rgb, int w, int h, int32_t x1, int32_t y1, in
 static int tone_hue(sg_tone tone) { return tone == SG_TONE_CALM ? HUE_GREEN : tone == SG_TONE_ATTENTION ? HUE_AMBER : tone == SG_TONE_CRITICAL ? HUE_RED : HUE_BLUE; }
 
 /* The hue of a filled part at `fill` in a view of `tone`, by the thresholds of the spec, not the core's code. */
-static int fill_hue(sg_tone tone, unsigned fill) { return fill >= 90 ? HUE_RED : fill >= 75 ? HUE_AMBER : tone_hue(tone); }
+static int fill_hue(sg_tone tone, unsigned fill) {
+  if (tone == SG_TONE_CALM) return HUE_GREEN;
+  return fill >= 90 ? HUE_RED : fill >= 75 ? HUE_AMBER : tone_hue(tone);
+}
 
 static const char *const hue_names[HUE_COUNT] = {"none", "green", "amber", "red", "blue", "other"};
 

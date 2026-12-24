@@ -290,20 +290,28 @@ static void test_local_fill_95_is_local_tone(void) {
 
 static void test_service_fill_thresholds_75_90(void) {
   sg_view v;
-  service_view(&v, SG_TONE_CALM, 0);
+  service_view(&v, SG_TONE_ATTENTION, 0);
   CHECK(sg_view_ok(&v));
   /* Below 75 the filled part is in the view's own tone. */
-  CHECK_INT(sg_view_fill_tone(&v, 0), SG_TONE_CALM);
-  CHECK_INT(sg_view_fill_tone(&v, 74), SG_TONE_CALM);
+  CHECK_INT(sg_view_fill_tone(&v, 0), SG_TONE_ATTENTION);
+  CHECK_INT(sg_view_fill_tone(&v, 74), SG_TONE_ATTENTION);
   CHECK_INT(sg_view_fill_tone(&v, 75), SG_TONE_ATTENTION);
   CHECK_INT(sg_view_fill_tone(&v, 89), SG_TONE_ATTENTION);
   CHECK_INT(sg_view_fill_tone(&v, 90), SG_TONE_CRITICAL);
   CHECK_INT(sg_view_fill_tone(&v, 100), SG_TONE_CRITICAL);
   CHECK_INT(sg_view_fill_tone(&v, 250), SG_TONE_CRITICAL);
-  /* The thresholds are the same whatever the view's tone. */
+  /* The thresholds are the same in every view that is not calm. */
   service_view(&v, SG_TONE_CRITICAL, 0);
   CHECK_INT(sg_view_fill_tone(&v, 10), SG_TONE_CRITICAL);
   CHECK_INT(sg_view_fill_tone(&v, 80), SG_TONE_ATTENTION);
+  /* A view the hub service calls calm shows no alarm, however full: its number is not one to act on. */
+  service_view(&v, SG_TONE_CALM, 0);
+  CHECK(sg_view_ok(&v));
+  CHECK_INT(sg_view_fill_tone(&v, 0), SG_TONE_CALM);
+  CHECK_INT(sg_view_fill_tone(&v, 74), SG_TONE_CALM);
+  CHECK_INT(sg_view_fill_tone(&v, 75), SG_TONE_CALM);
+  CHECK_INT(sg_view_fill_tone(&v, 90), SG_TONE_CALM);
+  CHECK_INT(sg_view_fill_tone(&v, 100), SG_TONE_CALM);
   service_view(&v, SG_TONE_NONE, 0);
   CHECK(!sg_view_ok(&v)); /* a hub view always says its level */
   CHECK_INT(sg_view_fill_tone(&v, 50), SG_TONE_NONE);
