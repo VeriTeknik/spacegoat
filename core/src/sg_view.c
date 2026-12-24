@@ -511,6 +511,8 @@ sg_tone sg_view_fill_tone(const sg_view *v, unsigned fill) {
   if (!v) return SG_TONE_NONE;
   /* A card cannot take the colours of a level, whatever its numbers say. */
   if (v->source != SG_VIEW_SERVICE) return SG_TONE_LOCAL;
+  /* The sender knows what its number means: one it calls calm is no alarm, however full. */
+  if (v->tone == SG_TONE_CALM) return SG_TONE_CALM;
   if (fill >= SG_VIEW_FILL_CRITICAL) return SG_TONE_CRITICAL;
   if (fill >= SG_VIEW_FILL_ATTENTION) return SG_TONE_ATTENTION;
   return v->tone;
