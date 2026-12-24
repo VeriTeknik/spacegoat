@@ -23,6 +23,7 @@
 #define OTHER_CALM "{\"v\":1,\"company\":{\"name\":\"Other Ltd\"},\"headline\":{" "\"level\":\"calm\",\"label\":\"all_calm\",\"count\":7,\"revision\":\"0000000000000001\",\"items\":[]}" TAIL
 #define CRIT_NONE HEAD "\"level\":\"critical\",\"label\":\"unreachable\",\"count\":2,\"revision\":\"00000000000000c3\",\"items\":[]}" TAIL
 #define CRIT_TWO HEAD "\"level\":\"critical\",\"label\":\"unreachable\",\"count\":2,\"revision\":\"00000000000000c4\",\"items\":[" ITEM "," ITEM "]}" TAIL
+#define CRIT_THREE HEAD "\"level\":\"critical\",\"label\":\"unreachable\",\"count\":3,\"revision\":\"00000000000000c5\",\"items\":[" ITEM "]}" TAIL
 #define V2 "{\"v\":2,\"company\":{\"name\":\"Acme\"}}"
 
 static uint32_t rng_state = 1;
@@ -950,6 +951,52 @@ static void test_setup_drops_the_reset_question(void) {
   CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_WIPE_ALL);
 }
 
+/* A critical alert closes the reset question on a confirmed device (spec/device.md 8.2), when it is beyond what the
+ * status screen showed as the question opened; an "erase" waiting behind the read goes with it. */
+static void reset_open_with_erase_waiting(rig *r, const char *first) {
+  rig_reading(r, first);
+  pass(r, 15);
+  CHECK_INT(step(r), SG_JOB_STATUS);
+  sg_flow_ask_reset(&r->f);
+  CHECK_INT(view(r).screen, SG_SCREEN_RESET_CONFIRM);
+  CHECK_INT(press(r, SG_IN_SECONDARY), SG_JOB_NONE); /* "erase", waiting behind the read */
+}
+static void test_a_critical_alert_closes_the_reset_question(void) {
+  rig r;
+  /* Calm when it opened, critical now: closed, the waiting erase dropped, the alert on the screen. */
+  reset_open_with_erase_waiting(&r, CALM);
+  status_answer(&r, 200, CRIT);
+  CHECK_INT(sg_flow_take_tones(&r.f), SG_FLOW_TONE_CRITICAL);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  CHECK(view(&r).status && view(&r).status->level == SG_LEVEL_CRITICAL);
+  CHECK(!r.f.want_wipe);
+  /* Critical when it opened, more of it now: closed too. */
+  reset_open_with_erase_waiting(&r, CRIT);
+  status_answer(&r, 200, CRIT_THREE);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  /* Critical when it opened, the same count now: the alert was already on the screen, the question stays and the
+   * erase still waits for its turn. */
+  reset_open_with_erase_waiting(&r, CRIT);
+  status_answer(&r, 200, CRIT_TWO);
+  CHECK_INT(step(&r), SG_JOB_WIPE_ALL);
+  /* Fewer is not more either. */
+  reset_open_with_erase_waiting(&r, CRIT_THREE);
+  status_answer(&r, 200, CRIT);
+  CHECK_INT(step(&r), SG_JOB_WIPE_ALL);
+  /* Before the company is confirmed no level is shown: nothing closes the question. */
+  rig_asking(&r); /* the name of a critical company is on the screen */
+  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_NONE); /* "not my company?" */
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_THREE);
+  step(&r);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_WIPE_ALL);
+}
+
 /* A press with its own beginning, on the screen drawn last: `down_after` ms after that screen was new, and the step a
  * little later (a tap is lifted after it came down). */
 static sg_job press_begun(rig *r, sg_input input, uint64_t down_after) {
@@ -962,6 +1009,367 @@ static sg_job press_begun(rig *r, sg_input input, uint64_t down_after) {
   r->t.input_down_ms = 0;
   view(r);
   return job;
+}
+
+/* The question opened from a board's own screen (a menu, setup): what the status screen showed is what stood before
+ * the cover, not a read the person never saw behind it. And a finger that went down on the question and lifts after a
+ * critical alert closed it answers nothing, not even as a tap that silences reminders. */
+static void test_a_critical_alert_behind_a_cover_still_closes_the_reset_question(void) {
+  rig r;
+  uint64_t down;
+  rig_reading(&r, CALM);
+  sg_flow_cover(&r.f, 1);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  step(&r);
+  sg_flow_ask_reset(&r.f);
+  sg_flow_cover(&r.f, 0);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_TWO); /* the same count as the read behind the menu */
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  /* Seen before the cover, the same count does not close it. */
+  rig_reading(&r, CRIT);
+  sg_flow_cover(&r.f, 1);
+  step(&r);
+  sg_flow_ask_reset(&r.f);
+  sg_flow_cover(&r.f, 0);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_TWO);
+  step(&r);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  /* A finger down on the question; the alert closes it; the finger lifts on the status screen. */
+  rig_reading(&r, CALM);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  /* Down a second before the read is due: a tap, not a hold, when it lifts. */
+  pass(&r, 14);
+  look(&r);
+  down = r.t.mono_ms;
+  pass(&r, 1);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  step(&r);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  look(&r);
+  r.t.input_down_ms = down;
+  r.t.input = SG_IN_TAP;
+  sg_flow_step(&r.f, &r.t);
+  r.t.input = SG_IN_NONE;
+  r.t.input_down_ms = 0;
+  CHECK(!r.f.status.muted);
+  /* A tap that began on the status screen silences them, as ever. */
+  CHECK_INT(press_begun(&r, SG_IN_TAP, 50), SG_JOB_NONE);
+  CHECK(r.f.status.muted);
+}
+
+/* Only a body read just now closes the reset question: a failed read keeps the last body, which said nothing new.
+ * Here the critical read came behind a cover, so the question opened over the calm screen the person saw. */
+static void reset_over_a_critical_read_behind_a_cover(rig *r) {
+  rig_reading(r, CALM);
+  sg_flow_cover(&r->f, 1);
+  pass(r, 15);
+  CHECK_INT(step(r), SG_JOB_STATUS);
+  status_answer(r, 200, CRIT);
+  step(r);
+  sg_flow_ask_reset(&r->f);
+  sg_flow_cover(&r->f, 0);
+  CHECK_INT(view(r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(r, 15);
+  CHECK_INT(step(r), SG_JOB_STATUS);
+  CHECK_INT(press(r, SG_IN_SECONDARY), SG_JOB_NONE); /* "erase", waiting behind the read */
+}
+static void test_a_failed_read_does_not_close_the_reset_question(void) {
+  rig r;
+  /* The hub answers 503: the critical body read before stays on hand, the question stands, the erase goes. */
+  reset_over_a_critical_read_behind_a_cover(&r);
+  status_answer(&r, 503, NULL);
+  CHECK(r.f.status.have && r.f.status.body.level == SG_LEVEL_CRITICAL);
+  CHECK_INT(step(&r), SG_JOB_WIPE_ALL);
+  /* The network fails: the same. */
+  reset_over_a_critical_read_behind_a_cover(&r);
+  status_lost(&r);
+  CHECK(r.f.status.have && r.f.status.body.level == SG_LEVEL_CRITICAL);
+  CHECK_INT(step(&r), SG_JOB_WIPE_ALL);
+  /* A body read again, the same alert: it closes. */
+  reset_over_a_critical_read_behind_a_cover(&r);
+  status_answer(&r, 200, CRIT_TWO);
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+}
+
+/* A screen drawn but not on the glass yet takes no input: a tap that lands between the draw and the frame being
+ * presented does not silence an alert the person has not seen (spec/device.md 8.1). */
+static void test_a_tap_before_the_screen_is_presented_answers_nothing(void) {
+  rig r;
+  sg_flow_view v;
+  rig_reading(&r, CRIT);
+  sg_flow_cover(&r.f, 1);
+  step(&r);
+  sg_flow_cover(&r.f, 0);
+  r.t.input = SG_IN_NONE;
+  sg_flow_step(&r.f, &r.t);
+  sg_flow_view_get(&r.f, &r.t, &v); /* drawn; the board has not presented it */
+  CHECK_INT(v.screen, SG_SCREEN_STATUS);
+  CHECK(r.f.presenting);
+  look(&r);
+  r.t.input_down_ms = r.t.mono_ms - 100u; /* after the draw */
+  CHECK(r.t.input_down_ms > r.f.shown_at_ms);
+  CHECK(!sg_flow_input_began_on_shown(&r.f, r.t.input_down_ms));
+  r.t.input = SG_IN_TAP;
+  sg_flow_step(&r.f, &r.t);
+  r.t.input = SG_IN_NONE;
+  r.t.input_down_ms = 0;
+  CHECK(!r.f.status.muted);
+  /* On the glass now: a tap begun after that silences them. */
+  sg_flow_presented(&r.f, r.t.mono_ms);
+  CHECK_INT(press_begun(&r, SG_IN_TAP, 50), SG_JOB_NONE);
+  CHECK(r.f.status.muted);
+}
+
+/* A hold that began on the reset question does not open it again once a critical alert closed it, and a board that
+ * routes the hold past the flow is told so (sg_flow_input_began_on_shown). One begun on the status screen does. */
+static void test_a_hold_begun_on_a_closed_reset_question_answers_nothing(void) {
+  rig r;
+  uint64_t down;
+  rig_reading(&r, CALM);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(&r, 14);
+  look(&r);
+  down = r.t.mono_ms;
+  pass(&r, 1);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  step(&r);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  pass(&r, 4); /* five seconds on the glass */
+  CHECK(!sg_flow_input_began_on_shown(&r.f, down));
+  r.t.input_down_ms = down;
+  r.t.input = SG_IN_HOLD;
+  sg_flow_step(&r.f, &r.t);
+  r.t.input = SG_IN_NONE;
+  r.t.input_down_ms = 0;
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  /* Begun on the status screen. */
+  look(&r);
+  down = r.t.mono_ms;
+  CHECK(sg_flow_input_began_on_shown(&r.f, down));
+  pass(&r, 5);
+  r.t.input_down_ms = down;
+  r.t.input = SG_IN_HOLD;
+  sg_flow_step(&r.f, &r.t);
+  r.t.input = SG_IN_NONE;
+  r.t.input_down_ms = 0;
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+}
+
+/* A hold that ends in the very turn a critical read closed the reset question, before anything new was drawn, answers
+ * nothing: the status screen is new to the person (spec/device.md 8.1, 8.2). */
+static void test_a_hold_in_the_turn_the_alert_closes_the_question_answers_nothing(void) {
+  rig r;
+  uint64_t down;
+  rig_reading(&r, CALM);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  look(&r);
+  down = r.t.mono_ms;
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT); /* closes the question; nothing drawn since */
+  CHECK(!r.f.asking_reset);
+  CHECK(!sg_flow_input_began_on_shown(&r.f, down));
+  r.t.input_down_ms = down;
+  r.t.input = SG_IN_HOLD;
+  sg_flow_step(&r.f, &r.t);
+  r.t.input = SG_IN_NONE;
+  r.t.input_down_ms = 0;
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+}
+
+/* What the reset question remembers of the status screen is what reached the glass: a critical frame handed out but
+ * not presented yet is not something the person saw (spec/device.md 8.2). */
+static void test_the_reset_question_remembers_what_was_on_the_glass(void) {
+  rig r;
+  sg_flow_view v;
+  rig_reading(&r, CALM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  sg_flow_view_get(&r.f, &r.t, &v); /* the critical frame, drawn, not on the glass */
+  CHECK_INT(v.screen, SG_SCREEN_STATUS);
+  CHECK(r.f.presenting);            /* a critical alert on the status screen is a new screen */
+  CHECK(!r.f.shown_critical);
+  sg_flow_ask_reset(&r.f);          /* the board's menu, opened before the frame reached the glass */
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_TWO); /* the same count: the person has not seen it yet, so it closes the question */
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  /* Presented, the critical frame is what the person saw: the same count no longer closes it. */
+  CHECK(r.f.shown_critical);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_TWO);
+  step(&r);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+}
+
+/* A frame that never reached the glass and was replaced by a cover or the reset question is not what the person saw;
+ * drawing the same frame again while it waits is not new again; and a tap or hold ending in the turn a new critical
+ * alert is read, before it is drawn, answers nothing (spec/device.md 8.1, 8.2). */
+static void test_only_what_reached_the_glass_counts(void) {
+  rig r;
+  sg_flow_view v;
+  uint64_t first;
+  /* Replaced by a cover before it was presented: presenting the cover keeps the calm the person saw. */
+  rig_reading(&r, CALM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  sg_flow_view_get(&r.f, &r.t, &v);
+  sg_flow_cover(&r.f, 1);
+  CHECK(!r.f.shown_critical);
+  view(&r);
+  CHECK(!r.f.shown_critical);
+  /* Replaced by the reset question: the same. */
+  rig_reading(&r, CALM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  sg_flow_view_get(&r.f, &r.t, &v);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  CHECK(!r.f.shown_critical);
+  /* The same critical frame drawn twice before it is presented: its guard counts from the first draw. */
+  rig_reading(&r, CALM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  sg_flow_view_get(&r.f, &r.t, &v);
+  first = r.f.shown_at_ms;
+  r.t.mono_ms += 200u;
+  sg_flow_view_get(&r.f, &r.t, &v);
+  CHECK(r.f.shown_at_ms == first);
+  CHECK(r.f.presenting);
+  /* A tap begun on calm, ending in the turn the critical read came, before it was drawn: nothing is silenced. */
+  rig_reading(&r, CALM);
+  pass(&r, 14);
+  look(&r);
+  r.t.input_down_ms = r.t.mono_ms;
+  pass(&r, 1);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT);
+  CHECK(!sg_flow_input_began_on_shown(&r.f, r.t.input_down_ms));
+  r.t.input = SG_IN_TAP;
+  sg_flow_step(&r.f, &r.t);
+  r.t.input = SG_IN_NONE;
+  r.t.input_down_ms = 0;
+  CHECK(!r.f.status.muted);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  CHECK_INT(press_begun(&r, SG_IN_TAP, 50), SG_JOB_NONE);
+  CHECK(r.f.status.muted);
+}
+
+/* "Cancel" on a reset question that stays is taken in the very turn a critical alert that grew is read: the question on
+ * the glass is the same one, and the "erase" chosen on it before must not go through instead (spec/device.md 8.2). */
+static void test_cancel_is_taken_in_the_turn_an_alert_grows_behind_the_question(void) {
+  rig r;
+  uint64_t down;
+  rig_reading(&r, CRIT_THREE);
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_TWO); /* fewer: the question stays */
+  CHECK_INT(step(&r), SG_JOB_NONE);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_NONE); /* "erase", waiting behind the read */
+  CHECK(r.f.want_wipe);
+  look(&r);
+  down = r.t.mono_ms;
+  r.t.mono_ms += 120u;
+  status_answer(&r, 200, CRIT_THREE); /* more than the last read, no more than the person saw: it stays */
+  CHECK(r.f.asking_reset);
+  r.t.input_down_ms = down;
+  r.t.input = SG_IN_PRIMARY; /* "cancel", before anything is drawn again */
+  CHECK_INT(sg_flow_step(&r.f, &r.t), SG_JOB_NONE);
+  r.t.input = SG_IN_NONE;
+  r.t.input_down_ms = 0;
+  CHECK(!r.f.want_wipe);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+}
+
+/* An "erase" waiting behind a job is always taken back by "cancel", even when the board has just said that the frame on
+ * the glass is new again (a late page flip on Linux): refusing it would let the erase through. */
+static void test_cancel_always_takes_a_waiting_erase_back(void) {
+  rig r;
+  reset_open_with_erase_waiting(&r, CALM);
+  CHECK(r.f.want_wipe);
+  look(&r);
+  r.t.input_down_ms = r.t.mono_ms - 100u;
+  r.f.anew = 1; /* as set by the flow itself; sg_flow_shown_anew drops the "erase" on its own (the next test) */
+  status_answer(&r, 200, CALM);
+  r.t.input = SG_IN_PRIMARY;
+  CHECK_INT(sg_flow_step(&r.f, &r.t), SG_JOB_NONE);
+  r.t.input = SG_IN_NONE;
+  r.t.input_down_ms = 0;
+  CHECK(!r.f.want_wipe);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+}
+
+/* What waits behind a job is dropped when the board says the screen is new again: the input that would have taken it
+ * back is held back by that same new screen, so it must not be done without a fresh choice. */
+static void test_a_screen_new_again_drops_what_was_waiting(void) {
+  rig r;
+  /* An "erase", and no input at all afterwards. */
+  reset_open_with_erase_waiting(&r, CALM);
+  CHECK(r.f.want_wipe);
+  sg_flow_shown_anew(&r.f);
+  CHECK(!r.f.want_wipe);
+  status_answer(&r, 200, CALM);
+  CHECK_INT(sg_flow_step(&r.f, &r.t), SG_JOB_NONE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  /* A "correct" and a "pair again" as well, with the name that was pressed on. */
+  r.f.want_store_confirmed = r.f.want_erase_pairing = 1;
+  r.f.pressed_company[0] = 'x';
+  sg_flow_shown_anew(&r.f);
+  CHECK(!r.f.want_store_confirmed && !r.f.want_erase_pairing && !r.f.pressed_company[0]);
+}
+
+/* Fewer critical items are not a new screen: a hold that began before them is taken, and what the reset question
+ * compares with goes down with them at once, though the board is asked to present nothing. */
+static void test_a_smaller_alert_does_not_take_a_hold_away(void) {
+  rig r;
+  sg_flow_view v;
+  uint64_t down;
+  rig_reading(&r, CRIT_THREE);
+  pass(&r, 14);
+  look(&r);
+  down = r.t.mono_ms;
+  pass(&r, 1);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_TWO);
+  sg_flow_view_get(&r.f, &r.t, &v);
+  CHECK(!r.f.presenting);
+  CHECK(sg_flow_input_began_on_shown(&r.f, down));
+  CHECK_INT(r.f.shown_count, 2);
+  /* Three again behind the question: more than the person last saw, so it closes. */
+  sg_flow_ask_reset(&r.f);
+  CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
+  pass(&r, 15);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, CRIT_THREE);
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
 }
 
 /* spec/device.md 8.1: a committing button takes no press that began within SG_FLOW_COMMIT_GUARD_MS of its question
@@ -1056,11 +1464,12 @@ static void test_status_keeps_being_read_behind_the_reset_question(void) {
   press(&r, SG_IN_HOLD);
   pass(&r, 15);
   CHECK_INT(step(&r), SG_JOB_STATUS);
-  status_answer(&r, 200, CRIT);
+  /* A read that is not a critical alert leaves the question standing (one that is closes it: the test after). */
+  status_answer(&r, 200, PENDING);
   CHECK_INT(view(&r).screen, SG_SCREEN_RESET_CONFIRM);
-  CHECK_INT(sg_flow_take_tones(&r.f), SG_FLOW_TONE_CRITICAL);
   press(&r, SG_IN_PRIMARY);
   CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  CHECK(view(&r).status && view(&r).status->level == SG_LEVEL_DECISION_PENDING);
 }
 
 static void test_cancel_after_refusal_shows_refused(void) {
@@ -2702,6 +3111,18 @@ void test_flow(void) {
   test_hold_opens_reset_only_when_the_board_says_so();
   test_a_board_with_its_own_menu_asks_for_the_reset_question();
   test_setup_drops_the_reset_question();
+  test_a_critical_alert_closes_the_reset_question();
+  test_a_critical_alert_behind_a_cover_still_closes_the_reset_question();
+  test_a_failed_read_does_not_close_the_reset_question();
+  test_a_tap_before_the_screen_is_presented_answers_nothing();
+  test_a_hold_begun_on_a_closed_reset_question_answers_nothing();
+  test_a_hold_in_the_turn_the_alert_closes_the_question_answers_nothing();
+  test_the_reset_question_remembers_what_was_on_the_glass();
+  test_only_what_reached_the_glass_counts();
+  test_cancel_is_taken_in_the_turn_an_alert_grows_behind_the_question();
+  test_cancel_always_takes_a_waiting_erase_back();
+  test_a_screen_new_again_drops_what_was_waiting();
+  test_a_smaller_alert_does_not_take_a_hold_away();
   test_committing_buttons_wait_for_a_look();
   test_guard_counts_from_the_glass();
   test_status_keeps_being_read_behind_the_reset_question();

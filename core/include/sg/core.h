@@ -283,6 +283,7 @@ typedef struct {
   /* internal */
   uint64_t next_at, last_ok_at, reminder_at;
   uint32_t backoff_s, alert_count;
+  uint32_t reads; /* status bodies read from the hub; only ever counts up (wraps) */
   sg_status_view fault; /* what the last failure looked like; SG_SVIEW_CONNECTING: none */
   uint8_t unauthorized, resync, alert_critical, muted;
 } sg_status;
@@ -468,6 +469,13 @@ typedef struct {
   uint8_t anew;    /* the next screen handed out is new to the person, whatever was handed out before */
   uint8_t presenting; /* the screen handed out last is new and not yet on the glass (sg_flow_presented) */
   uint64_t shown_at_ms; /* when the screen handed out last was new on the glass (mono_ms) */
+  /* The status screen handed out last, while it was the status screen: whether its level was critical, and its count.
+   * And the same as it stood when the reset question was opened: a critical alert beyond it closes the question. */
+  uint8_t shown_critical, reset_from_critical;
+  uint32_t shown_count, reset_from_count;
+  /* What the frame handed out last shows, made shown_* once the board says it is on the glass. */
+  uint8_t drawn_critical, drawn_pending;
+  uint32_t drawn_count;
 } sg_flow;
 
 /*
@@ -507,10 +515,15 @@ void sg_flow_ask_reset(sg_flow *f);
  * it that waits behind a request is not done. Leaving setup goes back to the device's own screen, never to the erase
  * question; only the person asks it again (the setup screen's "Reset", or the board's own way). */
 void sg_flow_drop_reset(sg_flow *f);
+/* 1 when an input that went down at `down_ms` (0: not known) began on the flow's screen as it stands on the glass:
+ * not on a screen before it, nor while that screen is not on the glass yet (spec/device.md 8.1). A board that routes
+ * an input past the flow (a hold that opens its own menu or setup) asks this first and drops the input on 0. */
+int sg_flow_input_began_on_shown(const sg_flow *f, uint64_t down_ms);
 /* The board put the flow's screen back on the glass after something of its own stood in front of it, or after the
  * glass was dark: the next screen handed out is new to the person. From this call on a committing button takes no
  * press, in a step before the next sg_flow_view_get as well, until that screen is presented (sg_flow_presented) and
- * SG_FLOW_COMMIT_GUARD_MS has passed, as for any new question. sg_flow_cover(f, 0) does this too. */
+ * SG_FLOW_COMMIT_GUARD_MS has passed, as for any new question. sg_flow_cover(f, 0) does this too. An "erase", a
+ * "correct" or a "pair again" still waiting behind a job is dropped: it must be chosen again. */
 void sg_flow_shown_anew(sg_flow *f);
 /* The frame of the screen sg_flow_view_get handed out last has reached the glass, at `now_ms` (the clock of mono_ms,
  * read after the frame was sent to the display, not before it was drawn). A board calls it after every frame it

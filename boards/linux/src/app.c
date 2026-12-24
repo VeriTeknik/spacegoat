@@ -1104,6 +1104,10 @@ void sg_app_turn(const sg_raw_input *input) {
         else menu_close();
       }
       tick.input = SG_IN_NONE;
+    } else if (did && input->kind == SG_RAW_HOLD && !sg_flow_input_began_on_shown(&app.flow, tick.input_down_ms)) {
+      /* A hold that began on another screen than the flow's on the glass (a reset question a critical alert closed
+       * under the finger) opens nothing over it (spec/device.md 8.1). */
+      tick.input = SG_IN_NONE;
     } else if (did && input->kind == SG_RAW_HOLD) {
       app.menu = MENU_MAIN;
       app.menu_focus = SG_UI_MENU_ITEMS; /* the last item, "close": the focus starts on what changes nothing */

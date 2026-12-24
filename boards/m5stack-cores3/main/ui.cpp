@@ -690,6 +690,8 @@ extern "C" sg_touch sg_ui_poll(void) {
     return SG_TOUCH_NONE;
   }
   if (t.wasHold()) {
+    /* As for a click: a beginning this loop did not see is taken as now. */
+    last_down_ms = (uint64_t)((began_seen ? began_us : esp_timer_get_time()) / 1000);
     began_seen = false;
     return SG_TOUCH_HOLD;
   }

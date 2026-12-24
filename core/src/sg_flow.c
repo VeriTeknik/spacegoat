@@ -268,17 +268,44 @@ void sg_flow_init(sg_flow *f, const char *code, const char *device_id, const cha
 const char *sg_flow_code(const sg_flow *f) { return f->fresh_code[0] ? f->fresh_code : f->enroll.code; }
 const char *sg_flow_device_id(const sg_flow *f) { return f->enroll.device_id; }
 
+/* The reset question opens over what the person was looking at: what the status screen showed then is kept, so that
+ * a critical alert beyond it can close the question (spec/device.md 8.2). Asked again while it stands, it keeps it. */
+static void open_reset(sg_flow *f) {
+  if (!f->asking_reset) {
+    f->reset_from_critical = f->shown_critical;
+    f->reset_from_count = f->shown_count;
+  }
+  f->asking_reset = 1;
+}
+
 void sg_flow_ask_reset(sg_flow *f) {
   if (f->halted || f->finished) return;
-  f->asking_reset = 1;
+  open_reset(f);
   views_hide(f);
 }
 
 void sg_flow_drop_reset(sg_flow *f) { f->asking_reset = f->want_wipe = 0; }
 
-void sg_flow_shown_anew(sg_flow *f) { f->anew = 1; }
+void sg_flow_shown_anew(sg_flow *f) {
+  f->anew = 1;
+  /* What was chosen on the frame that is no longer vouched for, and still waits behind a job, is not done later: the
+   * input that would have taken it back (a hold, "not my company?") is held back by the same new screen. */
+  f->want_wipe = f->want_store_confirmed = f->want_erase_pairing = 0;
+  sg_wipe(f->pressed_company, sizeof f->pressed_company);
+}
+
+int sg_flow_input_began_on_shown(const sg_flow *f, uint64_t down_ms) {
+  if (f->anew || f->presenting) return 0;
+  return !down_ms || down_ms >= f->shown_at_ms;
+}
 
 void sg_flow_presented(sg_flow *f, uint64_t now_ms) {
+  /* What the status screen showed is what reached the glass, not what was handed out (spec/device.md 8.2). */
+  if (f->drawn_pending) {
+    f->shown_critical = f->drawn_critical;
+    f->shown_count = f->drawn_count;
+    f->drawn_pending = 0;
+  }
   if (!f->presenting) return;
   f->presenting = 0;
   if (now_ms > f->shown_at_ms) f->shown_at_ms = now_ms;
@@ -327,8 +354,18 @@ static void lapse(sg_flow *f, const sg_flow_tick *t) {
 static void take_input(sg_flow *f, const sg_flow_tick *t) {
   sg_screen now_screen = screen_of(f, t->now_s, t->net_up, NULL);
   if (t->input == SG_IN_NONE || f->halted || f->finished) return;
+  /* An input that began before the screen it ends on was new began on another one: it answers nothing here, not even
+   * a tap that would silence reminders or a hold (an input begun on the reset question that a critical alert closed,
+   * 8.2). Nor one that ends while the screen is not on the glass yet: handed out new, or drawn but not presented. */
+  /* Except "cancel" while an "erase" waits behind a job: the question was on the glass and answered, and whatever has
+   * become of the frame since, a person who takes the erase back is never refused. */
+  if (f->want_wipe && now_screen == SG_SCREEN_RESET_CONFIRM && t->input == SG_IN_PRIMARY) {
+    sg_flow_drop_reset(f);
+    return;
+  }
+  if (!sg_flow_input_began_on_shown(f, t->input_down_ms)) return;
   if (t->input == SG_IN_HOLD) {
-    if (f->hold_resets) f->asking_reset = 1;
+    if (f->hold_resets) open_reset(f);
     return;
   }
   if (f->shown != now_screen) return;
@@ -350,7 +387,7 @@ static void take_input(sg_flow *f, const sg_flow_tick *t) {
         memcpy(f->pressed_company, f->shown_company, sizeof f->pressed_company);
       }
       if (t->input == SG_IN_PRIMARY) {
-        f->asking_reset = 1;
+        open_reset(f);
         f->want_store_confirmed = 0;
       }
       break;
@@ -498,13 +535,31 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       unsigned events;
       lost.transport = SG_TRANSPORT_NETWORK;
       if (!f->status_ready) break;
+      const uint32_t reads = f->status.reads;
       events = sg_status_on_reply(&f->status, r->ok && r->status ? r->status : &lost, t->now_s, t->jitter);
       if (events & SG_EV_ALERT_CRITICAL) {
         f->tones |= SG_FLOW_TONE_CRITICAL;
         f->flash_until_s = t->now_s + SG_FLOW_FLASH_S;
       }
       if (events & SG_EV_ALERT_RECOVERED) f->tones |= SG_FLOW_TONE_RECOVERED;
+      /* A new or grown critical alert makes the status screen new at once: an input ending in this turn, before the
+       * alert is drawn, answers nothing (it would silence an alert nobody has seen, or open a menu over it). Not while
+       * the reset question stands: it is still the screen on the glass, and its "cancel" is taken; an alert that
+       * closes it is dealt with below. */
+      if ((events & SG_EV_ALERT_CRITICAL) && !f->covered && !f->asking_reset) f->anew = 1;
       if (!f->status.have || f->status.body.level != SG_LEVEL_CRITICAL) f->flash_until_s = 0;
+      /* A critical alert closes the reset question on a confirmed device, when it is beyond what the status screen
+       * showed as the question opened: critical where that was not, or more of it. An "erase" still waiting goes with
+       * it, before another job is handed out; the status screen comes back, as after "cancel" (spec/device.md 8.2).
+       * Only on a body read just now: a failed read keeps the last one, which said nothing new. */
+      if (f->asking_reset && f->status.reads != reads && f->status.confirmed && f->status.have && f->status.view == SG_SVIEW_STATUS &&
+          f->status.body.level == SG_LEVEL_CRITICAL &&
+          (!f->reset_from_critical || f->status.body.count > f->reset_from_count)) {
+        sg_flow_drop_reset(f);
+        /* The status screen is new to the person: a finger still down from the question (a hold ending in this very
+         * turn) answers nothing until it is drawn and on the glass. */
+        f->anew = 1;
+      }
       break;
     }
     case SG_JOB_STORE_CONFIRMED:
@@ -614,11 +669,32 @@ void sg_flow_view_get(sg_flow *f, const sg_flow_tick *t, sg_flow_view *out) {
   }
   /* What the person is looking at when the next input comes, and since when it is new to them: another screen, another
    * name on the company question, or the flow's screen back on the glass after the board's own (sg_flow_shown_anew). */
-  if (f->anew || f->shown != out->screen ||
-      (out->screen == SG_SCREEN_CONFIRM && strcmp(f->shown_company, f->status.body.company) != 0)) {
+  /* A critical alert that is new or has grown, against the frame still waiting to reach the glass or, with none, the one
+   * on it: a new screen too. Drawing the same frame again is not, nor is fewer or none. */
+  const int tracked = !f->covered && out->screen != SG_SCREEN_RESET_CONFIRM;
+  const uint8_t crit = out->screen == SG_SCREEN_STATUS && f->status.body.level == SG_LEVEL_CRITICAL;
+  const uint32_t count = out->screen == SG_SCREEN_STATUS ? f->status.body.count : 0;
+  const uint8_t base_crit = f->drawn_pending ? f->drawn_critical : f->shown_critical;
+  const uint32_t base_count = f->drawn_pending ? f->drawn_count : f->shown_count;
+  const int is_new = f->anew || f->shown != out->screen || (tracked && crit && (!base_crit || count > base_count)) ||
+                     (out->screen == SG_SCREEN_CONFIRM && strcmp(f->shown_company, f->status.body.company) != 0);
+  if (is_new) {
     /* The guard runs from when the board says the frame is on the glass (sg_flow_presented); until then, nothing. */
     f->shown_at_ms = t->mono_ms;
     f->presenting = 1;
+  }
+  /* What the status screen showed, for the reset question to compare with: any other screen of the device's own shows
+   * no level; the reset question and a board's cover keep what stood before them, and a frame they replaced before it
+   * reached the glass was not seen. A new screen counts once it is presented; less than what stood counts at once. */
+  if (!tracked) {
+    f->drawn_pending = 0;
+  } else if (is_new || f->drawn_pending) {
+    f->drawn_critical = crit;
+    f->drawn_count = count;
+    f->drawn_pending = 1;
+  } else {
+    f->shown_critical = crit;
+    f->shown_count = count;
   }
   f->anew = 0;
   f->shown = out->screen;
