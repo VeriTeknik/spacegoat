@@ -50,6 +50,7 @@ int64_t esp_timer_get_time(void) { return 0; }
 
 static wifi_mode_t radio_mode, scanned_in;
 static int scans, busy, modes_without_ap;
+static void (*close_in_scan)(void);
 static bool scan_refused, records_refused, apsta_refused, open_now;
 static const char *air[30];
 static int on_air;
@@ -68,6 +69,7 @@ esp_err_t esp_wifi_scan_start(const void *config, bool block) {
   if (busy > 0) { busy--; return ESP_ERR_WIFI_STATE; }
   scans++;
   scanned_in = radio_mode;
+  if (close_in_scan) close_in_scan();
   return scan_refused ? ESP_FAIL : ESP_OK;
 }
 esp_err_t esp_wifi_scan_get_ap_records(uint16_t *number, wifi_ap_record_t *records) {
@@ -84,11 +86,28 @@ static httpd_uri_t handlers[8];
 static int handler_count;
 static char answer[8192], status[64], location[64], posted[1200], host[32], origin[48], type[64];
 static size_t posted_at;
+static bool server_stopped;
+static const char *refused_uri;
 
 bool httpd_uri_match_wildcard(const char *a, const char *b, size_t n) { (void)a; (void)b; (void)n; return false; }
 esp_err_t httpd_start(httpd_handle_t *out, const httpd_config_t *cfg) { (void)cfg; *out = &server_token; handler_count = 0; return ESP_OK; }
-esp_err_t httpd_stop(httpd_handle_t s) { (void)s; return ESP_OK; }
-esp_err_t httpd_register_uri_handler(httpd_handle_t s, const httpd_uri_t *u) { (void)s; handlers[handler_count++] = *u; return ESP_OK; }
+static int stops_refused;
+static void (*while_stopping)(void);
+esp_err_t httpd_stop(httpd_handle_t s) {
+  void (*run)(void) = while_stopping;
+  (void)s;
+  while_stopping = NULL;
+  if (run) run();
+  if (stops_refused > 0) { stops_refused--; return ESP_FAIL; }
+  server_stopped = true;
+  return ESP_OK;
+}
+esp_err_t httpd_register_uri_handler(httpd_handle_t s, const httpd_uri_t *u) {
+  (void)s;
+  if (refused_uri && strcmp(u->uri, refused_uri) == 0) return ESP_FAIL;
+  handlers[handler_count++] = *u;
+  return ESP_OK;
+}
 int httpd_req_recv(httpd_req_t *req, char *buf, size_t len) {
   size_t left = req->content_len - posted_at;
   if (len > left) len = left;
@@ -143,12 +162,17 @@ static esp_err_t ask(httpd_method_t method, const char *uri, const char *text) {
 static esp_err_t page(void) { return ask(HTTP_GET, "/", ""); }
 static bool says(const char *text) { return strstr(answer, text) != NULL; }
 
+/* What a browser would send for a press on "Refresh networks": the hidden fields of the rendered form, no others. */
 static char token_field[96];
+static void read_press(void) {
+  static const char form[] = "<form id=\"r\" method=\"post\" action=\"/refresh\"><input type=\"hidden\" name=\"token\" value=\"";
+  const char *at;
+  page();
+  at = strstr(answer, form);
+  CHECK("the refresh form holds the token and nothing else", at && strncmp(at + sizeof form - 1 + 64, "\"></form></body></html>", 23) == 0);
+  snprintf(token_field, sizeof token_field, "token=%.64s", at ? at + sizeof form - 1 : "");
+}
 static void open_network(void) {
-  char hex[65];
-  int i;
-  for (i = 0; i < 32; i++) strcpy(hex + 2 * i, "5a");
-  snprintf(token_field, sizeof token_field, "token=%s", hex);
   open_now = false;
   scans = modes_without_ap = 0;
   strcpy(host, "192.168.4.1");
@@ -156,6 +180,22 @@ static void open_network(void) {
   strcpy(type, "application/x-www-form-urlencoded");
   CHECK("the setup network opens", sg_setup_open("SpaceGoat-1a2B", "abcdefghjkmn", false) == ESP_OK);
   open_now = true;
+  read_press();
+}
+static char late_save[256];
+/* What the server still answers after it was told to stop. */
+static void late_requests(void) {
+  int before = scans;
+  open_now = false;
+  CHECK("a save that comes while closing is refused, not said to be saved", ask(HTTP_POST, "/save", late_save) == ESP_FAIL && strncmp(status, "503", 3) == 0 && !says("Saved."));
+  radio_mode = WIFI_MODE_STA; /* as the closing leaves it when the server could not be stopped */
+  CHECK("a press while closing leaves the radio alone", ask(HTTP_POST, "/refresh", token_field) == ESP_OK && scans == before && radio_mode == WIFI_MODE_STA);
+}
+static void close_in_a_search(void) {
+  close_in_scan = NULL;
+  stops_refused = 100;
+  sg_setup_close();
+  stops_refused = 0;
 }
 static void close_network(void) { open_now = false; sg_setup_close(); }
 
@@ -220,7 +260,27 @@ int main(void) {
   CHECK("a save is taken", ask(HTTP_POST, "/save", save) == ESP_OK && says("Saved."));
   CHECK("a press after it is answered without a search", ask(HTTP_POST, "/refresh", token_field) == ESP_OK && strncmp(status, "303", 3) == 0 && scans == 0);
   CHECK("what was saved is what was typed", sg_setup_take(&got) && strcmp(got.ssid, "My Net") == 0 && strcmp(got.password, "secret!99") == 0 && strcmp(got.lang, "tr") == 0);
+  CHECK("nor once the board took it", ask(HTTP_POST, "/refresh", token_field) == ESP_OK && scans == 0);
   close_network();
+
+  /* Closing: what the server still answers, a stop that fails at first, and one that fails for good during a search. */
+  open_network();
+  snprintf(late_save, sizeof late_save, "%s&ssid=Late&pass=secret%%2199&lang=tr", token_field);
+  while_stopping = late_requests;
+  stops_refused = 3;
+  server_stopped = false;
+  close_network();
+  CHECK("a stop that failed is asked again", server_stopped && radio_mode == WIFI_MODE_STA && !sg_setup_take(&got));
+  open_network();
+  open_now = false;
+  close_in_scan = close_in_a_search;
+  ask(HTTP_POST, "/refresh", token_field);
+  CHECK("a search that outlives the closing does not open the network again", radio_mode == WIFI_MODE_STA);
+
+  refused_uri = "/refresh";
+  CHECK("a form whose button would not work is not opened", sg_setup_open("SpaceGoat-1a2B", "abcdefghjkmn", false) != ESP_OK);
+  refused_uri = NULL;
+  sg_setup_close();
 
   /* A new opening starts from its own search, not from an old list. */
   scan_refused = true;

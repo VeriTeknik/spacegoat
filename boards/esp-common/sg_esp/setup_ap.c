@@ -35,6 +35,10 @@ static bool have_pending, show_failed;
 /* A network was accepted in this opening. The first one that got the "saved" page is the one tried: a later one,
  * from a second phone, is refused rather than put in its place. */
 static bool submitted;
+/* The setup network is being closed: from here on no form is taken and a search leaves the radio alone. Read and set
+ * under the lock, and the radio's mode is changed from the server's task under it too: the closing task and the
+ * station after it then own the radio even if the server could not be stopped. */
+static bool closing;
 static char token[65];
 static char networks[MAX_NETWORKS][SG_SETUP_SSID_MAX];
 static int network_count;
@@ -178,7 +182,7 @@ static bool own_origin(httpd_req_t *req) {
 }
 
 static esp_err_t redirect_get(httpd_req_t *req);
-static bool look_around(wifi_mode_t look_mode);
+static bool look_around(void);
 
 static const char PAGE_HEAD[] =
     "<!doctype html><html lang=\"tr\"><head><meta charset=\"utf-8\">"
@@ -312,6 +316,12 @@ static esp_err_t save_post(httpd_req_t *req) {
   }
 
   xSemaphoreTake(lock, portMAX_DELAY);
+  if (closing) {
+    /* A save that waited behind a search: nobody will take it any more, so it is not said to be saved. */
+    xSemaphoreGive(lock);
+    sg_wipe(pass, sizeof pass);
+    return refuse(req, "503 Service Unavailable", "Kurulum ağı kapanıyor, kaydedilmedi. / The setup network is closing; nothing was saved.");
+  }
   if (submitted) {
     xSemaphoreGive(lock);
     sg_wipe(pass, sizeof pass);
@@ -350,17 +360,20 @@ static esp_err_t save_post(httpd_req_t *req) {
  * the server's only task, which answers nothing else for those seconds; closing the setup network waits for that task,
  * so the radio's mode is never changed from two places at once. */
 static esp_err_t refresh_post(httpd_req_t *req) {
-  bool taken;
+  bool look, found = false;
   esp_err_t result = read_form(req);
   if (result != ESP_OK) return result;
   sg_wipe(body, sizeof body);
   xSemaphoreTake(lock, portMAX_DELAY);
-  taken = submitted;
-  xSemaphoreGive(lock);
   /* Once a network was taken the setup network is about to close for it: nothing holds that up. */
-  if (!taken) {
-    scan_failed = !look_around(WIFI_MODE_APSTA);
-    if (esp_wifi_set_mode(WIFI_MODE_AP) != ESP_OK) ESP_LOGW(TAG, "the station interface stayed up after a search");
+  look = !submitted && !closing;
+  if (look) found = esp_wifi_set_mode(WIFI_MODE_APSTA) == ESP_OK;
+  xSemaphoreGive(lock);
+  if (look) {
+    scan_failed = !(found && look_around());
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (!closing && esp_wifi_set_mode(WIFI_MODE_AP) != ESP_OK) ESP_LOGW(TAG, "the station interface stayed up after a search");
+    xSemaphoreGive(lock);
     ESP_LOGI(TAG, "networks looked for again: %s, %d listed", scan_failed ? "failed" : "done", network_count); /* never their names */
   }
   common_headers(req);
@@ -439,14 +452,13 @@ static void dns_loop(void *arg) {
 /* ---- open and close ---- */
 
 /* Fills the form's list with what is on the air. False, and the list as it was, when the radio gives
- * no answer. `look_mode` is STA before the setup network opens and APSTA while it is open: a search needs the station
- * interface, and in APSTA the driver returns to the setup network's channel between two others, so a phone stays on it. */
-static bool look_around(wifi_mode_t look_mode) {
+ * no answer. A search needs the station interface: the caller sets STA before the setup network opens and APSTA while it
+ * is open, where the driver returns to the setup network's channel between two others so that a phone can stay on it. */
+static bool look_around(void) {
   static wifi_ap_record_t records[MAX_NETWORKS];
   uint16_t count = MAX_NETWORKS, i;
   int j;
   esp_err_t err;
-  if (esp_wifi_set_mode(look_mode) != ESP_OK) return false;
   /* Refused while the driver is still busy with the network it was told to leave: it is told again. */
   for (j = 0; (err = esp_wifi_scan_start(NULL, true)) == ESP_ERR_WIFI_STATE && j < 20; j++) {
     (void)esp_wifi_disconnect();
@@ -480,11 +492,12 @@ esp_err_t sg_setup_open(const char *name, const char *password, bool failed) {
   show_failed = failed;
   have_pending = false;
   submitted = false;
+  closing = false;
   esp_fill_random(raw, sizeof raw);
   sg_hex(token, raw, sizeof raw);
 
   network_count = 0;
-  scan_failed = !look_around(WIFI_MODE_STA);
+  scan_failed = esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || !look_around();
 
   /* The device's own network only: the station interface is down, so nothing can go to the hub service. A search from
    * the form brings it up for those seconds, joined to nothing. */
@@ -505,10 +518,10 @@ esp_err_t sg_setup_open(const char *name, const char *password, bool failed) {
   cfg.recv_wait_timeout = 5;
   cfg.send_wait_timeout = 5;
   if ((err = httpd_start(&server, &cfg)) != ESP_OK) return err;
-  httpd_register_uri_handler(server, &page);
-  httpd_register_uri_handler(server, &save);
-  httpd_register_uri_handler(server, &refresh);
-  httpd_register_uri_handler(server, &other);
+  if ((err = httpd_register_uri_handler(server, &page)) != ESP_OK) return err;
+  if ((err = httpd_register_uri_handler(server, &save)) != ESP_OK) return err;
+  if ((err = httpd_register_uri_handler(server, &refresh)) != ESP_OK) return err;
+  if ((err = httpd_register_uri_handler(server, &other)) != ESP_OK) return err;
 
   dns_run = true;
   if (xTaskCreate(dns_loop, "sg_dns", 4096, NULL, 4, &dns_task) != pdPASS) {
@@ -535,8 +548,17 @@ bool sg_setup_take(sg_setup_result *out) {
 }
 
 void sg_setup_close(void) {
+  int i;
+  if (lock) {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    closing = true;
+    xSemaphoreGive(lock);
+  }
   if (server) {
-    httpd_stop(server);
+    /* It waits for the handler that runs, a search among them. It fails, without waiting, only when its message to
+     * the server found no memory. */
+    for (i = 0; httpd_stop(server) != ESP_OK && i < 20; i++) vTaskDelay(pdMS_TO_TICKS(100));
+    if (i == 20) ESP_LOGE(TAG, "the setup form's server did not stop");
     server = NULL;
   }
   dns_run = false;

@@ -85,7 +85,7 @@ This is the one case in which a SpaceGoat device accepts a connection, and it is
 - It opens only when the device has no saved network, cannot find a saved network when it starts, or a person holds the screen for 5 seconds. It cannot be opened remotely.
 - WPA2-PSK. The password is made by the device's random generator, anew each time the network opens, kept nowhere, and shown only on its screen, as text and as a QR code.
 - While it is open the device is joined to no other network: it sends nothing to the hub service and shows no status.
-- It serves one page with one form (network name, password, language), only on the setup network's own address.
+- It serves one page with one form to fill in (network name, password, language; the button of the search below sends a token and nothing else), only on the setup network's own address.
 - The form carries a token made for that session; a submission without it is refused. The body is at most 1024 bytes.
 - The network password is written to no log.
 - A board may look for the networks nearby again while its setup network is open, when a person presses "Refresh networks" on the form. The press carries the form's token as a submission does, the setup network stays up, the device joins nothing for it, and once a network was submitted no search is made. The ESP32 boards do this; the Linux board lists what it saw before it opened.
