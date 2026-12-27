@@ -341,7 +341,8 @@ They reach the device in one field of the status answer, version 1 (7.3):
 
 **The field.**
 
-- It is present only when at least one value differs from its default, and then it holds all three. The defaults are `normal`, `false` and `600`: an answer without the field means exactly these.
+- It is present only when at least one value differs from its default, and then it holds all three. The defaults are `normal`, `false` and `0`: an answer without the field means exactly these.
+- A calm screen therefore does not darken by itself: only the quiet time, or a period a person chose, darkens it (8.5).
 - It is an object holding each of these three fields once, with these values. A `settings` that is well-formed JSON within the rules of 7.3 but not of this shape (a field missing, repeated or extra, a value of another type or outside the table, `settings` itself repeated) is skipped whole and the defaults hold; the body is still a status. A body that breaks a rule of 7.3 is not a status, wherever it breaks it.
 - It counts in the 2048 bytes and the hub service keeps it when it shortens a body.
 - It is not part of `headline.revision`: equal revisions with different settings are the same screen.
@@ -478,7 +479,7 @@ The screen is dark exactly when it is calm and one of these holds:
 
 The device judges this again whenever the screen, the settings or the time change it, on a clock that only runs forward; in every other case the screen is lit.
 Views taking turns (10.5) and a new calm answer do not start any count again, and neither does a change of settings.
-A device that has read no settings uses the defaults (7.8): not quiet, 600 seconds.
+A device that has read no settings uses the defaults (7.8): not quiet, 0 (never).
 
 **Lighting again.**
 
@@ -499,7 +500,7 @@ What each board can do today:
 | M5Stack CoreS3 | Yes: the backlight is set through M5Unified (`M5.Display.setBrightness`, `boards/m5stack-cores3/main/ui.cpp`) | Darkens once its software implements this section; until then it never darkens |
 | Linux, HDMI screen | No: the DRM backend can only draw black (`sg_backend_drm_blank`), the signal and the screen's light stay on | Ignores `quiet` and `screenOff` for the screen |
 | Linux, SPI screen | No backend for an SPI screen exists | |
-| DFRobot DFR1221 | Not in this repository yet. Its board branch darkens after a fixed 10 minutes | Its board change takes `screenOff` and `quiet` into that rule |
+| DFRobot DFR1221 | Yes: the backlight is switched off (`boards/dfrobot-dfr1221/main/app_main.c`, the step in `main/sleep_rule.c`) | Darkens once its software implements this section; until then it darkens after a fixed 10 minutes of calm without a touch (`SLEEP_AFTER_MS`), whatever the settings say |
 
 ## 9. Cards
 
