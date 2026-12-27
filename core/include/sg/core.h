@@ -198,12 +198,12 @@ typedef struct {
 
 /* The device's settings from the hub service (spec/device.md 7.8). All zero is the defaults, which an answer without
  * the field means: `normal`, not quiet, 0 (a calm screen never darkens by itself). */
-typedef enum { SG_SOUND_NORMAL = 0, SG_SOUND_OFF, SG_SOUND_LOW, SG_SOUND_HIGH } sg_sound;
+typedef enum { SG_LOUDNESS_NORMAL = 0, SG_LOUDNESS_OFF, SG_LOUDNESS_LOW, SG_LOUDNESS_HIGH } sg_loudness;
 typedef struct {
-  sg_sound sound;
+  sg_loudness sound;
   uint8_t quiet;         /* the device's quiet time is on: no sound, and a calm screen darkens 30 s after an input */
   uint32_t screen_off_s; /* 300, 600 or 1800 seconds a calm screen stays lit outside the quiet time; 0: never dark */
-} sg_settings;
+} sg_device_settings;
 
 typedef struct {
   char company[SG_COMPANY_NAME_POINTS * 4 + 1];
@@ -225,7 +225,7 @@ typedef struct {
   /* The settings field (spec/device.md 7.8): the defaults (all zero) when it is absent, and when it is not of its
    * shape (a field missing, repeated or extra, a value of another type or outside its table, `settings` there twice):
    * such a field is skipped whole and the body is still a status. They live and go with the body (sg_status). */
-  sg_settings settings;
+  sg_device_settings settings;
 } sg_status_body;
 
 typedef enum {
@@ -557,10 +557,10 @@ unsigned sg_flow_take_tones(sg_flow *f);
 /* The settings in force at `now_s` (spec/device.md 7.8): those of the status the device holds, read within its 60
  * seconds, of a confirmed company; the defaults (all zero) otherwise: before confirmation, once the status is too old,
  * after a refusal, a newer version, "pair again", a reset or a restart. */
-sg_settings sg_flow_settings(const sg_flow *f, uint64_t now_s);
-/* The loudness of every sound the board makes at `now_s`: SG_SOUND_OFF while sound is off (`quiet`, or `sound` off),
- * else the level of the settings in force (SG_SOUND_NORMAL: the board's own sound). */
-sg_sound sg_flow_sound(const sg_flow *f, uint64_t now_s);
+sg_device_settings sg_flow_settings(const sg_flow *f, uint64_t now_s);
+/* The loudness of every sound the board makes at `now_s`: SG_LOUDNESS_OFF while sound is off (`quiet`, or `sound` off),
+ * else the level of the settings in force (SG_LOUDNESS_NORMAL: the board's own sound). */
+sg_loudness sg_flow_sound(const sg_flow *f, uint64_t now_s);
 const char *sg_flow_code(const sg_flow *f);
 const char *sg_flow_device_id(const sg_flow *f);
 /*
@@ -644,7 +644,7 @@ void sg_dark_init(sg_dark *d);
  * included. An earlier time than one already given does not move the last input back. */
 void sg_dark_input(sg_dark *d, uint64_t began_ms);
 /* Judged again: whether the screen is dark now, for `calm` and the settings in force (sg_flow_settings). */
-int sg_dark_step(sg_dark *d, int calm, const sg_settings *settings, uint64_t now_ms);
+int sg_dark_step(sg_dark *d, int calm, const sg_device_settings *settings, uint64_t now_ms);
 
 /* ---- views: what stands on the status screen (spec/device.md, "Views") ---- */
 

@@ -204,10 +204,10 @@ static int read_update_hint(cursor *c, int64_t *out) {
 /* The settings (spec/device.md 7.8): an object holding `sound`, `quiet` and `screenOff` once each and nothing else,
  * with the values of the table. 1 and `out` set when it is of that shape. Reads a copy of the cursor: whether the
  * body is a status is decided by skip_value alone, as for any field. */
-static int settings_shape(cursor probe, sg_settings *out) {
+static int settings_shape(cursor probe, sg_device_settings *out) {
   unsigned seen = 0;
   int more = object_open(&probe);
-  sg_settings s;
+  sg_device_settings s;
   memset(&s, 0, sizeof s);
   while (more == 1) {
     const char *key, *word;
@@ -216,10 +216,10 @@ static int settings_shape(cursor probe, sg_settings *out) {
     if (is_word(key, key_len, "sound")) {
       ONCE(1u);
       if (!raw_string(&probe, &word, &word_len)) return 0;
-      if (is_word(word, word_len, "off")) s.sound = SG_SOUND_OFF;
-      else if (is_word(word, word_len, "low")) s.sound = SG_SOUND_LOW;
-      else if (is_word(word, word_len, "normal")) s.sound = SG_SOUND_NORMAL;
-      else if (is_word(word, word_len, "high")) s.sound = SG_SOUND_HIGH;
+      if (is_word(word, word_len, "off")) s.sound = SG_LOUDNESS_OFF;
+      else if (is_word(word, word_len, "low")) s.sound = SG_LOUDNESS_LOW;
+      else if (is_word(word, word_len, "normal")) s.sound = SG_LOUDNESS_NORMAL;
+      else if (is_word(word, word_len, "high")) s.sound = SG_LOUDNESS_HIGH;
       else return 0;
     } else if (is_word(key, key_len, "quiet")) {
       ONCE(2u);
@@ -241,7 +241,7 @@ static int settings_shape(cursor probe, sg_settings *out) {
 static int read_v1(const char *body, size_t len, sg_status_body *out) {
   cursor c;
   unsigned seen = 0, hints = 0, settings_seen = 0;
-  sg_settings settings;
+  sg_device_settings settings;
   uint32_t version;
   uint64_t generated;
   int64_t hint = 0;

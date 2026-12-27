@@ -40,19 +40,19 @@ static int fresh(const sg_flow *f, uint64_t now_s) {
 /* The settings of the status held (spec/device.md 7.8): only of a confirmed company, and only while that status is
  * held: within its 60 seconds at `now_s` when `timed`, else as held, aged or not (every sound is raised after the
  * status was aged, so the two agree wherever a sound is concerned). */
-static sg_settings settings_of(const sg_flow *f, uint64_t now_s, int timed) {
-  static const sg_settings defaults;
+static sg_device_settings settings_of(const sg_flow *f, uint64_t now_s, int timed) {
+  static const sg_device_settings defaults;
   if (f->halted || f->finished || !f->status_ready || !f->status.confirmed || !f->status.have) return defaults;
   if (timed && !fresh(f, now_s)) return defaults;
   return f->status.body.settings;
 }
 
 /* Sound is on exactly when `quiet` is false and `sound` is not off. */
-static int sound_allowed(const sg_settings *s) { return !s->quiet && s->sound != SG_SOUND_OFF; }
+static int sound_allowed(const sg_device_settings *s) { return !s->quiet && s->sound != SG_LOUDNESS_OFF; }
 
 /* The one gate of every sound: one held back is dropped, never made later. */
 static void tone(sg_flow *f, unsigned bits, uint64_t now_s) {
-  const sg_settings s = settings_of(f, now_s, 1);
+  const sg_device_settings s = settings_of(f, now_s, 1);
   if (sound_allowed(&s)) f->tones |= bits;
 }
 
@@ -352,18 +352,18 @@ static int commits(sg_screen screen, sg_input input) {
 }
 
 unsigned sg_flow_take_tones(sg_flow *f) {
-  const sg_settings s = settings_of(f, 0, 0);
+  const sg_device_settings s = settings_of(f, 0, 0);
   unsigned tones = f->tones;
   f->tones = 0;
   /* Raised while sound was on, and sound went off before the board took it: not made, now or later. */
   return sound_allowed(&s) ? tones : 0;
 }
 
-sg_settings sg_flow_settings(const sg_flow *f, uint64_t now_s) { return settings_of(f, now_s, 1); }
+sg_device_settings sg_flow_settings(const sg_flow *f, uint64_t now_s) { return settings_of(f, now_s, 1); }
 
-sg_sound sg_flow_sound(const sg_flow *f, uint64_t now_s) {
-  const sg_settings s = settings_of(f, now_s, 1);
-  return sound_allowed(&s) ? s.sound : SG_SOUND_OFF;
+sg_loudness sg_flow_sound(const sg_flow *f, uint64_t now_s) {
+  const sg_device_settings s = settings_of(f, now_s, 1);
+  return sound_allowed(&s) ? s.sound : SG_LOUDNESS_OFF;
 }
 
 static void clock_failed(sg_flow *f, uint64_t now_s) {
@@ -582,6 +582,12 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
         f->alerts++;
       }
       if (events & SG_EV_ALERT_RECOVERED) tone(f, SG_FLOW_TONE_RECOVERED, t->now_s);
+      {
+        /* An answer that turns sound off drops what the board has not taken yet: an answer after it that turns sound
+         * on again must not bring it back. */
+        const sg_device_settings held = settings_of(f, t->now_s, 1);
+        if (!sound_allowed(&held)) f->tones = 0;
+      }
       /* A new or grown critical alert makes the status screen new at once: an input ending in this turn, before the
        * alert is drawn, answers nothing (it would silence an alert nobody has seen, or open a menu over it). Not while
        * the reset question stands: it is still the screen on the glass, and its "cancel" is taken; an alert that

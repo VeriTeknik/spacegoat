@@ -3124,8 +3124,8 @@ static const char *with(const char *body, const char *field) {
   return b;
 }
 static int settings_default(const rig *r) {
-  sg_settings s = sg_flow_settings(&r->f, r->t.now_s);
-  return s.sound == SG_SOUND_NORMAL && !s.quiet && s.screen_off_s == 0 && sg_flow_sound(&r->f, r->t.now_s) == SG_SOUND_NORMAL;
+  sg_device_settings s = sg_flow_settings(&r->f, r->t.now_s);
+  return s.sound == SG_LOUDNESS_NORMAL && !s.quiet && s.screen_off_s == 0 && sg_flow_sound(&r->f, r->t.now_s) == SG_LOUDNESS_NORMAL;
 }
 /* The next status read, at once, answered with `body`; then a turn. */
 static void read_now(rig *r, const char *body) {
@@ -3148,20 +3148,20 @@ static unsigned held_for(rig *r, const char *body, unsigned seconds) {
 
 static void test_settings_live_with_the_status(void) {
   rig r;
-  sg_settings s;
+  sg_device_settings s;
   /* Read with the status, and given to the board. */
   rig_reading(&r, with(CALM, LOW_SET));
   s = sg_flow_settings(&r.f, r.t.now_s);
-  CHECK_INT(s.sound, SG_SOUND_LOW);
+  CHECK_INT(s.sound, SG_LOUDNESS_LOW);
   CHECK_INT(s.quiet, 0);
   CHECK_INT(s.screen_off_s, 600);
-  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_SOUND_LOW);
+  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_LOUDNESS_LOW);
   /* An answer without the field means the defaults. */
   read_now(&r, CALM);
   CHECK(settings_default(&r));
   read_now(&r, with(CALM, QUIET_SET));
   CHECK_INT(sg_flow_settings(&r.f, r.t.now_s).quiet, 1);
-  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_SOUND_OFF);
+  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_LOUDNESS_OFF);
   /* A field not of its shape is the defaults too, not the settings held before. */
   read_now(&r, with(CALM, ",\"settings\":{\"sound\":\"low\",\"quiet\":true}"));
   CHECK(settings_default(&r));
@@ -3225,7 +3225,7 @@ static void test_settings_live_with_the_status(void) {
   read_now(&r, with(CALM, LOW_SET));
   CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
   CHECK_STR(view(&r).status->revision, "0000000000000001");
-  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_SOUND_LOW);
+  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_LOUDNESS_LOW);
 }
 
 static void test_sound_gate(void) {
@@ -3234,11 +3234,11 @@ static void test_sound_gate(void) {
   uint32_t alerts;
   /* Sound is on exactly when quiet is false and sound is not off; the level is given as it is. */
   rig_reading(&r, with(CALM, ",\"settings\":{\"sound\":\"high\",\"quiet\":false,\"screenOff\":0}"));
-  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_SOUND_HIGH);
+  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_LOUDNESS_HIGH);
   read_now(&r, with(CALM, ",\"settings\":{\"sound\":\"high\",\"quiet\":true,\"screenOff\":0}"));
-  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_SOUND_OFF);
+  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_LOUDNESS_OFF);
   read_now(&r, with(CALM, OFF_SET));
-  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_SOUND_OFF);
+  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_LOUDNESS_OFF);
 
   /* An answer that turns critical while sound is off makes no sound. Only the sound is held back: the frame flashes,
    * the alert counts and the status screen is new as ever. */
@@ -3272,6 +3272,13 @@ static void test_sound_gate(void) {
   read_now(&r, CRIT);
   read_now(&r, with(CRIT, OFF_SET));
   CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  read_now(&r, CRIT);
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+
+  /* Nor when sound is off for one answer only and on again at the next, the board having taken nothing between. */
+  rig_reading(&r, CALM);
+  read_now(&r, CRIT);
+  read_now(&r, with(CRIT, QUIET_SET));
   read_now(&r, CRIT);
   CHECK_INT(sg_flow_take_tones(&r.f), 0);
 

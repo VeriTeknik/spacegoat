@@ -88,20 +88,20 @@ static void test_update_hint(void) {
 static void settings_body(const char *field) {
   snprintf(buf, sizeof buf, "{" V1 "," CO "," CALM "," MON "," TAIL "%s}", field);
 }
-static int is_default(const sg_settings *s) { return s->sound == SG_SOUND_NORMAL && s->quiet == 0 && s->screen_off_s == 0; }
+static int is_default(const sg_device_settings *s) { return s->sound == SG_LOUDNESS_NORMAL && s->quiet == 0 && s->screen_off_s == 0; }
 
 static void test_settings(void) {
   static const struct {
     const char *field;
-    sg_sound sound;
+    sg_loudness sound;
     unsigned quiet, screen_off_s;
   } read[] = {
-      {",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600}", SG_SOUND_LOW, 1, 600},
-      {",\"settings\":{\"sound\":\"off\",\"quiet\":false,\"screenOff\":0}", SG_SOUND_OFF, 0, 0},
-      {",\"settings\":{\"sound\":\"normal\",\"quiet\":false,\"screenOff\":300}", SG_SOUND_NORMAL, 0, 300},
-      {",\"settings\":{\"sound\":\"high\",\"quiet\":true,\"screenOff\":1800}", SG_SOUND_HIGH, 1, 1800},
+      {",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600}", SG_LOUDNESS_LOW, 1, 600},
+      {",\"settings\":{\"sound\":\"off\",\"quiet\":false,\"screenOff\":0}", SG_LOUDNESS_OFF, 0, 0},
+      {",\"settings\":{\"sound\":\"normal\",\"quiet\":false,\"screenOff\":300}", SG_LOUDNESS_NORMAL, 0, 300},
+      {",\"settings\":{\"sound\":\"high\",\"quiet\":true,\"screenOff\":1800}", SG_LOUDNESS_HIGH, 1, 1800},
       /* Any order, and the white space JSON allows. */
-      {", \"settings\" : { \"screenOff\" : 1800 , \"quiet\" : true , \"sound\" : \"high\" } ", SG_SOUND_HIGH, 1, 1800},
+      {", \"settings\" : { \"screenOff\" : 1800 , \"quiet\" : true , \"sound\" : \"high\" } ", SG_LOUDNESS_HIGH, 1, 1800},
   };
   /* Well-formed within 7.3, but not of the shape: skipped whole, the defaults hold, the body is still a status. */
   static const char *skipped[] = {
@@ -180,7 +180,7 @@ static void test_settings(void) {
   /* Before the required fields, as well as after them. */
   snprintf(buf, sizeof buf, "{\"settings\":{\"sound\":\"off\",\"quiet\":false,\"screenOff\":300}," V1 "," CO "," CRIT "," MON "," TAIL "}");
   CHECK_INT(parse(buf), SG_PARSE_OK);
-  CHECK_INT(out.settings.sound, SG_SOUND_OFF);
+  CHECK_INT(out.settings.sound, SG_LOUDNESS_OFF);
   CHECK_INT(out.settings.screen_off_s, 300);
   /* Only a version 1 status carries settings: nothing is taken from a body that is not one, or of another version. */
   snprintf(buf, sizeof buf, "{" V1 "," CO "," CALM "," MON "," FRESH "," NAMES "," POLL ",\"settings\":{\"sound\":\"off\",\"quiet\":true,\"screenOff\":300}}");

@@ -30,8 +30,8 @@ void sg_dark_input(sg_dark *d, uint64_t began_ms) {
   d->had_input = 1;
 }
 
-int sg_dark_step(sg_dark *d, int calm, const sg_settings *settings, uint64_t now_ms) {
-  static const sg_settings defaults;
+int sg_dark_step(sg_dark *d, int calm, const sg_device_settings *settings, uint64_t now_ms) {
+  static const sg_device_settings defaults;
   sg_dark_facts f;
   if (!settings) settings = &defaults;
   if (calm && !d->calm) d->calm_since_ms = now_ms;

@@ -37,7 +37,7 @@ static void test_zero_is_never(void) {
   /* The defaults are exactly this: a device that read no settings never darkens a calm screen outside quiet time. */
   {
     sg_dark d;
-    static const sg_settings none;
+    static const sg_device_settings none;
     sg_dark_init(&d);
     CHECK_INT(sg_dark_step(&d, 1, &none, 1), 0);
     CHECK_INT(sg_dark_step(&d, 1, &none, 100000000u), 0);
@@ -118,7 +118,7 @@ static void test_quiet(void) {
 
 static void test_tracker(void) {
   sg_dark d;
-  sg_settings set;
+  sg_device_settings set;
   memset(&set, 0, sizeof set);
   set.screen_off_s = 300;
   sg_dark_init(&d);
