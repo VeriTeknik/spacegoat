@@ -551,8 +551,16 @@ void sg_flow_status_returned(sg_flow *f, uint64_t mono_ms);
  * until this call, and SG_FLOW_COMMIT_GUARD_MS after it, a committing button takes no press at all. A board that
  * never calls it gets no committing press: the guard fails closed. Nothing when no screen waits to be presented. */
 void sg_flow_presented(sg_flow *f, uint64_t now_ms);
-/* SG_FLOW_TONE_* bits to play; reading clears them. */
+/* SG_FLOW_TONE_* bits to play; reading clears them. None while sound is off (sg_flow_sound): a sound held back then is
+ * dropped, never made later (spec/device.md 7.8). */
 unsigned sg_flow_take_tones(sg_flow *f);
+/* The settings in force at `now_s` (spec/device.md 7.8): those of the status the device holds, read within its 60
+ * seconds, of a confirmed company; the defaults (all zero) otherwise: before confirmation, once the status is too old,
+ * after a refusal, a newer version, "pair again", a reset or a restart. */
+sg_settings sg_flow_settings(const sg_flow *f, uint64_t now_s);
+/* The loudness of every sound the board makes at `now_s`: SG_SOUND_OFF while sound is off (`quiet`, or `sound` off),
+ * else the level of the settings in force (SG_SOUND_NORMAL: the board's own sound). */
+sg_sound sg_flow_sound(const sg_flow *f, uint64_t now_s);
 const char *sg_flow_code(const sg_flow *f);
 const char *sg_flow_device_id(const sg_flow *f);
 /*
