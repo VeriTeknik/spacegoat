@@ -55,6 +55,9 @@ static struct {
   sg_reason fatal; /* SG_REASON_NONE: the flow runs */
   sg_text fatal_text;
   int focus_secondary, finished, fatal_said;
+  /* The flow stopped: the loudness it stopped under was handed over with its sound, and is no longer told again (the
+   * stopped flow would give the defaults, and the stop's sound may still be waiting to play). */
+  int sound_halted;
   int covered; /* what the flow was last told: something of the board's own stands in front of the status screen */
   int menu_drawn;        /* the menu page drawn last (MENU_CLOSED: none) */
   int menu_presenting;   /* that page is new and not on the glass yet (sg_app_presented): its committing items wait */
@@ -923,6 +926,14 @@ static sg_input to_flow_input(const sg_raw_input *raw) {
   return in;
 }
 
+/* The loudness in force, handed to the sound backend at once after the flow took something that may change it (an
+ * answer's settings, its age), before any other work of the turn: a sound it still holds is dropped when sound turns
+ * off, and plays at another level from its next note (spec/device.md 7.8). */
+static void tell_loudness(void) {
+  if (app.sound_halted || !app.config.loudness) return;
+  app.config.loudness(sg_flow_sound(&app.flow, monotonic_ms() / 1000u));
+}
+
 /* The flow counts its waits from the moment a job finished: the time is read again after the work. */
 static void finish(sg_job job, int ok, const sg_flow_tick *tick) {
   sg_flow_result result = {0};
@@ -933,6 +944,7 @@ static void finish(sg_job job, int ok, const sg_flow_tick *tick) {
   after.input = SG_IN_NONE;
   result.ok = ok;
   sg_flow_done(&app.flow, job, &result, &after);
+  tell_loudness();
 }
 
 /* The status view, from the status the flow handed out: the flow's view is all a board reads of it. */
@@ -1095,6 +1107,7 @@ void sg_app_turn(const sg_raw_input *input) {
     result.status = job == SG_JOB_STATUS ? &work.status : NULL;
     result.views = job == SG_JOB_VIEWS ? &work.views : NULL;
     sg_flow_done(&app.flow, job, &result, &tick);
+    tell_loudness();
     if (job == SG_JOB_STATUS) tell_updater(&work.status);
     sg_wipe(work.enroll_body, sizeof work.enroll_body);
     sg_wipe(work.status_body, sizeof work.status_body);
@@ -1166,6 +1179,7 @@ void sg_app_turn(const sg_raw_input *input) {
   }
   /* While the setup network has the screen the flow stands still: no request leaves, cable or no cable. */
   job = setup_on ? SG_JOB_NONE : sg_flow_step(&app.flow, &tick);
+  tell_loudness();
   switch (job) {
     case SG_JOB_NONE: break;
     case SG_JOB_CLOCK: finish(job, clock_known(), &tick); break;
@@ -1202,9 +1216,13 @@ void sg_app_turn(const sg_raw_input *input) {
      * A flow that stopped in this turn raised its sound under the settings of the turn's start: at that loudness. */
     sg_loudness loudness = sg_flow_sound(&app.flow, tick.now_s);
     tones = sg_flow_take_tones(&app.flow);
-    if (app.view.screen == SG_SCREEN_HALT && tones)
-      loudness = turn_loudness != SG_LOUDNESS_OFF ? turn_loudness : SG_LOUDNESS_NORMAL;
-    if (app.config.loudness) app.config.loudness(loudness);
+    if (app.view.screen == SG_SCREEN_HALT && !app.sound_halted) {
+      if (tones) loudness = turn_loudness != SG_LOUDNESS_OFF ? turn_loudness : SG_LOUDNESS_NORMAL;
+      if (app.config.loudness) app.config.loudness(loudness);
+      app.sound_halted = 1;
+    } else {
+      tell_loudness();
+    }
     if (tones && app.config.tone && loudness != SG_LOUDNESS_OFF) app.config.tone(tones, loudness);
   }
   note_presenting();

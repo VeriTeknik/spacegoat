@@ -111,6 +111,22 @@ static int play(snd_pcm_t *pcm, const note *notes, size_t count, uint64_t until)
   return 0;
 }
 
+/* What was written is played out in steps of 5 ms, never in one blocking drain: sound turning off (or every sound's
+ * time running out) drops what is left at the next step. A short sound may not have filled the output's start
+ * threshold, so the output is started here. */
+static void play_out(snd_pcm_t *pcm, uint64_t last) {
+  const struct timespec step = {0, 5000000};
+  if (snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED) snd_pcm_start(pcm);
+  for (;;) {
+    snd_pcm_sframes_t queued = 0;
+    if (level_now() == 0 || mono_ms() >= last) break;
+    if (snd_pcm_state(pcm) != SND_PCM_STATE_RUNNING) break;
+    if (snd_pcm_delay(pcm, &queued) < 0 || queued <= 0) break;
+    nanosleep(&step, NULL);
+  }
+  snd_pcm_drop(pcm);
+}
+
 static void *sound(void *arg) {
   (void)arg;
   for (;;) {
@@ -133,8 +149,8 @@ static void *sound(void *arg) {
     pthread_mutex_unlock(&lock);
     if (!bits) continue;
     /* Opened for each sound and closed after it: the output is not held while the device is quiet. An output that is
-     * busy is not waited for; once it is had, it is written to as it takes the samples (blocking: a short sound is
-     * only started by the drain), and each note looks at its sound's time first. */
+     * busy is not waited for; once it is had, it is written to as it takes the samples, a hundredth of a second at a
+     * time, and each note looks at its sound's time and the loudness first. */
     if (snd_pcm_open(&pcm, device, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) < 0) continue;
     snd_pcm_nonblock(pcm, 0);
     if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16, SND_PCM_ACCESS_RW_INTERLEAVED, 1, RATE, 1, 200000) < 0) {
@@ -161,10 +177,7 @@ static void *sound(void *arg) {
           break;
       }
     }
-    /* What was written is played out; when every sound's time is already over, or sound turned off, it is dropped
-     * instead. */
-    if (mono_ms() < last && level_now() != 0) snd_pcm_drain(pcm);
-    else snd_pcm_drop(pcm);
+    play_out(pcm, last);
     snd_pcm_close(pcm);
   }
   return NULL;
