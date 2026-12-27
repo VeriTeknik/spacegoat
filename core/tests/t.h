@@ -30,4 +30,5 @@ void test_shapes(void);
 void test_face(void);
 void test_hubviews(void);
 void test_release(void);
+void test_dark(void);
 #endif

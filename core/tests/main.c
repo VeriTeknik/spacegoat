@@ -20,6 +20,7 @@ int main(void) {
   test_shapes();
   test_face();
   test_release();
+  test_dark();
   printf("%d checks, %d failed\n", t_checked, t_failed);
   return t_failed ? 1 : 0;
 }

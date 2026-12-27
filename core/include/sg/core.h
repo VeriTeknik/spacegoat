@@ -609,6 +609,43 @@ void sg_flow_cover(sg_flow *f, int covered);
  * inside a job takes the hub view down at this moment. */
 uint64_t sg_flow_hub_shown_until(const sg_flow *f);
 
+/* ---- the screen going dark (spec/device.md 8.5) ---- */
+
+/* In the quiet time a calm screen darkens this long after the last input. */
+#define SG_DARK_QUIET_MS 30000u
+
+/* What the rule is judged on; all times on one clock that only runs forward, in milliseconds. */
+typedef struct {
+  int calm;               /* the screen is calm (8.5): the status screen, a fresh calm status, nothing in front of it */
+  int quiet;              /* the settings' `quiet` */
+  uint32_t screen_off_s;  /* the settings' `screenOff`; 0: never, not "at once" */
+  int had_input;          /* an input since the device started; 0: none, and last_input_ms is not read */
+  uint64_t last_input_ms; /* when the last input began; the one that lit a dark screen counts */
+  uint64_t calm_since_ms; /* when the screen last became calm; a new calm answer does not move it */
+  uint64_t now_ms;
+} sg_dark_facts;
+
+/* 1 when the screen is dark (spec/device.md 8.5): calm, and either quiet and more than SG_DARK_QUIET_MS since the last
+ * input (or no input since the start), or not quiet, screen_off_s not 0, and more than screen_off_s seconds since the
+ * later of the last input and calm_since_ms. Strictly more: at exactly the limit the screen is still lit. A time
+ * after now_ms (a clock that went back) counts as no time passed. Pure: the settings can change between two calls
+ * and no count starts again. */
+int sg_dark_due(const sg_dark_facts *f);
+
+/* The same rule with the bookkeeping a board would otherwise keep: when the screen became calm, and the last input.
+ * calm_since moves only when the screen goes from not calm to calm, so views turning, a new calm answer or a change
+ * of settings start no count again. */
+typedef struct {
+  uint8_t calm, had_input;
+  uint64_t calm_since_ms, last_input_ms;
+} sg_dark;
+void sg_dark_init(sg_dark *d);
+/* An input that began at `began_ms`: any touch, key or press the board reads, the one that lights a dark screen
+ * included. An earlier time than one already given does not move the last input back. */
+void sg_dark_input(sg_dark *d, uint64_t began_ms);
+/* Judged again: whether the screen is dark now, for `calm` and the settings in force (sg_flow_settings). */
+int sg_dark_step(sg_dark *d, int calm, const sg_settings *settings, uint64_t now_ms);
+
 /* ---- views: what stands on the status screen (spec/device.md, "Views") ---- */
 
 /* Code points; a code point is at most four bytes. */

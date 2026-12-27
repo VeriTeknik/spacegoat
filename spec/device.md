@@ -480,6 +480,7 @@ The screen is dark exactly when it is calm and one of these holds:
 The device judges this again whenever the screen, the settings or the time change it, on a clock that only runs forward; in every other case the screen is lit.
 Views taking turns (10.5) and a new calm answer do not start any count again, and neither does a change of settings.
 A device that has read no settings uses the defaults (7.8): not quiet, 0 (never).
+The core holds this rule once for every board (`sg_dark_due`, `core/include/sg/core.h`): a board gives it whether the screen is calm and when the last input began.
 
 **Lighting again.**
 
