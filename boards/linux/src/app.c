@@ -1031,6 +1031,7 @@ void sg_app_turn(const sg_raw_input *input) {
   sg_job job;
   int setup_on = 0;
   unsigned tones;
+  sg_loudness turn_loudness;
   uint32_t jitter = 0;
   int view_turn = 0; /* 1: the next view, -1: the previous one */
 
@@ -1062,6 +1063,9 @@ void sg_app_turn(const sg_raw_input *input) {
   press_now = press_clock_ms(); /* read with it, nothing in between: a gap between the two is a suspend */
   app.press_now_ms = press_now;
   tick.now_s = tick.mono_ms / 1000u;
+  /* The loudness before anything of this turn reaches the flow: a flow that stops wipes its status, and its settings
+   * with it, after it raised the stop's sound under them (spec/device.md 7.8). */
+  turn_loudness = sg_flow_sound(&app.flow, tick.now_s);
   tick.wall_unix = (uint64_t)time(NULL);
   tick.clock_known = clock_known();
   tick.net_up = net_up();
@@ -1191,14 +1195,18 @@ void sg_app_turn(const sg_raw_input *input) {
     }
   }
 
-  /* None while sound is off: the core holds them back, and they are not made later (spec/device.md 7.8). */
-  tones = sg_flow_take_tones(&app.flow);
-  if (tones && app.config.tone) {
-    const sg_loudness loudness = sg_flow_sound(&app.flow, tick.now_s);
-    if (loudness != SG_LOUDNESS_OFF) app.config.tone(tones, loudness);
-  }
-
   sg_flow_view_get(&app.flow, &tick, &app.view);
+  {
+    /* The loudness in force, told to the sound backend every turn: sound turning off drops what it still holds
+     * (7.8). The flow's sounds are none while sound is off: the core holds them back, and they are not made later.
+     * A flow that stopped in this turn raised its sound under the settings of the turn's start: at that loudness. */
+    sg_loudness loudness = sg_flow_sound(&app.flow, tick.now_s);
+    tones = sg_flow_take_tones(&app.flow);
+    if (app.view.screen == SG_SCREEN_HALT && tones)
+      loudness = turn_loudness != SG_LOUDNESS_OFF ? turn_loudness : SG_LOUDNESS_NORMAL;
+    if (app.config.loudness) app.config.loudness(loudness);
+    if (tones && app.config.tone && loudness != SG_LOUDNESS_OFF) app.config.tone(tones, loudness);
+  }
   note_presenting();
   /* The focus starts on the safe button of every screen, and goes back to it when the question changes: a
    * person who had moved it to "correct" for one name has not moved it for the next. */

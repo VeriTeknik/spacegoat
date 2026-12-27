@@ -27,7 +27,10 @@ static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
 static unsigned waiting; /* bits not yet played */
 #define TONES 6
 static uint64_t asked_ms[TONES]; /* when each of them was asked for */
-static double asked_level[TONES]; /* and how loud */
+/* The loudness in force now (spec/device.md 7.8), as the loop last said it. The sound thread reads it before every
+ * note and every write: a sound still waiting or playing when sound turns off is dropped, and one whose loudness
+ * changes plays its next notes at the new one. */
+static sg_loudness loudness_now = SG_LOUDNESS_NORMAL;
 
 /* The level of the samples for a loudness (spec/device.md 7.8). `normal` is the sound this board always made; `low`
  * a third of it and `high` twice it, as the other boards do, and still below full scale. */
@@ -48,11 +51,29 @@ static int started;
 
 /* All of `n` frames, from where the last write stopped. Before each write the sound's time is looked at: a device
  * that stalled is not given the rest of a sound whose five seconds are over. -1, and the rest is not made. */
+/* The level of the samples now; 0 while sound is off. */
+static double level_now(void) {
+  sg_loudness l;
+  pthread_mutex_lock(&lock);
+  l = loudness_now;
+  pthread_mutex_unlock(&lock);
+  switch (l) {
+    case SG_LOUDNESS_OFF: return 0;
+    case SG_LOUDNESS_LOW: return LEVEL_LOW;
+    case SG_LOUDNESS_HIGH: return LEVEL_HIGH;
+    case SG_LOUDNESS_NORMAL:
+    default: return LEVEL_NORMAL;
+  }
+}
+
+/* Frames per write: a hundredth of a second, so that sound turning off stops a note within about that. */
+#define WRITE_FRAMES (RATE / 100)
+
 static int write_all(snd_pcm_t *pcm, const int16_t *s, size_t n, uint64_t until) {
   while (n) {
     snd_pcm_sframes_t w;
-    if (mono_ms() >= until) return -1;
-    w = snd_pcm_writei(pcm, s, n);
+    if (mono_ms() >= until || level_now() == 0) return -1;
+    w = snd_pcm_writei(pcm, s, n < WRITE_FRAMES ? n : WRITE_FRAMES);
     if (w < 0) {
       if (snd_pcm_recover(pcm, (int)w, 1) < 0) return -1;
       continue;
@@ -63,14 +84,17 @@ static int write_all(snd_pcm_t *pcm, const int16_t *s, size_t n, uint64_t until)
   return 0;
 }
 
-/* The notes of one sound, each before `until`: a note that cannot start in time is not played, nor is what follows. */
-static void play(snd_pcm_t *pcm, const note *notes, size_t count, uint64_t until, double loudness) {
+/* The notes of one sound, each before `until`: a note that cannot start in time is not played, nor is what follows.
+ * Each note at the loudness in force when it starts; none once sound is off. -1: the rest of the sound is not made. */
+static int play(snd_pcm_t *pcm, const note *notes, size_t count, uint64_t until) {
   static int16_t samples[RATE / 2];
   size_t i;
   for (i = 0; i < count; i++) {
     size_t n = (size_t)RATE * notes[i].ms / 1000u, gap = (size_t)RATE * notes[i].gap_ms / 1000u, k, fade = RATE / 200;
     if (n > sizeof samples / sizeof samples[0]) n = sizeof samples / sizeof samples[0];
     if (gap > sizeof samples / sizeof samples[0]) gap = sizeof samples / sizeof samples[0];
+    const double loudness = level_now();
+    if (loudness == 0) return -1;
     for (k = 0; k < n; k++) {
       double level = loudness;
       /* A short ramp at both ends: a tone that starts at full level clicks. */
@@ -78,12 +102,13 @@ static void play(snd_pcm_t *pcm, const note *notes, size_t count, uint64_t until
       if (n - k < fade) level *= (double)(n - k) / (double)fade;
       samples[k] = (int16_t)(32767.0 * level * sin(2.0 * M_PI * (double)notes[i].hz * (double)k / (double)RATE));
     }
-    if (write_all(pcm, samples, n, until) != 0) return;
+    if (write_all(pcm, samples, n, until) != 0) return -1;
     if (gap) {
       memset(samples, 0, gap * sizeof samples[0]);
-      if (write_all(pcm, samples, gap, until) != 0) return;
+      if (write_all(pcm, samples, gap, until) != 0) return -1;
     }
   }
+  return 0;
 }
 
 static void *sound(void *arg) {
@@ -91,7 +116,6 @@ static void *sound(void *arg) {
   for (;;) {
     unsigned bits, b;
     uint64_t until[TONES], last = 0;
-    double level[TONES];
     snd_pcm_t *pcm = NULL;
     pthread_mutex_lock(&lock);
     while (!waiting) pthread_cond_wait(&wake, &lock);
@@ -102,7 +126,6 @@ static void *sound(void *arg) {
       uint64_t now = mono_ms();
       for (b = 0; b < TONES; b++) {
         until[b] = asked_ms[b] + STALE_MS;
-        level[b] = asked_level[b];
         if ((bits & (1u << b)) && now >= until[b]) bits &= ~(1u << b);
         if ((bits & (1u << b)) && until[b] > last) last = until[b];
       }
@@ -132,11 +155,15 @@ static void *sound(void *arg) {
       for (k = 0; k < sizeof order / sizeof order[0]; k++) {
         for (b = 0; b < TONES && order[k].bit != (1u << b); b++) {
         }
-        if (b < TONES && (bits & order[k].bit)) play(pcm, order[k].notes, order[k].count, until[b], level[b]);
+        /* Sound turned off while this one played: what is left of it, and every sound after it, is not made. */
+        if (b < TONES && (bits & order[k].bit) && play(pcm, order[k].notes, order[k].count, until[b]) != 0 &&
+            level_now() == 0)
+          break;
       }
     }
-    /* What was written is played out; when every sound's time is already over, it is dropped instead. */
-    if (mono_ms() < last) snd_pcm_drain(pcm);
+    /* What was written is played out; when every sound's time is already over, or sound turned off, it is dropped
+     * instead. */
+    if (mono_ms() < last && level_now() != 0) snd_pcm_drain(pcm);
     else snd_pcm_drop(pcm);
     snd_pcm_close(pcm);
   }
@@ -163,15 +190,17 @@ void sg_tone_device(const char *name) {
   memcpy(device, name, len + 1);
 }
 
+void sg_tone_loudness(sg_loudness loudness) {
+  pthread_mutex_lock(&lock);
+  loudness_now = loudness;
+  /* Sound is off: what waits is not made, now or later; what plays stops at its next write. */
+  if (loudness == SG_LOUDNESS_OFF) waiting = 0;
+  pthread_mutex_unlock(&lock);
+}
+
 void sg_tone_play(unsigned tones, sg_loudness loudness) {
-  double l;
-  switch (loudness) {
-    case SG_LOUDNESS_OFF: return; /* sound is off: not made, now or later */
-    case SG_LOUDNESS_LOW: l = LEVEL_LOW; break;
-    case SG_LOUDNESS_HIGH: l = LEVEL_HIGH; break;
-    case SG_LOUDNESS_NORMAL:
-    default: l = LEVEL_NORMAL; break;
-  }
+  sg_tone_loudness(loudness);
+  if (loudness == SG_LOUDNESS_OFF || !tones) return;
   pthread_mutex_lock(&lock);
   if (!started) {
     pthread_t thread;
@@ -184,7 +213,6 @@ void sg_tone_play(unsigned tones, sg_loudness loudness) {
     for (b = 0; b < TONES; b++) {
       if (!(tones & (1u << b))) continue;
       if (!(waiting & (1u << b))) asked_ms[b] = now;
-      asked_level[b] = l;
     }
   }
   waiting |= tones;
