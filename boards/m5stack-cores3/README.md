@@ -93,16 +93,29 @@ Holding the screen for 5 seconds opens the setup network again.
 Reset is a button on that screen, with a second confirmation whose "erase" button is on the other side of the screen: it erases the whole NVS partition and restarts as a new device with a new key.
 If the erase fails the device says so and does not restart.
 
+## Sound and the screen's light
+
+The device takes the settings of the hub service (spec/device.md 7.8) with each status.
+Every sound it makes, its own "stopped" sound and a setup network that cannot open included, goes through the core's sound gate (`sg_flow_sound`): in the quiet time, or with the sound set off, it makes none, and a sound held back is not made later.
+The loudness sets the speaker's volume before each sound (`M5.Speaker.setVolume`, of 0 to 255): 30 for low, 90 for normal (the sound it always had), 180 for high.
+
+The screen goes dark by spec/device.md 8.5, through the core's rule (`sg_dark`; the board's part is `main/screen_light.h`, checked on the host by `tests/screen_light_test.c`).
+Without settings it never darkens: a calm screen stays lit unless the quiet time is on (dark 30 seconds after the last touch) or a period was chosen in the hub service (dark that long after the later of the last touch and the moment the screen became calm).
+Only the status screen of a calm status read within its minute is calm; anything else, the setup screens included, lights the screen in the same turn, drawn first and then lit.
+A dark screen has its backlight at 0 (`M5.Display.setBrightness`) and nothing is drawn on it; lit, the backlight is 160.
+A touch on a dark screen only lights it, at the touch: until that finger lifts it taps nothing, holds nothing and silences no reminder.
+The offline screen that takes an old status off while a request waits lights the screen too, and a stopped device is never dark.
+
 ## Known limits
 
 - Storage is not encrypted on the development board, and no build of this firmware says its storage is encrypted: `SG_SECURE_STORAGE` has not been exercised on a board, so the banner stays with it too (see above).
-- The status of version 1 carries no list of all services, no quiet hours and no volume: the screen shows a count when all is calm, the sounds have one volume, and a critical headline at night sounds until someone touches the screen.
+- The status of version 1 carries no list of all services: the screen shows a count when all is calm.
 - The alerts are tones. Spoken phrases are not here yet.
 - The screen fonts hold Latin letters, Turkish included. Any other character in a company or service name is shown as `?`.
 - The eyes are drawn again on their own, at most about 14 times a second, and only while the loop is not waiting on the hub: during a request they stand still. This board takes no cards, so the face is never blue and its views do not turn.
 - The four status colours are placeholders until the panel's palette is fixed; they are in one place in `ui.cpp`.
 - How long a service has been unreachable is counted on the device's clock, which comes from the network.
-- While a request to the hub is under way (up to 10 seconds a read) the screen does not react to a touch. A finger that is on the glass when the screen under it is replaced (the setup screens close, or an old status was taken off while a request waited) does nothing until it has left the glass: its release and its hold answer no screen.
+- While a request to the hub is under way (up to 10 seconds a read) the screen does not react to a touch, and a touch on a dark screen lights it only once the request is over. A finger that is on the glass when the screen under it is replaced (the setup screens close, or an old status was taken off while a request waited) does nothing until it has left the glass: its release and its hold answer no screen.
 - The clock comes from SNTP only: on a network that blocks outbound UDP 123 the device never reaches the hub service and says "The clock could not be set".
 - The setup network's password is on the screen, a new one each time setup opens. Someone who can see the screen and is in range during the 15 minutes can make the device join a network of their choosing. The device still talks only to its hub service, over verified TLS, and pairing still needs the fingerprint to be confirmed.
 - A 401 does not say why: a revoked key and a wrong clock look the same.

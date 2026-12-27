@@ -22,6 +22,7 @@
 #include "net.h"
 #include "sdkconfig.h"
 #include "setup_ap.h"
+#include "screen_light.h"
 #include "sg/core.h"
 #include "storage.h"
 #include "ui.h"
@@ -29,6 +30,18 @@
 static const char *TAG = "sg";
 #define JOIN_TIMEOUT_MS 45000u
 #define SAVED_NETWORK_WAIT_S 300u
+
+/* The screen flow, at file scope so that the board's own sounds (a stop, a setup network that cannot open) pass the
+ * same sound gate as the flow's. Before sg_flow_init it holds no settings: the defaults, sound on (spec/device.md 7.8). */
+static sg_flow flow;
+
+/* When the screen is dark (spec/device.md 8.5, screen_light.h). Read and changed by the loop only. */
+static sg_light light;
+
+static uint64_t mono_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
+
+/* A sound the board makes by itself, not one the flow hands out: under the same gate and loudness (7.8). */
+static void board_tone(sg_sound sound) { sg_ui_tone(sound, sg_flow_sound(&flow, mono_ms() / 1000u)); }
 
 /*
  * A request to the hub, or a clock sync, can hold the loop for longer than a status may stand on the screen. The
@@ -46,6 +59,9 @@ static void screen_guard(void *arg) {
     if (screen_until_us && esp_timer_get_time() >= screen_until_us && xSemaphoreTake(screen_lock, 0) == pdTRUE) {
       if (screen_until_us && esp_timer_get_time() >= screen_until_us) {
         sg_ui_offline(SG_T_UNREACHABLE);
+        /* What takes the old status off also lights the screen, drawn first (spec/device.md 8.5). The loop learns it
+         * from screen_blanked and judges that turn as not calm. */
+        sg_ui_light(true);
         screen_until_us = 0;
         screen_blanked = true;
       }
@@ -67,7 +83,9 @@ static uint8_t random_byte(void *ctx) {
 
 static void halt(sg_text reason) {
   sg_ui_message(SG_T_STARTING, reason);
-  sg_ui_tone(SG_SOUND_ERROR);
+  /* A stopped device is never dark (8.5): its screen is drawn, then lit. */
+  sg_ui_light(true);
+  board_tone(SG_SOUND_ERROR);
   for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
 }
 
@@ -175,7 +193,7 @@ static bool run_setup(const char *fingerprint, sg_lang *lang) {
        * says so and goes back to it. */
       if (!have_saved_network()) halt(SG_T_RADIO_FAULT);
       sg_ui_message(SG_T_STARTING, SG_T_RADIO_FAULT);
-      sg_ui_tone(SG_SOUND_ERROR);
+      board_tone(SG_SOUND_ERROR);
       vTaskDelay(pdMS_TO_TICKS(4000));
       return false;
     }
@@ -263,13 +281,14 @@ static void fill_tick(sg_flow_tick *tick, sg_input input) {
   tick->input_down_ms = input != SG_IN_NONE ? sg_ui_last_down_ms() : 0;
 }
 
-static void play_tones(unsigned tones) {
-  if (tones & SG_FLOW_TONE_READY) sg_ui_tone(SG_SOUND_READY);
-  if (tones & SG_FLOW_TONE_PAIRED) sg_ui_tone(SG_SOUND_PAIRED);
-  if (tones & SG_FLOW_TONE_CRITICAL) sg_ui_tone(SG_SOUND_CRITICAL);
-  if (tones & SG_FLOW_TONE_RECOVERED) sg_ui_tone(SG_SOUND_RECOVERED);
-  if (tones & SG_FLOW_TONE_REMINDER) sg_ui_tone(SG_SOUND_REMINDER);
-  if (tones & SG_FLOW_TONE_ERROR) sg_ui_tone(SG_SOUND_ERROR);
+/* The flow's sounds (none while sound is off: sg_flow_take_tones holds them back), at the loudness of the settings. */
+static void play_tones(unsigned tones, sg_loudness loudness) {
+  if (tones & SG_FLOW_TONE_READY) sg_ui_tone(SG_SOUND_READY, loudness);
+  if (tones & SG_FLOW_TONE_PAIRED) sg_ui_tone(SG_SOUND_PAIRED, loudness);
+  if (tones & SG_FLOW_TONE_CRITICAL) sg_ui_tone(SG_SOUND_CRITICAL, loudness);
+  if (tones & SG_FLOW_TONE_RECOVERED) sg_ui_tone(SG_SOUND_RECOVERED, loudness);
+  if (tones & SG_FLOW_TONE_REMINDER) sg_ui_tone(SG_SOUND_REMINDER, loudness);
+  if (tones & SG_FLOW_TONE_ERROR) sg_ui_tone(SG_SOUND_ERROR, loudness);
 }
 
 /* What the screen last showed, so that it is drawn again only when something on it changes. */
@@ -325,6 +344,18 @@ static void draw(const sg_flow_view *view, const char *fingerprint, uint64_t wal
   }
   drawn.screen = (int)view->screen;
   drawn.reason = (int)view->reason;
+}
+
+/* The screen lights again (spec/device.md 8.5): what it has to say now is drawn whole, and only then the light comes
+ * on; the frame that stood when it went dark is never shown. The screen is new to the person (sg_flow_shown_anew).
+ * This board shows only the status view (it reads no hub views and no cards), so the turning of views has nothing
+ * to start again from: the status view is the only one. */
+static void light_up(const sg_flow_view *view, const char *fingerprint) {
+  forget_drawn();
+  sg_ui_forget();
+  sg_flow_shown_anew(&flow);
+  draw(view, fingerprint, sg_net_clock_known() ? (uint64_t)time(NULL) : 0);
+  sg_ui_light(true);
 }
 
 /* Does one job of the flow and tells it how it went. A job that waits on the network gives the screen to the
@@ -390,7 +421,11 @@ static void do_job(sg_flow *flow, sg_job job, const sg_identity *id) {
 }
 
 void app_main(void) {
-  static sg_flow flow;
+  /* The view last handed out and drawn (or not drawn, while dark): a touch that lights a dark screen shows it at once,
+   * before a job of the turn may wait on the network. Its pointers are into the flow, which nothing changes between
+   * that view and the next turn's touch. */
+  static sg_flow_view last_view;
+  bool have_last_view = false;
   sg_identity id;
   char code[SG_CODE_LEN + 2] = "", device_id[38] = "", confirmed_id[38] = "", fingerprint[SG_FINGERPRINT_LEN + 1], lang_text[4];
   int code_len, device_len, confirmed_len;
@@ -406,6 +441,7 @@ void app_main(void) {
   dev_mode = true;
 #endif
   sg_ui_init(dev_mode, lang);
+  sg_light_init(&light);
   if (dev_mode) ESP_LOGW(TAG, "development mode: stored secrets are not encrypted");
 #if defined(CONFIG_SG_DEV_KEEP_NVS)
   if (store_err == ESP_ERR_INVALID_STATE) ESP_LOGE(TAG, "storage cannot be read without erasing it, and this build keeps NVS (SG_DEV_KEEP_NVS)");
@@ -460,13 +496,16 @@ void app_main(void) {
   for (;;) {
     sg_flow_tick tick;
     sg_flow_view view;
-    uint64_t until;
+    sg_device_settings settings;
+    uint64_t until, began = 0, now;
     sg_touch touch;
+    bool blanked = false, dark;
     if (screen_blanked) {
       /* The guard's offline screen is on the glass in place of the flow's (it can only be drawn while a job waits,
        * and that turn redraws below; this is the same rule wherever the flag is met). Nothing made on it answers
        * the flow: this turn takes no input, and a finger still on the glass answers nothing until it lifts. */
       screen_blanked = false;
+      blanked = true;
       forget_drawn();
       sg_ui_drop_held_touch();
       sg_flow_shown_anew(&flow);
@@ -474,6 +513,25 @@ void app_main(void) {
     } else {
       touch = sg_ui_poll();
     }
+    /* Every touch is an input (spec/device.md 8.5), from when it began, whatever it answers. One on a dark screen, or
+     * a finger found on the glass while it is dark, only lights it: what it would answer is dropped until it lifts
+     * (sg_ui_drop_held_touch), even when the screen lights for another reason meanwhile. The screen lights at the
+     * touch, before a job of this turn can wait on the network. A turn whose glass the guard took over reads no touch:
+     * the guard lit it, and this turn draws what is true now. */
+    now = mono_ms();
+    if (!blanked) {
+      const bool pressed = sg_ui_take_press(&began);
+      if (pressed || (light.dark && sg_ui_finger_down())) {
+        if (sg_light_touch(&light, pressed ? began : now, now)) {
+          if (sg_ui_finger_down()) sg_ui_drop_held_touch();
+          touch = SG_TOUCH_NONE;
+          if (have_last_view) light_up(&last_view, fingerprint);
+          else sg_ui_light(true);
+        }
+      }
+    }
+    /* Nothing made on a dark glass answers the flow. */
+    if (light.dark) touch = SG_TOUCH_NONE;
     /* A hold that began on another screen than the one on the glass (a reset question a critical alert closed under
      * the finger) opens nothing over it (spec/device.md 8.1). */
     if (touch == SG_TOUCH_HOLD && !sg_flow_input_began_on_shown(&flow, sg_ui_last_down_ms())) touch = SG_TOUCH_NONE;
@@ -481,6 +539,8 @@ void app_main(void) {
       /* A person at the device asked for the setup screen (5 seconds on the glass). Nothing ages behind it: the
        * setup screens are on the glass, not a status. */
       screen_until_us = 0;
+      /* The setup screens are not calm: the count of 8.5 starts again once the status screen is back. */
+      (void)sg_light_judge(&light, 0, NULL, mono_ms());
       /* The setup screen stands in front of the flow's: a reset question that stood is over, and the flow's screen is
        * new to the person when it comes back (sg_flow_cover; spec/device.md 8.2). */
       sg_flow_cover(&flow, 1);
@@ -499,16 +559,30 @@ void app_main(void) {
     if (screen_blanked) {
       /* The guard took an old status off the screen while a job waited: draw whatever is true now. */
       screen_blanked = false;
+      blanked = true;
       forget_drawn();
       sg_ui_drop_held_touch(); /* a finger put down on the offline screen answers nothing behind it */
       sg_flow_shown_anew(&flow);
     }
     fill_tick(&tick, SG_IN_NONE);
     sg_flow_view_get(&flow, &tick, &view);
-    draw(&view, fingerprint, tick.wall_unix);
-    /* Drawn straight to the glass: the guard of a committing button counts from now (spec/device.md 8.1). */
-    sg_flow_presented(&flow, (uint64_t)(esp_timer_get_time() / 1000));
-    play_tones(sg_flow_take_tones(&flow));
+    last_view = view;
+    have_last_view = true;
+    /* Dark or lit, judged on the screen just handed out and the settings of the status the flow holds now, after this
+     * turn stepped it: an answer's settings apply to the screen that answer leads to (7.8). A turn whose glass the
+     * guard took over is not calm (the status aged). Not calm lights the screen in this very turn. */
+    settings = sg_flow_settings(&flow, tick.now_s);
+    dark = false;
+    switch (sg_light_judge(&light, sg_light_calm(&view, blanked), &settings, tick.mono_ms)) {
+      case SG_LIGHT_GOES_DARK: sg_ui_light(false); dark = true; break;
+      case SG_LIGHT_DARK: dark = true; break;
+      case SG_LIGHT_LIGHTS: light_up(&view, fingerprint); break;
+      case SG_LIGHT_LIT: draw(&view, fingerprint, tick.wall_unix); break;
+    }
+    /* Nothing is drawn while it is dark, and no screen counts as presented: the light coming on is that moment.
+     * Otherwise drawn straight to the glass: the guard of a committing button counts from now (spec/device.md 8.1). */
+    if (!dark) sg_flow_presented(&flow, mono_ms());
+    play_tones(sg_flow_take_tones(&flow), sg_flow_sound(&flow, tick.now_s));
     /* What is on the screen ages even while the loop waits in a job. */
     until = sg_flow_shown_until(&flow);
     screen_until_us = until ? (int64_t)until * 1000000 : 0;
