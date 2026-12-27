@@ -37,18 +37,14 @@ static inline int sg_light_calm(const sg_flow_view *v, int covered) {
   return !covered && v->screen == SG_SCREEN_STATUS && v->status != NULL && v->status->level == SG_LEVEL_CALM;
 }
 
-/* A touch: one that began at `began_ms`, seen at `now_ms`. Every touch is an input (8.5). Returns 1 when the screen was
- * dark: the touch lights it and is nothing else, until it lifts (the board drops it: no tap, no hold). It counts from
- * now then, not from when it began: a finger that stayed down since before the screen went dark lights it now, and
- * the quiet time must not darken it again at once. */
-static inline int sg_light_touch(sg_light *l, uint64_t began_ms, uint64_t now_ms) {
-  if (l->dark) {
-    sg_dark_input(&l->rule, now_ms);
-    l->dark = 0;
-    return 1;
-  }
+/* A new touch, one that began at `began_ms`: every touch is an input from when it began (8.5), the one that lights a
+ * dark screen included. A finger that stays down is not a new touch and is not given here: it lights nothing, and a
+ * screen that went dark under it stays dark until it lifts and a new touch comes. Returns 1 when the screen is dark:
+ * the touch is the waking one, and is nothing else until it lifts (the board drops it: no tap, no hold). The screen
+ * stays dark until the next sg_light_judge, which then lights it (SG_LIGHT_LIGHTS). */
+static inline int sg_light_touch(sg_light *l, uint64_t began_ms) {
   sg_dark_input(&l->rule, began_ms);
-  return 0;
+  return l->dark;
 }
 
 /* Judged again, once a turn, on the screen the flow hands out and the settings in force (sg_flow_settings). A change

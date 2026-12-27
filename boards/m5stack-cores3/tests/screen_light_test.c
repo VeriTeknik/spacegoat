@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * Host check of when this board's screen is dark (../main/screen_light.h, spec/device.md 8.5): never by default, in
- * the quiet time 30 s after the last touch, after `screenOff` otherwise; a touch on a dark screen only lights it; a
- * screen that is not calm lights at once; a change of settings starts no count again.
+ * the quiet time 30 s after the last touch, after `screenOff` otherwise; a new touch on a dark screen only lights it,
+ * and a finger that stays down does not; a screen that is not calm lights at once; a change of settings starts no
+ * count again.
  * Build: from boards/m5stack-cores3,
  *   cc -Wall -Wextra -Werror -I main -I ../../core/include tests/screen_light_test.c ../../core/src/sg_dark.c -o /tmp/screen_light_test
  */
@@ -65,17 +66,25 @@ int main(void) {
   sg_light_init(&l);
   CHECK("quiet, no touch since the start: dark", sg_light_judge(&l, 1, &quiet, 1000) == SG_LIGHT_GOES_DARK);
   CHECK("and stays dark", sg_light_judge(&l, 1, &quiet, 1025) == SG_LIGHT_DARK);
-  /* A touch on the dark screen lights it and is nothing else; the quiet time does not darken it again at once. */
-  CHECK("a touch on a dark screen only lights it", sg_light_touch(&l, 900, 1050) == 1);
-  CHECK("judged lit after the waking touch", sg_light_judge(&l, 1, &quiet, 1075) == SG_LIGHT_LIT);
+  /* A touch on the dark screen is the waking one: it is nothing else, and the next judgement lights the screen, from
+   * a view taken then. It counts from when it began, so the quiet time does not darken it again at once. */
+  CHECK("a touch on a dark screen is the waking one", sg_light_touch(&l, 1050) == 1);
+  CHECK("still dark until judged", l.dark == 1);
+  CHECK("judged: it lights", sg_light_judge(&l, 1, &quiet, 1075) == SG_LIGHT_LIGHTS);
+  CHECK("then lit", sg_light_judge(&l, 1, &quiet, 1100) == SG_LIGHT_LIT);
   CHECK("still lit at exactly 30 s", sg_light_judge(&l, 1, &quiet, 1050 + 30000) == SG_LIGHT_LIT);
   CHECK("dark just after 30 s", sg_light_judge(&l, 1, &quiet, 1050 + 30001) == SG_LIGHT_GOES_DARK);
-  /* A finger held since before the screen went dark wakes it, counted from now, not from when it began. */
+  /* A finger that stays down is no new input: the screen that went dark under it stays dark, however long it stays,
+   * until it lifts and a new touch comes (nothing is given to sg_light_touch meanwhile). */
   t = 200000;
-  CHECK("a held finger wakes it", sg_light_touch(&l, 1000, t) == 1);
+  CHECK("dark under a finger held since 1050", sg_light_judge(&l, 1, &quiet, t) == SG_LIGHT_DARK);
+  CHECK("still dark a minute later, no blink", sg_light_judge(&l, 1, &quiet, t + 60000) == SG_LIGHT_DARK);
+  CHECK("a new touch wakes it", sg_light_touch(&l, t + 61000) == 1);
+  CHECK("judged: it lights", sg_light_judge(&l, 1, &quiet, t + 61025) == SG_LIGHT_LIGHTS);
+  t += 61000;
   CHECK("lit for 30 s from the wake", sg_light_judge(&l, 1, &quiet, t + 30000) == SG_LIGHT_LIT);
   /* A touch on the lit screen is an input from when it began, and does not count as a wake. */
-  CHECK("a touch on a lit screen is no wake", sg_light_touch(&l, t + 20000, t + 20500) == 0);
+  CHECK("a touch on a lit screen is no wake", sg_light_touch(&l, t + 20000) == 0);
   CHECK("lit 30 s from that touch's beginning", sg_light_judge(&l, 1, &quiet, t + 50000) == SG_LIGHT_LIT);
   CHECK("dark after it", sg_light_judge(&l, 1, &quiet, t + 50001) == SG_LIGHT_GOES_DARK);
 
@@ -89,7 +98,8 @@ int main(void) {
   CHECK("calm from 10 s", sg_light_judge(&l, 1, &five_min, 10000) == SG_LIGHT_LIT);
   CHECK("lit at exactly 300 s of calm", sg_light_judge(&l, 1, &five_min, 310000) == SG_LIGHT_LIT);
   CHECK("dark after 300 s of calm", sg_light_judge(&l, 1, &five_min, 310001) == SG_LIGHT_GOES_DARK);
-  CHECK("a touch wakes it", sg_light_touch(&l, 320000, 320000) == 1);
+  CHECK("a touch wakes it", sg_light_touch(&l, 320000) == 1);
+  CHECK("and the judgement lights it", sg_light_judge(&l, 1, &five_min, 320025) == SG_LIGHT_LIGHTS);
   CHECK("lit 300 s from that touch", sg_light_judge(&l, 1, &five_min, 620000) == SG_LIGHT_LIT);
   CHECK("dark after", sg_light_judge(&l, 1, &five_min, 620001) == SG_LIGHT_GOES_DARK);
 

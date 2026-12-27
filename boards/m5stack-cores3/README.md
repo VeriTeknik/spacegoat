@@ -103,7 +103,9 @@ The screen goes dark by spec/device.md 8.5, through the core's rule (`sg_dark`; 
 Without settings it never darkens: a calm screen stays lit unless the quiet time is on (dark 30 seconds after the last touch) or a period was chosen in the hub service (dark that long after the later of the last touch and the moment the screen became calm).
 Only the status screen of a calm status read within its minute is calm; anything else, the setup screens included, lights the screen in the same turn, drawn first and then lit.
 A dark screen has its backlight at 0 (`M5.Display.setBrightness`) and nothing is drawn on it; lit, the backlight is 160.
-A touch on a dark screen only lights it, at the touch: until that finger lifts it taps nothing, holds nothing and silences no reminder.
+A new touch on a dark screen only lights it, in the turn that reads it: until that finger lifts it taps nothing, holds nothing and silences no reminder.
+A finger that came down while the screen was dark is the waking touch whatever lit the screen, a critical answer included.
+A finger that stays down is no new touch: a screen that went dark under it stays dark until it lifts and a new touch comes.
 The offline screen that takes an old status off while a request waits lights the screen too, and a stopped device is never dark.
 
 ## Known limits

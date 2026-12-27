@@ -81,13 +81,24 @@ static uint8_t random_byte(void *ctx) {
   return b;
 }
 
-static void halt(sg_text reason) {
+static void play_tones(unsigned tones, sg_loudness loudness);
+
+/* The loudness the settings gave at the start of this turn, before the flow stepped. A flow that stops wipes its status,
+ * and its settings with it, after it raised the stop's sound under them: that sound is made at this loudness, not at
+ * the defaults the wiped flow gives (spec/device.md 7.8). */
+static sg_loudness turn_loudness = SG_LOUDNESS_NORMAL;
+
+/* Stops with `reason` on the screen and the sounds `tones` (SG_FLOW_TONE_* bits) at `loudness`. Never returns. */
+static void halt_with(sg_text reason, unsigned tones, sg_loudness loudness) {
   sg_ui_message(SG_T_STARTING, reason);
   /* A stopped device is never dark (8.5): its screen is drawn, then lit. */
   sg_ui_light(true);
-  board_tone(SG_SOUND_ERROR);
+  play_tones(tones, loudness);
   for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
 }
+
+/* The board stops by itself (storage, the radio, the random generator): its own "stopped" sound, through the gate. */
+static void halt(sg_text reason) { halt_with(reason, SG_FLOW_TONE_ERROR, sg_flow_sound(&flow, mono_ms() / 1000u)); }
 
 /* The device key: loaded, or made once. The radio is on, so the hardware generator has entropy. */
 static void load_identity(sg_identity *id) {
@@ -311,7 +322,12 @@ static void forget_drawn(void) {
 static void draw(const sg_flow_view *view, const char *fingerprint, uint64_t wall_unix) {
   const char *code = view->code ? view->code : "", *company = view->company ? view->company : "";
   bool same = drawn.screen == (int)view->screen && drawn.reason == (int)view->reason;
-  if (view->screen == SG_SCREEN_HALT) halt(reason_text(view->reason)); /* does not return */
+  if (view->screen == SG_SCREEN_HALT) {
+    /* The flow stopped. Its sound is the one the core raised as it stopped, already gated there (none while sound was
+     * off), made at the loudness of the settings it stopped under. Does not return. */
+    halt_with(reason_text(view->reason), sg_flow_take_tones(&flow),
+              turn_loudness != SG_LOUDNESS_OFF ? turn_loudness : SG_LOUDNESS_NORMAL);
+  }
   if (view->screen != SG_SCREEN_PAIRING) sg_wipe(drawn.code, sizeof drawn.code);
   if (view->screen != SG_SCREEN_CONFIRM) sg_wipe(drawn.company, sizeof drawn.company);
   switch (view->screen) {
@@ -421,11 +437,6 @@ static void do_job(sg_flow *flow, sg_job job, const sg_identity *id) {
 }
 
 void app_main(void) {
-  /* The view last handed out and drawn (or not drawn, while dark): a touch that lights a dark screen shows it at once,
-   * before a job of the turn may wait on the network. Its pointers are into the flow, which nothing changes between
-   * that view and the next turn's touch. */
-  static sg_flow_view last_view;
-  bool have_last_view = false;
   sg_identity id;
   char code[SG_CODE_LEN + 2] = "", device_id[38] = "", confirmed_id[38] = "", fingerprint[SG_FINGERPRINT_LEN + 1], lang_text[4];
   int code_len, device_len, confirmed_len;
@@ -497,9 +508,9 @@ void app_main(void) {
     sg_flow_tick tick;
     sg_flow_view view;
     sg_device_settings settings;
-    uint64_t until, began = 0, now;
+    uint64_t until, began = 0;
     sg_touch touch;
-    bool blanked = false, dark;
+    bool blanked = false, woke = false, dark;
     if (screen_blanked) {
       /* The guard's offline screen is on the glass in place of the flow's (it can only be drawn while a job waits,
        * and that turn redraws below; this is the same rule wherever the flag is met). Nothing made on it answers
@@ -513,21 +524,16 @@ void app_main(void) {
     } else {
       touch = sg_ui_poll();
     }
-    /* Every touch is an input (spec/device.md 8.5), from when it began, whatever it answers. One on a dark screen, or
-     * a finger found on the glass while it is dark, only lights it: what it would answer is dropped until it lifts
-     * (sg_ui_drop_held_touch), even when the screen lights for another reason meanwhile. The screen lights at the
-     * touch, before a job of this turn can wait on the network. A turn whose glass the guard took over reads no touch:
-     * the guard lit it, and this turn draws what is true now. */
-    now = mono_ms();
-    if (!blanked) {
-      const bool pressed = sg_ui_take_press(&began);
-      if (pressed || (light.dark && sg_ui_finger_down())) {
-        if (sg_light_touch(&light, pressed ? began : now, now)) {
-          if (sg_ui_finger_down()) sg_ui_drop_held_touch();
-          touch = SG_TOUCH_NONE;
-          if (have_last_view) light_up(&last_view, fingerprint);
-          else sg_ui_light(true);
-        }
+    /* Every touch is an input (spec/device.md 8.5), from when it began, whatever it answers. A new press on a dark
+     * screen only lights it: what it would answer is dropped until it lifts (sg_ui_drop_held_touch). A finger that
+     * stays down is no new input and lights nothing. The screen lights in this turn, which therefore does no job that
+     * could wait on the network first, and from a view taken now (never the last turn's, whose status may have aged
+     * since). A turn whose glass the guard took over reads no touch: the guard lit it, and this turn draws what is
+     * true now. */
+    if (!blanked && sg_ui_take_press(&began)) {
+      if (sg_light_touch(&light, began)) {
+        woke = true;
+        sg_ui_drop_held_touch();
       }
     }
     /* Nothing made on a dark glass answers the flow. */
@@ -554,8 +560,11 @@ void app_main(void) {
       sg_ui_drop_held_touch();
     }
     sg_known_keep_order();
-    fill_tick(&tick, to_flow_input(touch));
-    do_job(&flow, sg_flow_step(&flow, &tick), &id);
+    turn_loudness = sg_flow_sound(&flow, mono_ms() / 1000u);
+    if (!woke) {
+      fill_tick(&tick, to_flow_input(touch));
+      do_job(&flow, sg_flow_step(&flow, &tick), &id);
+    }
     if (screen_blanked) {
       /* The guard took an old status off the screen while a job waited: draw whatever is true now. */
       screen_blanked = false;
@@ -566,8 +575,6 @@ void app_main(void) {
     }
     fill_tick(&tick, SG_IN_NONE);
     sg_flow_view_get(&flow, &tick, &view);
-    last_view = view;
-    have_last_view = true;
     /* Dark or lit, judged on the screen just handed out and the settings of the status the flow holds now, after this
      * turn stepped it: an answer's settings apply to the screen that answer leads to (7.8). A turn whose glass the
      * guard took over is not calm (the status aged). Not calm lights the screen in this very turn. */
@@ -576,7 +583,12 @@ void app_main(void) {
     switch (sg_light_judge(&light, sg_light_calm(&view, blanked), &settings, tick.mono_ms)) {
       case SG_LIGHT_GOES_DARK: sg_ui_light(false); dark = true; break;
       case SG_LIGHT_DARK: dark = true; break;
-      case SG_LIGHT_LIGHTS: light_up(&view, fingerprint); break;
+      case SG_LIGHT_LIGHTS:
+        /* Whatever lit it, a finger that came down while it was dark (perhaps while a request waited and no touch was
+         * read) is the waking touch: nothing it does is taken until it lifts (8.5). */
+        sg_ui_drop_held_touch();
+        light_up(&view, fingerprint);
+        break;
       case SG_LIGHT_LIT: draw(&view, fingerprint, tick.wall_unix); break;
     }
     /* Nothing is drawn while it is dark, and no screen counts as presented: the light coming on is that moment.
