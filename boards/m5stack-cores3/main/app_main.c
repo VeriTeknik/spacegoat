@@ -588,6 +588,11 @@ void app_main(void) {
          * read) is the waking touch: nothing it does is taken until it lifts (8.5). */
         sg_ui_drop_held_touch();
         light_up(&view, fingerprint);
+        /* The panel is read once now that the light is on, before a sound of this turn (a critical one plays for most
+         * of a second, and no touch is read meanwhile): a finger that came down in the dark is found down and stays
+         * the waking touch, and with none on the glass the drop ends here, so a tap made during the sound is a real
+         * press. */
+        (void)sg_ui_poll();
         break;
       case SG_LIGHT_LIT: draw(&view, fingerprint, tick.wall_unix); break;
     }
