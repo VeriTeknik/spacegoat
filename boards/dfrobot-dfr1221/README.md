@@ -8,7 +8,7 @@ It is the thin layer around [`core/`](../../core/), as the [CoreS3 board](../m5s
 > It runs the core's screen flow: it asks to be paired, reads the status and the hub views and turns them, and opens the setup network.
 > On the test card it has opened its setup network (a phone joined it from the QR code and opened the form), joined the office network and reached the production hub over verified TLS.
 > On 18.12.2026 (development build 653a387, production hub), with its fingerprint registered in the panel, it paired, read the status and the views (200 at every poll) and drew them as dials; a swipe turned the views, and the screen went dark after ten calm, untouched minutes and woke on a touch.
-> It sends the tones to the board's I2S amplifier, but on the test card none was heard (see "Known limits"), and the screen goes dark when it has nothing to say.
+> It sends the tones to the board's I2S amplifier, but on the test card none was heard (see "Known limits"), and the screen goes dark as spec/device.md section 8.5 says, by the settings from the hub (never by default).
 > **Do not hand a device with this firmware to anyone:** see "Known limits".
 
 ## Wiring
@@ -87,9 +87,14 @@ A notice of spec/device.md section 9.5 never shows on this board, which takes no
 At start the boot screen stands for 950 ms (Maylo's): "SpaceGoat" in the display face and, under it, the image's version (`esp_app_get_description()`, from `git describe` when the build sees the repository).
 It is the first frame sent: the backlight comes on with it.
 
-The screen goes dark (backlight 0, 155 when lit; `CONFIG_SG_BACKLIGHT_LEVEL`) after ten minutes in which it had nothing to say and nobody touched it: only while the status is calm, and not while the frame of a fresh alert, the pairing code, the setup network or a question (the company, the reset) is up (design 6a).
-The rule and the loop's whole part of it (whether the screen is dark, and which readings of the finger reach the press reading) are one pure step, `main/sleep_rule.c`; the loop only gives it the facts, the readings and the time, and sets the backlight as it says.
+The screen goes dark (backlight 0, 155 when lit; `CONFIG_SG_BACKLIGHT_LEVEL`) by spec/device.md section 8.5, under the settings from the hub (7.8): only while the status is calm, and not while the frame of a fresh alert, the pairing code, the setup network or a question (the company, the reset) is up.
+Outside the quiet time it goes dark only when a period (`screenOff`: 300, 600 or 1800 seconds) is chosen, that long after the later of the last touch and the moment the screen became calm; by default (`screenOff` 0) it never does.
+In the quiet time it goes dark 30 seconds after the last touch, and at once when nothing touched it since the start.
+When it is dark is the core's rule (`sg_dark`, `core/src/sg_dark.c`), not this board's: the board gives it whether the screen is calm, when each touch began and the settings the flow holds (`sg_flow_settings`).
+A change of settings and a new calm answer start no count again.
+The board's own part (which screens are calm, the waking touch, the backlight and the panel wait, the touch controller kept awake) is one pure step, `main/sleep_rule.c`; the loop only gives it the facts, the readings, the settings and the time, and sets the backlight as it says.
 `tests/sleep_rule_test.c` runs that step on the host as the loop does, through the shared press reading: a waking tap, swipe or six-second hold gives no input, the next touch acts, and a level that leaves calm lights the screen the same turn, without a touch.
+It also runs the settings: 0 stays lit for hours, a 300 second period, the quiet time's 30 seconds, the end of the quiet time lighting the screen, and a change of settings that starts no count again.
 It also runs a model of the controller that sleeps by itself unless kept awake: taps whose lifts it would never report, then a five-second hold that opens the setup network; a dark screen woken by a touch; a finger held through a bus fault while an alert comes in, which answers nothing; a controller reset that loses 0xFE; and two opposite swipes around a lift it never reported, which are no tap.
 A press the controller did not answer for, even once, does nothing: a reading it does not answer, under the waking touch or any other, ends that press with no input, and until a reading finds the glass free the finger read again does nothing either (no tap, no swipe, no hold). A reading that finds no finger always ends that, so nothing locks out; no time decides any of it.
 The touch that lights a dark screen does nothing else, from the moment it comes down until it lifts: not a tap, not a swipe, not a part of the five-second hold.
@@ -97,6 +102,7 @@ The flow and the screen go on while it is dark.
 
 The tones (spec/device.md section 7.6) are the CoreS3 board's, note for note (`sg_ui_tone`), as sine waves on the I2S amplifier (`main/tone.c`).
 They play on a task of their own, whose stack is in PSRAM: the loop hands them over and goes on turning.
+They play only while sound is on (spec/device.md 7.8: not in the quiet time, not with `sound` off), the flow's and the board's own (the "stopped" sound) alike, and `low` and `high` scale every note to about a third and twice the normal loudness.
 The I2S DMA buffers are internal (3 x 240 frames, about 3 KB); the log says at start how much internal memory the driver, the queue and the task took.
 
 ### Memory

@@ -55,6 +55,7 @@ typedef struct {
   sg_touch_silence silence;
   sg_press_queue queue;
   sg_sleep_facts facts;
+  sg_device_settings settings; /* as the flow would hold them; the checks of old ran with a 600 s period */
   uint64_t now;
   unsigned inputs[16]; /* the inputs the loop took, by kind */
   unsigned taken;
@@ -66,6 +67,7 @@ typedef struct {
 static void rig_init(rig *r) {
   memset(r, 0, sizeof *r);
   r->facts.calm = 1;
+  r->settings.screen_off_s = LIMIT_MS / 1000u;
   r->now = 1000;
   sg_sleep_init(&r->sleep, r->now);
 }
@@ -94,7 +96,7 @@ static void step(rig *r, int reading, int32_t x, int32_t y) {
     if (in.unconfirmed) r->unconfirmed++;
     if ((unsigned)in.kind < 16u) r->inputs[in.kind]++;
   }
-  sg_sleep_turn(&r->sleep, &r->facts, r->now, LIMIT_MS);
+  sg_sleep_turn(&r->sleep, &r->facts, &r->settings, r->now);
   if (sg_sleep_dark(&r->sleep)) r->ever_dark = 1;
 }
 
@@ -741,7 +743,7 @@ static void chip_step(chip_rig *c) {
     if (in.unconfirmed) r->unconfirmed++;
     if ((unsigned)in.kind < 16u) r->inputs[in.kind]++;
   }
-  sg_sleep_turn(&r->sleep, &r->facts, r->now, LIMIT_MS);
+  sg_sleep_turn(&r->sleep, &r->facts, &r->settings, r->now);
 }
 
 /* A swipe on the chip: down at `from`, moved to `to` over 100 ms. */
@@ -1016,21 +1018,178 @@ static void touch_start_is_tried_again(void) {
 }
 #endif
 
+/* ---- the settings (spec/device.md 7.8, 8.5): when the screen is dark is the core's rule, given the board's calm ---- */
+
+/* screenOff 0 is never: a calm, untouched screen stays lit for hours, outside the quiet time. */
+static void never_stays_lit(void) {
+  rig r;
+  rig_init(&r);
+  r.settings.screen_off_s = 0;
+  run(&r, 3u * 3600u * 1000u, 0);
+  CHECK("never: three calm, untouched hours, never dark", !r.ever_dark);
+}
+
+/* A 300 s period: lit through it, dark just after; a tap counts it again from when the finger came down. */
+static void period_of_300_seconds(void) {
+  rig r;
+  rig_init(&r);
+  r.settings.screen_off_s = 300;
+  run(&r, 299000u, 0);
+  CHECK("300 s: lit before the period", !sg_sleep_dark(&r.sleep));
+  run(&r, 2000u, 0);
+  CHECK("300 s: dark after it", sg_sleep_dark(&r.sleep));
+  run(&r, 100, 1);
+  run(&r, 200, 0);
+  CHECK("300 s: the waking tap lights it and does nothing else", !sg_sleep_dark(&r.sleep) && r.taken == 0);
+  run(&r, 298000u, 0);
+  CHECK("300 s: lit through the period after the waking touch", !sg_sleep_dark(&r.sleep));
+  run(&r, 2000u, 0);
+  CHECK("300 s: dark again after it", sg_sleep_dark(&r.sleep));
+}
+
+/* The quiet time: dark at once when there was no input since the start; lit by a touch, dark again 30 s after that
+ * touch began, not 30 s after the turn that lit it went by again and again. */
+static void quiet_time_darkens_after_30_seconds(void) {
+  rig r;
+  rig_init(&r);
+  r.settings.quiet = 1;
+  step(&r, 0, 0, 0);
+  CHECK("quiet: no input since the start, dark at once", sg_sleep_dark(&r.sleep));
+  step(&r, 1, 100, 100);
+  CHECK("quiet: a touch lights it", !sg_sleep_dark(&r.sleep));
+  run(&r, 100, 1);
+  run(&r, 200, 0);
+  CHECK("quiet: still lit after the waking touch lifted", !sg_sleep_dark(&r.sleep));
+  CHECK("quiet: the waking touch did nothing", r.taken == 0);
+  /* A tap on the lit screen, then nothing. */
+  run(&r, 1000, 0);
+  run(&r, 100, 1);
+  run(&r, 100, 0);
+  CHECK("quiet: the next tap acts", r.inputs[SG_RAW_TOUCH] == 1);
+  run(&r, 29600u, 0);
+  CHECK("quiet: lit within 30 s of the last input", !sg_sleep_dark(&r.sleep));
+  run(&r, 400u, 0);
+  CHECK("quiet: dark 30 s after the last input began", sg_sleep_dark(&r.sleep));
+}
+
+/* The quiet time ends with screenOff 0: the screen lights, without a touch, in the turn that learns it. */
+static void leaving_quiet_with_never_lights(void) {
+  rig r;
+  rig_init(&r);
+  r.settings.quiet = 1;
+  r.settings.screen_off_s = 0;
+  run(&r, 60000u, 0);
+  CHECK("leaving quiet: dark in the quiet time", sg_sleep_dark(&r.sleep));
+  r.settings.quiet = 0;
+  step(&r, 0, 0, 0);
+  CHECK("leaving quiet: lit the same turn, no touch", !sg_sleep_dark(&r.sleep) && r.taken == 0);
+  r.ever_dark = 0;
+  run(&r, 2u * 3600u * 1000u, 0);
+  CHECK("leaving quiet: never dark again with screenOff 0", !r.ever_dark);
+}
+
+/* A change of settings starts no count again: 600 s, after 400 s changed to 300 s: dark at once, since 300 s have
+ * passed; and 300 s changed to 600 s after 200 s: dark 600 s after the screen became calm, not 600 s after the change. */
+static void settings_change_does_not_restart_the_count(void) {
+  rig r;
+  rig_init(&r);
+  run(&r, 400000u, 0);
+  CHECK("change: lit at 400 s of 600", !sg_sleep_dark(&r.sleep));
+  r.settings.screen_off_s = 300;
+  step(&r, 0, 0, 0);
+  CHECK("change: 300 s chosen after 400 s, dark at once", sg_sleep_dark(&r.sleep));
+
+  rig_init(&r);
+  r.settings.screen_off_s = 300;
+  run(&r, 200000u, 0);
+  r.settings.screen_off_s = 600;
+  run(&r, 398000u, 0);
+  CHECK("change: 600 s chosen after 200 s, lit before 600 s from calm", !sg_sleep_dark(&r.sleep));
+  run(&r, 3000u, 0);
+  CHECK("change: dark 600 s from calm, not from the change", sg_sleep_dark(&r.sleep));
+
+  /* And the quiet time coming and going leaves the period's count where it was. */
+  rig_init(&r);
+  run(&r, 500000u, 0);
+  r.settings.quiet = 1;
+  step(&r, 0, 0, 0);
+  CHECK("change: quiet with no input, dark", sg_sleep_dark(&r.sleep));
+  r.settings.quiet = 0;
+  step(&r, 0, 0, 0);
+  CHECK("change: quiet over at 500 s of 600, lit", !sg_sleep_dark(&r.sleep));
+  run(&r, 102000u, 0);
+  CHECK("change: dark at 600 s from calm, the quiet time restarted nothing", sg_sleep_dark(&r.sleep));
+}
+
+/* No settings at all (NULL: the defaults) never darken a calm screen; the old fixed ten minutes are gone. */
+static void defaults_never_darken(void) {
+  rig r;
+  int k;
+  rig_init(&r);
+  for (k = 0; k < 2 * 3600 * 50; k++) {
+    r.now += TURN_MS;
+    sg_sleep_turn(&r.sleep, &r.facts, NULL, r.now);
+    if (sg_sleep_dark(&r.sleep)) r.ever_dark = 1;
+  }
+  CHECK("defaults: two calm, untouched hours, never dark", !r.ever_dark);
+}
+
+/* A finger held down past the quiet time's 30 s (only the rule's edge: on a calm screen a five-second hold opens the
+ * setup network, which is not calm). Its time is when it began, so the screen may darken under it; it never lights and
+ * darkens turn by turn, and once lifted, the next touch lights the screen as any waking touch. Held from the waking
+ * touch, it stays that touch and lights nothing; a held press that was not the waking touch lights it at most once per
+ * 30 s. */
+static void held_finger_wakes_at_most_once_per_period(void) {
+  rig r;
+  unsigned wakes = 0;
+  int was_dark = 0;
+  uint64_t until;
+  rig_init(&r);
+  r.settings.quiet = 1;
+  step(&r, 0, 0, 0);
+  until = r.now + 95000u;
+  while (r.now < until) {
+    step(&r, 1, 100, 100);
+    if (was_dark && !sg_sleep_dark(&r.sleep)) wakes++;
+    was_dark = sg_sleep_dark(&r.sleep);
+  }
+  CHECK("held finger: no storm of wakes", wakes <= 4);
+  run(&r, 200, 0);
+  run(&r, 100, 1);
+  CHECK("held finger: lifted, the next touch lights it", !sg_sleep_dark(&r.sleep));
+
+  /* A press that began on the lit screen and is held through the 30 s. */
+  rig_init(&r);
+  r.settings.quiet = 1;
+  step(&r, 0, 0, 0);
+  run(&r, 100, 1);
+  run(&r, 200, 0);
+  CHECK("held press: lit by the waking tap", !sg_sleep_dark(&r.sleep));
+  wakes = 0;
+  was_dark = 0;
+  until = r.now + 95000u;
+  while (r.now < until) {
+    step(&r, 1, 100, 100);
+    if (was_dark && !sg_sleep_dark(&r.sleep)) wakes++;
+    was_dark = sg_sleep_dark(&r.sleep);
+  }
+  CHECK("held press: woken at most once per 30 s, never every turn", wakes >= 1 && wakes <= 4);
+}
+
 int main(void) {
   sg_sleep_facts calm = {1, 0, 0, 0, 0};
-  assert(sg_sleep_due(&calm, 600000, 600000));
-  assert(!sg_sleep_due(&calm, 599999, 600000));
-  sg_sleep_facts f = calm; f.calm = 0;          assert(!sg_sleep_due(&f, 9000000, 600000)); /* Review Focus 2 */
-  f = calm; f.alert_frame = 1;                  assert(!sg_sleep_due(&f, 9000000, 600000));
-  f = calm; f.pairing = 1;                      assert(!sg_sleep_due(&f, 9000000, 600000));
-  f = calm; f.setup_or_menu = 1;                assert(!sg_sleep_due(&f, 9000000, 600000));
-  f = calm; f.confirm = 1;                      assert(!sg_sleep_due(&f, 9000000, 600000));
+  assert(sg_sleep_calm(&calm));
+  sg_sleep_facts f = calm; f.calm = 0;          assert(!sg_sleep_calm(&f)); /* Review Focus 2 */
+  f = calm; f.alert_frame = 1;                  assert(!sg_sleep_calm(&f));
+  f = calm; f.pairing = 1;                      assert(!sg_sleep_calm(&f));
+  f = calm; f.setup_or_menu = 1;                assert(!sg_sleep_calm(&f));
+  f = calm; f.confirm = 1;                      assert(!sg_sleep_calm(&f));
   assert(sg_sleep_wake_eats_touch(1));          /* Review Focus 1 */
   assert(!sg_sleep_wake_eats_touch(0));
   /* Not a fact the rule knows of: anything but 0 counts as true, so a fact set to 2 keeps the screen lit too. */
-  f = calm; f.confirm = 2;                      assert(!sg_sleep_due(&f, 9000000, 600000));
+  f = calm; f.confirm = 2;                      assert(!sg_sleep_calm(&f));
   /* No facts at all is not calm. */
-  assert(!sg_sleep_due(NULL, 9000000, 600000));
+  assert(!sg_sleep_calm(NULL));
 
   /* The loop's step. */
   waking_hold_does_nothing();
@@ -1067,6 +1226,13 @@ int main(void) {
 #ifndef SG_TEST_NO_KEEPER
   keeper_writes_and_checks();
 #endif
+  never_stays_lit();
+  period_of_300_seconds();
+  quiet_time_darkens_after_30_seconds();
+  leaving_quiet_with_never_lights();
+  settings_change_does_not_restart_the_count();
+  defaults_never_darken();
+  held_finger_wakes_at_most_once_per_period();
   printf("sleep_rule_test: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

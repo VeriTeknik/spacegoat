@@ -35,8 +35,11 @@ static const char *TAG = "sg_tone";
 #endif
 
 #define RATE 16000
-/* About the loudness of the CoreS3's M5.Speaker.setVolume(90) out of 255. */
-#define AMPLITUDE (0.32f * 32767.0f)
+/* `normal`: about the loudness of the CoreS3's M5.Speaker.setVolume(90) out of 255. `low` and `high` (spec/device.md
+ * 7.8) a third and twice that; high stays well below full scale, so no note clips. */
+#define AMPLITUDE_NORMAL (0.32f * 32767.0f)
+#define AMPLITUDE_LOW (0.11f * 32767.0f)
+#define AMPLITUDE_HIGH (0.64f * 32767.0f)
 /* The start and end of each note are ramped, so that it does not click. */
 #define RAMP_MS 4
 /* Frames per write: stereo, 16 bits each. The same note goes to both slots, whichever the amplifier plays. */
@@ -53,9 +56,14 @@ static i2s_chan_handle_t tx;
 static QueueHandle_t queue;
 static bool ready;
 static EXT_RAM_BSS_ATTR int16_t chunk[CHUNK * 2];
+/* One set of tones and its loudness, as the loop handed them over: the level travels with the set. */
+typedef struct {
+  unsigned tones;
+  float amplitude;
+} tone_set;
 
 /* `ms` milliseconds of `hz` (0: silence), written whole before returning. */
-static void note(unsigned hz, unsigned ms) {
+static void note(unsigned hz, unsigned ms, float amplitude) {
   const unsigned total = RATE * ms / 1000u, ramp = RATE * RAMP_MS / 1000u;
   const float step = 2.0f * 3.14159265f * (float)hz / (float)RATE;
   float phase = 0;
@@ -69,7 +77,7 @@ static void note(unsigned hz, unsigned ms) {
         float gain = 1.0f;
         if (done < ramp) gain = (float)done / (float)ramp;
         else if (total - done <= ramp) gain = (float)(total - done - 1) / (float)ramp;
-        v = (int16_t)(sinf(phase) * AMPLITUDE * gain);
+        v = (int16_t)(sinf(phase) * amplitude * gain);
         phase += step;
         if (phase > 2.0f * 3.14159265f) phase -= 2.0f * 3.14159265f;
       }
@@ -81,17 +89,17 @@ static void note(unsigned hz, unsigned ms) {
 
 /* The CoreS3 board's sg_ui_tone, note for note: there a note starts and the next waits, so a wait longer than the note
  * is the note and then a gap. */
-static void play_one(unsigned bit) {
+static void play_one(unsigned bit, float a) {
   int i;
   switch (bit) {
-    case SG_FLOW_TONE_READY: note(880, 120); break;
-    case SG_FLOW_TONE_PAIRED: note(1175, 110); note(0, 20); note(1568, 180); break;
-    case SG_FLOW_TONE_ERROR: note(220, 250); break;
+    case SG_FLOW_TONE_READY: note(880, 120, a); break;
+    case SG_FLOW_TONE_PAIRED: note(1175, 110, a); note(0, 20, a); note(1568, 180, a); break;
+    case SG_FLOW_TONE_ERROR: note(220, 250, a); break;
     case SG_FLOW_TONE_CRITICAL:
-      for (i = 0; i < 3; i++) { note(988, 160); note(0, 80); }
+      for (i = 0; i < 3; i++) { note(988, 160, a); note(0, 80, a); }
       break;
-    case SG_FLOW_TONE_RECOVERED: note(784, 120); note(0, 20); note(1047, 200); break;
-    case SG_FLOW_TONE_REMINDER: note(988, 120); break;
+    case SG_FLOW_TONE_RECOVERED: note(784, 120, a); note(0, 20, a); note(1047, 200, a); break;
+    case SG_FLOW_TONE_REMINDER: note(988, 120, a); break;
     default: break;
   }
 }
@@ -100,15 +108,16 @@ static void tone_task(void *arg) {
   /* The CoreS3 board's order (play_tones in its app_main.c). */
   static const unsigned order[] = {SG_FLOW_TONE_READY, SG_FLOW_TONE_PAIRED, SG_FLOW_TONE_CRITICAL,
                                    SG_FLOW_TONE_RECOVERED, SG_FLOW_TONE_REMINDER, SG_FLOW_TONE_ERROR};
-  unsigned tones, i;
+  tone_set set;
+  unsigned i;
   (void)arg;
   for (;;) {
-    if (xQueueReceive(queue, &tones, portMAX_DELAY) != pdTRUE) continue;
+    if (xQueueReceive(queue, &set, portMAX_DELAY) != pdTRUE) continue;
     for (i = 0; i < sizeof order / sizeof order[0]; i++) {
-      if (!(tones & order[i])) continue;
-      play_one(order[i]);
+      if (!(set.tones & order[i])) continue;
+      play_one(order[i], set.amplitude);
       /* Two tones of one set are told apart. */
-      note(0, 40);
+      note(0, 40, 0);
     }
     /* After the last write the driver sends zeros by itself (auto_clear): the amplifier stays quiet. */
   }
@@ -142,7 +151,7 @@ void sg_tone_init(void) {
     tx = NULL;
     return;
   }
-  queue = xQueueCreate(QUEUE_LEN, sizeof(unsigned));
+  queue = xQueueCreate(QUEUE_LEN, sizeof(tone_set));
   if (!queue || xTaskCreatePinnedToCoreWithCaps(tone_task, "sg_tone", TASK_STACK, NULL, TASK_PRIORITY, NULL, 1,
                                                  MALLOC_CAP_SPIRAM) != pdPASS) {
     ESP_LOGE(TAG, "no memory for the tone task; no sound");
@@ -156,8 +165,17 @@ void sg_tone_init(void) {
            (unsigned)after, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 }
 
-void sg_tone_play(unsigned tones) {
+void sg_tone_play(unsigned tones, sg_loudness loudness) {
+  tone_set set;
   if (!ready || !tones) return;
-  if (xQueueSend(queue, &tones, 0) != pdTRUE)
+  switch (loudness) {
+    case SG_LOUDNESS_OFF: return; /* sound is off (7.8): not made, now or later */
+    case SG_LOUDNESS_LOW: set.amplitude = AMPLITUDE_LOW; break;
+    case SG_LOUDNESS_HIGH: set.amplitude = AMPLITUDE_HIGH; break;
+    case SG_LOUDNESS_NORMAL:
+    default: set.amplitude = AMPLITUDE_NORMAL; break;
+  }
+  set.tones = tones;
+  if (xQueueSend(queue, &set, 0) != pdTRUE)
     ESP_LOGW(TAG, "tones 0x%x dropped: %d sets already wait", tones, QUEUE_LEN);
 }
