@@ -11,8 +11,8 @@
  * Standard output, when what a turn drew is not what the turn before drew: "view <id>" when it drew that view
  * ("status" or a card's id), "screen <name>" when it drew another screen (the screen's name, "status-critical" for
  * the status screen of a critical level, "menu", "setup"). Also "frame <n>" for every change of what is on the
- * glass (a countdown, a flashing frame, a moving view) and with --shots one PPM image per frame, "tone <bits>" (with " low" or " high" after it at those loudnesses),
- * "erased".
+ * glass (a countdown, a flashing frame, a moving view) and with --shots one PPM image per frame, "tone <bits>"
+ * (" low" or " high" after it at those loudnesses), "erased".
  * Standard error: what the program and LVGL say; a line LVGL said at error level starts with "lvgl-error ", and the
  * tests fail on it.
  */
