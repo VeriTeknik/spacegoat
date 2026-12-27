@@ -1134,46 +1134,50 @@ static void defaults_never_darken(void) {
   CHECK("defaults: two calm, untouched hours, never dark", !r.ever_dark);
 }
 
-/* A finger held down past the quiet time's 30 s (only the rule's edge: on a calm screen a five-second hold opens the
- * setup network, which is not calm). Its time is when it began, so the screen may darken under it; it never lights and
- * darkens turn by turn, and once lifted, the next touch lights the screen as any waking touch. Held from the waking
- * touch, it stays that touch and lights nothing; a held press that was not the waking touch lights it at most once per
- * 30 s. */
-static void held_finger_wakes_at_most_once_per_period(void) {
+/* A finger held down past the quiet time's 30 s (on a calm screen a five-second hold opens the setup network, so this is
+ * a finger whose press was spent: a setup note that ran out under it, an old silence). Its time is when it began: the
+ * screen darkens under it, and the same finger still down lights nothing (no blink every 30 s) and answers nothing; it
+ * stays dark until the finger lifts and a new touch comes. */
+static void held_finger_does_not_light_a_dark_screen(void) {
   rig r;
-  unsigned wakes = 0;
-  int was_dark = 0;
-  uint64_t until;
+  unsigned taken;
   rig_init(&r);
   r.settings.quiet = 1;
   step(&r, 0, 0, 0);
-  until = r.now + 95000u;
-  while (r.now < until) {
-    step(&r, 1, 100, 100);
-    if (was_dark && !sg_sleep_dark(&r.sleep)) wakes++;
-    was_dark = sg_sleep_dark(&r.sleep);
-  }
-  CHECK("held finger: no storm of wakes", wakes <= 4);
-  run(&r, 200, 0);
+  CHECK("held: dark in the quiet time", sg_sleep_dark(&r.sleep));
   run(&r, 100, 1);
-  CHECK("held finger: lifted, the next touch lights it", !sg_sleep_dark(&r.sleep));
+  run(&r, 200, 0);
+  CHECK("held: a touch lights it", !sg_sleep_dark(&r.sleep));
+  /* A new press, held: it is an input when it came down; its five seconds are a hold, as on any lit screen. */
+  run(&r, 31000u, 1);
+  CHECK("held: dark 30 s after the press began, the finger still down", sg_sleep_dark(&r.sleep));
+  r.ever_dark = 0;
+  taken = r.taken;
+  run(&r, 95000u, 1);
+  CHECK("held: the same finger lights nothing, for minutes", sg_sleep_dark(&r.sleep) && !sg_sleep_finger(&r.sleep, SG_FINGER_DOWN, r.now, NULL));
+  CHECK("held: and answers nothing while dark", r.taken == taken);
+  run(&r, 200, 0);
+  CHECK("held: its lift lights nothing either", sg_sleep_dark(&r.sleep) && r.taken == taken);
+  run(&r, 100, 1);
+  CHECK("held: a new touch lights it", !sg_sleep_dark(&r.sleep));
+  run(&r, 200, 0);
+  CHECK("held: and that waking touch did nothing", r.taken == taken);
+}
 
-  /* A press that began on the lit screen and is held through the 30 s. */
+/* An unanswered reading under a held finger is no lift: the finger read after it is the same one and no new input, so
+ * the quiet time's 30 s still count from when it came down, not from the reading after the fault. */
+static void unanswered_reading_starts_no_count_again(void) {
+  rig r;
   rig_init(&r);
   r.settings.quiet = 1;
   step(&r, 0, 0, 0);
   run(&r, 100, 1);
   run(&r, 200, 0);
-  CHECK("held press: lit by the waking tap", !sg_sleep_dark(&r.sleep));
-  wakes = 0;
-  was_dark = 0;
-  until = r.now + 95000u;
-  while (r.now < until) {
-    step(&r, 1, 100, 100);
-    if (was_dark && !sg_sleep_dark(&r.sleep)) wakes++;
-    was_dark = sg_sleep_dark(&r.sleep);
-  }
-  CHECK("held press: woken at most once per 30 s, never every turn", wakes >= 1 && wakes <= 4);
+  run(&r, 29000u, 1);
+  step(&r, SG_FINGER_UNKNOWN, 0, 0);
+  CHECK("fault under the finger: still lit at 29 s", !sg_sleep_dark(&r.sleep));
+  run(&r, 2000u, 1);
+  CHECK("fault under the finger: dark 30 s after it came down", sg_sleep_dark(&r.sleep));
 }
 
 int main(void) {
@@ -1232,7 +1236,8 @@ int main(void) {
   leaving_quiet_with_never_lights();
   settings_change_does_not_restart_the_count();
   defaults_never_darken();
-  held_finger_wakes_at_most_once_per_period();
+  held_finger_does_not_light_a_dark_screen();
+  unanswered_reading_starts_no_count_again();
   printf("sleep_rule_test: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

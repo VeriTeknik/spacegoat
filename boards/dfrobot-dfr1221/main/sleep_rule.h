@@ -40,7 +40,8 @@ typedef struct {
   int dark;                  /* the backlight is off */
   int waking;                /* the finger that lit the screen is still on the glass */
   sg_dark rule;              /* the core's rule and its bookkeeping: when the screen became calm, the last input */
-  int finger_down;           /* the last reading that worked found a finger: a DOWN after it is no new input */
+  int finger_down;           /* the last answered reading found a finger: a DOWN after it, an unanswered reading
+                              * between them or not, is that same finger and no new input */
   int lift_unheard;          /* the waking touch ended on an unanswered reading, not on one that found the glass free */
   int light_off;             /* the backlight is physically off (sg_sleep_backlight): lit by the decision, it may
                               * still be off while the panel has not taken the wake frame */
@@ -57,7 +58,9 @@ typedef struct {
 /* Lit, and no input since the device started (in the quiet time a calm screen is then dark at once). */
 void sg_sleep_init(sg_sleep *s, uint64_t now_ms);
 /* One reading of the finger (`reading`: SG_FINGER_UP, SG_FINGER_DOWN or SG_FINGER_UNKNOWN). A finger that comes down
- * is an input of 8.5, timed when it began (the reading that first finds it); the waking touch is one too. Returns 1 when the reading
+ * is an input of 8.5, timed when it began (the reading that first finds it); the waking touch is one too. A finger
+ * still down from before the screen went dark is no new input: it lights nothing and answers nothing until it lifts,
+ * and only a new touch lights the screen. Returns 1 when the reading
  * goes on to the press reading (sg_finger_reading, below), 0 when it is the waking touch's: from the reading that
  * lights a dark screen until one that finds the finger lifted, so that the touch is no tap, no swipe, no long press and
  * no part of a hold. `woke` (may be NULL) is set to 1 on the reading that lit the screen, else 0. A reading the

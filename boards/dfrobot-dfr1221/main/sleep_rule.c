@@ -23,17 +23,25 @@ void sg_sleep_init(sg_sleep *s, uint64_t now_ms) {
 
 int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke) {
   const int down = reading == SG_FINGER_DOWN;
+  /* An input begins at the reading that first finds the finger, and that is its time (8.5). A reading that was not
+   * answered is no lift: the finger read after it is the same one until a reading finds the glass free (8.1), as the
+   * press reading's await_up has it, so it starts no count again. */
+  const int began = down && !s->finger_down;
   if (woke) *woke = 0;
-  /* An input begins at the reading that first finds the finger. A reading that was not answered is no lift, but what
-   * comes after it cannot be told from a new finger: it is taken as one, which only keeps the screen lit longer. */
-  if (down && !s->finger_down) sg_dark_input(&s->rule, now_ms);
-  s->finger_down = down;
+  if (began) sg_dark_input(&s->rule, now_ms);
+  if (reading != SG_FINGER_UNKNOWN) {
+    s->finger_down = down;
+  } else if (s->dark || s->light_off) {
+    /* Dark, the controller sleeps by itself (sg_touch_keeper), and it sleeps only when nothing touches it: its silence
+     * there is no finger, so the next touch is a new one and lights the screen. Lit, it is kept awake and a silence is
+     * a fault that says nothing about the finger. */
+    s->finger_down = 0;
+  }
   /* The first reading that works since the light came on: a finger it finds down came down on a dark glass. */
   if (s->just_lit && reading != SG_FINGER_UNKNOWN) {
     s->just_lit = 0;
     if (down && !s->waking) {
       s->waking = 1;
-      sg_dark_input(&s->rule, now_ms);
       return 0;
     }
   }
@@ -53,9 +61,14 @@ int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke) {
   }
   /* Dark by the decision, or still dark on the glass: a wake whose frame the panel has not taken yet. */
   if (down && sg_sleep_wake_eats_touch(s->dark || s->light_off)) {
-    /* The waking touch is an input too: without it the quiet time would darken the screen again in this very turn. A
-     * finger held since before the screen went dark began earlier, but lights it now, so it counts from now. */
-    sg_dark_input(&s->rule, now_ms);
+    if (!began) {
+      /* A finger that was already down when the screen went dark is no new input: it lights nothing, and it answers
+       * nothing until it lifts (taken as the waking touch's, without the wake). Only a new touch lights the screen. */
+      s->waking = 1;
+      return 0;
+    }
+    /* A new touch on the dark glass: an input, timed above, which keeps the quiet time from darkening it again in
+     * this very turn. */
     s->dark = 0;
     s->waking = 1;
     if (woke) *woke = 1;
