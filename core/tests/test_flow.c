@@ -3312,21 +3312,21 @@ static void test_reminders_run_while_muted(void) {
   CHECK_INT(held_for(&r, crit_off, 300), 0);
   /* Sound comes back at T0 + 300, the count as it was: nothing at once; the first sound is the next reminder, at
    * T0 + 600, not one held back and not one 10 minutes from now. */
-  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 300 - 5), 0);
-  CHECK_INT(held_for(&r, CRIT, 10), SG_FLOW_TONE_REMINDER);
-  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 10), 0);
-  CHECK_INT(held_for(&r, CRIT, 10), SG_FLOW_TONE_REMINDER);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 300), 0); /* T0 + 300 to T0 + 599 */
+  CHECK_INT(held_for(&r, CRIT, 1), SG_FLOW_TONE_REMINDER);       /* T0 + 600 */
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 1), 0);
+  CHECK_INT(held_for(&r, CRIT, 1), SG_FLOW_TONE_REMINDER);       /* T0 + 1200 */
 
   /* A reminder that fell while sound was off is dropped, not made when sound comes back. */
   rig_reading(&r, crit_off);
   sg_flow_take_tones(&r.f);
   CHECK_INT(held_for(&r, crit_off, SG_STATUS_REMINDER_S + 100), 0);
-  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 100 - 20), 0);
-  CHECK_INT(held_for(&r, CRIT, 25), SG_FLOW_TONE_REMINDER);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 100), 0); /* T0 + 700 to T0 + 1199 */
+  CHECK_INT(held_for(&r, CRIT, 1), SG_FLOW_TONE_REMINDER);       /* T0 + 1200 */
 
   /* A reminder that falls due while a request is out: muted from T0, a request starts at T0 + 599 and its answer,
    * read at T0 + 602, turns sound on. The reminder of T0 + 600 fell while sound was off: it is held back, never made
-   * later, and the first sound is the next reminder at T0 + 1200. */
+   * later, and the first sound is the next reminder, at T0 + 1200 (the clock counts from when a reminder fell due). */
   rig_reading(&r, crit_off);
   sg_flow_take_tones(&r.f);
   CHECK_INT(held_for(&r, crit_off, SG_STATUS_REMINDER_S - 1), 0);
@@ -3336,14 +3336,13 @@ static void test_reminders_run_while_muted(void) {
   pass(&r, 3);
   status_answer(&r, 200, CRIT);
   CHECK_INT(sg_flow_take_tones(&r.f), 0);
-  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 2 - 5), 0);
-  CHECK_INT(held_for(&r, CRIT, 10), SG_FLOW_TONE_REMINDER);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 2), 0); /* T0 + 602 to T0 + 1199 */
+  CHECK_INT(held_for(&r, CRIT, 1), SG_FLOW_TONE_REMINDER);   /* T0 + 1200 */
 
   /* The mirror: sound on from T0, the reminder of T0 + 600 falls due while a request is out, and the answer read at
-   * T0 + 602 turns the quiet time on. Ruling: the reminder was due under sound that was on, but it was not made
-   * before the answer was read, and from that answer on the settings say no sound at all (7.8: "no sound at all",
-   * "a sound held back is not made later"). So it is not played, now or when sound comes back; the clock runs on and
-   * the next sound is the reminder at T0 + 1200. */
+   * T0 + 602 turns the quiet time on. Ruling: the reminder was not made before the answer was read, and the settings
+   * of an answer apply before what follows it; from that answer on they say no sound at all (7.8). So it is not
+   * played, now or when sound comes back; the clock runs on and the next sound is the reminder at T0 + 1200. */
   rig_reading(&r, CRIT);
   sg_flow_take_tones(&r.f);
   CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 1), 0);
@@ -3352,8 +3351,37 @@ static void test_reminders_run_while_muted(void) {
   pass(&r, 3);
   status_answer(&r, 200, with(CRIT, QUIET_SET));
   CHECK_INT(sg_flow_take_tones(&r.f), 0);
-  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 2 - 5), 0);
-  CHECK_INT(held_for(&r, CRIT, 10), SG_FLOW_TONE_REMINDER);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 2), 0);
+  CHECK_INT(held_for(&r, CRIT, 1), SG_FLOW_TONE_REMINDER);
+
+  /* Sound on, the reminder of T0 + 600 due while a request is out, and the answer read at T0 + 602 says calm: the
+   * recovery sounds, and no critical reminder after it. */
+  rig_reading(&r, CRIT);
+  sg_flow_take_tones(&r.f);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 1), 0);
+  r.f.status.next_at = r.t.now_s;
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  pass(&r, 3);
+  status_answer(&r, 200, CALM);
+  CHECK_INT(held_for(&r, CALM, SG_STATUS_REMINDER_S + 10), SG_FLOW_TONE_RECOVERED);
+  /* The same answer `unknown`: no sound at all, neither recovery nor reminder. */
+  rig_reading(&r, CRIT);
+  sg_flow_take_tones(&r.f);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 1), 0);
+  r.f.status.next_at = r.t.now_s;
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  pass(&r, 3);
+  status_answer(&r, 200, STALE);
+  CHECK_INT(held_for(&r, STALE, SG_STATUS_REMINDER_S + 10), 0);
+  /* Muted before, and the answer says calm: the held-back reminder stays held back; the recovery sounds. */
+  rig_reading(&r, crit_off);
+  sg_flow_take_tones(&r.f);
+  CHECK_INT(held_for(&r, crit_off, SG_STATUS_REMINDER_S - 1), 0);
+  r.f.status.next_at = r.t.now_s;
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  pass(&r, 3);
+  status_answer(&r, 200, CALM);
+  CHECK_INT(held_for(&r, CALM, SG_STATUS_REMINDER_S + 10), SG_FLOW_TONE_RECOVERED);
 
   /* A count that grows while sound is on sounds at once, before the next reminder. */
   rig_reading(&r, crit_off);

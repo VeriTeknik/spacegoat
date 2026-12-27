@@ -573,11 +573,14 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       lost.transport = SG_TRANSPORT_NETWORK;
       if (!f->status_ready) break;
       const uint32_t reads = f->status.reads;
-      /* A reminder that fell due while the request was out (no step took it) is decided under the settings that held
-       * when it fell due, before this answer's settings are in force: held back under muted settings, it counts as made
-       * and is never played later; the clock runs on to the next one (spec/device.md 7.8). Raised under sound that was
-       * on, it is dropped below if this answer turns sound off: no sound is made while the settings say none. */
-      if (sg_status_reminder_due(&f->status, t->now_s)) tone(f, SG_FLOW_TONE_REMINDER, t->now_s);
+      {
+        /* A reminder that fell due while the request was out, under settings that held sound off: it was held back,
+         * so it counts as made and is never played later, whatever this answer says; the clock runs on to the next
+         * one (spec/device.md 7.8). Under sound that was on it is left to the next step, which decides it after this
+         * answer: made only if the level is still critical and sound still on. */
+        const sg_device_settings before = settings_of(f, t->now_s, 1);
+        if (!sound_allowed(&before)) (void)sg_status_reminder_due(&f->status, t->now_s);
+      }
       events = sg_status_on_reply(&f->status, r->ok && r->status ? r->status : &lost, t->now_s, t->jitter);
       /* Under the settings of this very answer: they apply before the sounds it leads to (spec/device.md 7.8). Only
        * the sound is held back: the flash, the count of alerts and a new screen are as without the settings. */
