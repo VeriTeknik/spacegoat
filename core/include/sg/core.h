@@ -196,6 +196,15 @@ typedef struct {
   uint64_t since_unix;
 } sg_status_item;
 
+/* The device's settings from the hub service (spec/device.md 7.8). All zero is the defaults, which an answer without
+ * the field means: `normal`, not quiet, 0 (a calm screen never darkens by itself). */
+typedef enum { SG_SOUND_NORMAL = 0, SG_SOUND_OFF, SG_SOUND_LOW, SG_SOUND_HIGH } sg_sound;
+typedef struct {
+  sg_sound sound;
+  uint8_t quiet;         /* the device's quiet time is on: no sound, and a calm screen darkens 30 s after an input */
+  uint32_t screen_off_s; /* 300, 600 or 1800 seconds a calm screen stays lit outside the quiet time; 0: never dark */
+} sg_settings;
+
 typedef struct {
   char company[SG_COMPANY_NAME_POINTS * 4 + 1];
   sg_level level;
@@ -213,6 +222,10 @@ typedef struct {
   /* 1 when an `update` field was there and was skipped (not of that form, or there twice): a hint the device already
    * holds stays as it is, since a malformed field says nothing; 0 when the field was absent or read. */
   uint8_t update_malformed;
+  /* The settings field (spec/device.md 7.8): the defaults (all zero) when it is absent, and when it is not of its
+   * shape (a field missing, repeated or extra, a value of another type or outside its table, `settings` there twice):
+   * such a field is skipped whole and the body is still a status. They live and go with the body (sg_status). */
+  sg_settings settings;
 } sg_status_body;
 
 typedef enum {

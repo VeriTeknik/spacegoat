@@ -84,6 +84,116 @@ static void test_update_hint(void) {
   CHECK_INT(parse(buf), SG_PARSE_MALFORMED);
 }
 
+/* The settings field: spec/device.md 7.8. */
+static void settings_body(const char *field) {
+  snprintf(buf, sizeof buf, "{" V1 "," CO "," CALM "," MON "," TAIL "%s}", field);
+}
+static int is_default(const sg_settings *s) { return s->sound == SG_SOUND_NORMAL && s->quiet == 0 && s->screen_off_s == 0; }
+
+static void test_settings(void) {
+  static const struct {
+    const char *field;
+    sg_sound sound;
+    unsigned quiet, screen_off_s;
+  } read[] = {
+      {",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600}", SG_SOUND_LOW, 1, 600},
+      {",\"settings\":{\"sound\":\"off\",\"quiet\":false,\"screenOff\":0}", SG_SOUND_OFF, 0, 0},
+      {",\"settings\":{\"sound\":\"normal\",\"quiet\":false,\"screenOff\":300}", SG_SOUND_NORMAL, 0, 300},
+      {",\"settings\":{\"sound\":\"high\",\"quiet\":true,\"screenOff\":1800}", SG_SOUND_HIGH, 1, 1800},
+      /* Any order, and the white space JSON allows. */
+      {", \"settings\" : { \"screenOff\" : 1800 , \"quiet\" : true , \"sound\" : \"high\" } ", SG_SOUND_HIGH, 1, 1800},
+  };
+  /* Well-formed within 7.3, but not of the shape: skipped whole, the defaults hold, the body is still a status. */
+  static const char *skipped[] = {
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true}",                                   /* a field missing */
+      ",\"settings\":{\"sound\":\"low\",\"screenOff\":600}",
+      ",\"settings\":{\"quiet\":true,\"screenOff\":600}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600,\"sound\":\"low\"}", /* repeated */
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600,\"quiet\":true}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600,\"screenOff\":600}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600,\"x\":1}",          /* extra */
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600,\"Sound\":\"low\"}",
+      ",\"settings\":{\"sou\\u006ed\":\"low\",\"quiet\":true,\"screenOff\":600}",           /* a key spelt otherwise */
+      ",\"settings\":{\"sound\":\"loud\",\"quiet\":true,\"screenOff\":600}",                 /* outside the table */
+      ",\"settings\":{\"sound\":\"LOW\",\"quiet\":true,\"screenOff\":600}",
+      ",\"settings\":{\"sound\":\"\",\"quiet\":true,\"screenOff\":600}",
+      ",\"settings\":{\"sound\":\"lo\\u0077\",\"quiet\":true,\"screenOff\":600}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":601}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":900}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":4294967295}",
+      ",\"settings\":{\"sound\":1,\"quiet\":true,\"screenOff\":600}",                        /* another type */
+      ",\"settings\":{\"sound\":null,\"quiet\":true,\"screenOff\":600}",
+      ",\"settings\":{\"sound\":[\"low\"],\"quiet\":true,\"screenOff\":600}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":\"true\",\"screenOff\":600}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":1,\"screenOff\":600}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":null,\"screenOff\":600}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":\"600\"}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600.0}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":6e2}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":-300}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":-0}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":null}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":99999999999}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":{\"s\":600}}",
+      ",\"settings\":{}",
+      ",\"settings\":null",
+      ",\"settings\":true",
+      ",\"settings\":600",
+      ",\"settings\":\"low\"",
+      ",\"settings\":[{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600}]",
+      /* `settings` itself twice: neither holds, even when both are of the shape. */
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600},\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600},\"settings\":null",
+      ",\"settings\":null,\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600}",
+  };
+  /* A body that breaks a rule of 7.3 inside the field is not a status, wherever it breaks it. */
+  static const char *broken[] = {
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":0600}", /* not a JSON number */
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600",   /* not closed */
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":tru,\"screenOff\":600}",
+      ",\"settings\":{\"sound\":\"lo\\qw\",\"quiet\":true,\"screenOff\":600}", /* an escape JSON does not have */
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600,}",
+      ",\"settings\":{\"sound\":\"low\",\"quiet\":true,\"screenOff\":600,\"x\":[[[[[[[[1]]]]]]]]}", /* ten levels deep */
+  };
+  size_t i;
+  settings_body("");
+  CHECK_INT(parse(buf), SG_PARSE_OK);
+  CHECK(is_default(&out.settings));
+  for (i = 0; i < sizeof read / sizeof read[0]; i++) {
+    settings_body(read[i].field);
+    CHECK_INT(parse(buf), SG_PARSE_OK);
+    CHECK_INT(out.settings.sound, read[i].sound);
+    CHECK_INT(out.settings.quiet, read[i].quiet);
+    CHECK_INT(out.settings.screen_off_s, read[i].screen_off_s);
+  }
+  for (i = 0; i < sizeof skipped / sizeof skipped[0]; i++) {
+    settings_body(skipped[i]);
+    CHECK_INT(parse(buf), SG_PARSE_OK);
+    CHECK(is_default(&out.settings));
+    CHECK_INT(out.level, SG_LEVEL_CALM);
+  }
+  for (i = 0; i < sizeof broken / sizeof broken[0]; i++) {
+    settings_body(broken[i]);
+    CHECK_INT(parse(buf), SG_PARSE_MALFORMED);
+    CHECK(all_zero(&out));
+  }
+  /* Before the required fields, as well as after them. */
+  snprintf(buf, sizeof buf, "{\"settings\":{\"sound\":\"off\",\"quiet\":false,\"screenOff\":300}," V1 "," CO "," CRIT "," MON "," TAIL "}");
+  CHECK_INT(parse(buf), SG_PARSE_OK);
+  CHECK_INT(out.settings.sound, SG_SOUND_OFF);
+  CHECK_INT(out.settings.screen_off_s, 300);
+  /* Only a version 1 status carries settings: nothing is taken from a body that is not one, or of another version. */
+  snprintf(buf, sizeof buf, "{" V1 "," CO "," CALM "," MON "," FRESH "," NAMES "," POLL ",\"settings\":{\"sound\":\"off\",\"quiet\":true,\"screenOff\":300}}");
+  CHECK_INT(parse(buf), SG_PARSE_MALFORMED);
+  CHECK(all_zero(&out));
+  CHECK_INT(parse("{\"v\":2,\"settings\":{\"sound\":\"off\",\"quiet\":true,\"screenOff\":300}}"), SG_PARSE_VERSION);
+  CHECK(all_zero(&out));
+  /* The longest field the hub sends fits beside the rest. */
+  settings_body(",\"settings\":{\"sound\":\"normal\",\"quiet\":false,\"screenOff\":1800}");
+  CHECK_INT(parse(buf), SG_PARSE_OK);
+  CHECK_INT(out.settings.screen_off_s, 1800);
+}
+
 static void test_example(void) {
   /* The body of the contract's example, byte for byte as the hub sends it (no spaces). */
   static const char body[] =
@@ -392,4 +502,5 @@ void test_status_parse(void) {
   test_numbers();
   test_unknown_field_json();
   test_update_hint();
+  test_settings();
 }
