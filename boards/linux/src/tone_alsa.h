@@ -3,9 +3,12 @@
  * without one is silent; that is not a fault. */
 #ifndef SG_TONE_ALSA_H
 #define SG_TONE_ALSA_H
+#include "sg/core.h"
 /* Which output: an ALSA device name, as `aplay -L` lists them. NULL or empty: the system's default. Call before the
  * first sound. A name that is not a plain device name is ignored. */
 void sg_tone_device(const char *name);
-/* SG_FLOW_TONE_* bits. Returns at once; the sound is made on its own thread. */
-void sg_tone_play(unsigned tones);
+/* SG_FLOW_TONE_* bits, at a loudness of the settings (spec/device.md 7.8): off makes none; low, normal and high are
+ * levels of the samples (the output's own mixer is not touched). Returns at once; the sound is made on its own
+ * thread. */
+void sg_tone_play(unsigned tones, sg_loudness loudness);
 #endif

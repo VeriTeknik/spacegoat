@@ -1047,7 +1047,11 @@ void sg_app_turn(const sg_raw_input *input) {
     frame.fingerprint = "";
     frame.halt_text = app.fatal_text;
     sg_ui_draw(&frame);
-    if (!app.fatal_said && app.config.tone) app.config.tone(SG_FLOW_TONE_ERROR);
+    if (!app.fatal_said) {
+      /* The stop's sound passes the same gate as the flow's (7.8); a flow that holds no settings gives the defaults. */
+      const sg_loudness loudness = sg_flow_sound(&app.flow, monotonic_ms() / 1000u);
+      if (app.config.tone && loudness != SG_LOUDNESS_OFF) app.config.tone(SG_FLOW_TONE_ERROR, loudness);
+    }
     app.fatal_said = 1;
     snprintf(app.drawn, sizeof app.drawn, "screen halt");
     return;
@@ -1187,8 +1191,12 @@ void sg_app_turn(const sg_raw_input *input) {
     }
   }
 
+  /* None while sound is off: the core holds them back, and they are not made later (spec/device.md 7.8). */
   tones = sg_flow_take_tones(&app.flow);
-  if (tones && app.config.tone) app.config.tone(tones);
+  if (tones && app.config.tone) {
+    const sg_loudness loudness = sg_flow_sound(&app.flow, tick.now_s);
+    if (loudness != SG_LOUDNESS_OFF) app.config.tone(tones, loudness);
+  }
 
   sg_flow_view_get(&app.flow, &tick, &app.view);
   note_presenting();
