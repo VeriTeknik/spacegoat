@@ -111,18 +111,28 @@ static int play(snd_pcm_t *pcm, const note *notes, size_t count, uint64_t until)
   return 0;
 }
 
+/* Silence written after the last note, longer than a period of the output (about 50 ms for the 200 ms asked for)
+ * and than what a rate converter in front of it holds back (44.1 to 48 kHz under `plug`). */
+#define TAIL_FRAMES (RATE / 10)
+
 /* What was written is played out in steps of 5 ms, never in one blocking drain: sound turning off (or every sound's
- * time running out) drops what is left at the next step. A short sound may not have filled the output's start
- * threshold, so the output is started here. */
+ * time running out) drops what is left at the next step. Without a drain, a converter in the output's path would keep
+ * the last milliseconds of the sound when the buffer reads empty and the output is dropped; so 100 ms of silence goes
+ * after the sound first, and only silence is cut. That is the same on every plugin chain, where a drain polled
+ * without blocking is not. Off is looked at first: a short sound that never reached the output's start threshold is
+ * dropped unstarted, not started while sound is off. */
 static void play_out(snd_pcm_t *pcm, uint64_t last) {
+  static const int16_t silence[TAIL_FRAMES];
   const struct timespec step = {0, 5000000};
-  if (snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED) snd_pcm_start(pcm);
-  for (;;) {
-    snd_pcm_sframes_t queued = 0;
-    if (level_now() == 0 || mono_ms() >= last) break;
-    if (snd_pcm_state(pcm) != SND_PCM_STATE_RUNNING) break;
-    if (snd_pcm_delay(pcm, &queued) < 0 || queued <= 0) break;
-    nanosleep(&step, NULL);
+  if (level_now() != 0 && write_all(pcm, silence, TAIL_FRAMES, last) == 0 && level_now() != 0) {
+    if (snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED) snd_pcm_start(pcm);
+    for (;;) {
+      snd_pcm_sframes_t queued = 0;
+      if (level_now() == 0 || mono_ms() >= last) break;
+      if (snd_pcm_state(pcm) != SND_PCM_STATE_RUNNING) break;
+      if (snd_pcm_delay(pcm, &queued) < 0 || queued <= 0) break;
+      nanosleep(&step, NULL);
+    }
   }
   snd_pcm_drop(pcm);
 }

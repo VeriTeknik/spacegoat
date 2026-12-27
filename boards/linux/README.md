@@ -88,7 +88,8 @@ Inputs, on any screen (section 8.1 of the device spec):
   The settings of the hub service (spec/device.md 7.8) hold for every sound, the "stopped" sound included: in the quiet time, or with the sound set off, none is made, and one held back is not made later.
   Low, normal and high are levels of the samples (0.12, 0.35 and 0.70 of full scale; normal is the sound it always had), not the output's mixer.
   The loudness is told to the sound thread as soon as an answer is taken, before anything else of the turn.
-  When sound turns off, a sound still waiting is dropped, and one that plays is cut: the thread writes a hundredth of a second at a time and plays out what it wrote in 5 ms steps, never in one blocking drain, so what is still heard is at most about 15 ms of written sound plus the output's own latency (a few ms on the headphone jack; more on an output with a large buffer of its own, such as a sound server). Another level applies from the next note.
+  When sound turns off, a sound still waiting is dropped, and one that plays is cut: the thread writes a hundredth of a second at a time and plays out what it wrote in 5 ms steps, never in one blocking drain, so what is still heard after it turns off is at most about 50 ms (a write can wait up to one period of the output, about 50 ms) plus the output's own latency (a few ms on the headphone jack; more on an output with a large buffer of its own, such as a sound server).
+  While sound stays on a sound plays whole: 100 ms of silence follows it before the output is closed, so nothing of it is left in a rate converter. Another level applies from the next note.
   The screen ignores `quiet` and `screenOff` (spec/device.md 8.5): the DRM backend can only draw black, and the screen's light stays on, so the screen never goes dark.
 
 ## Cards
