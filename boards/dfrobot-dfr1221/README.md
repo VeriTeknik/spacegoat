@@ -103,6 +103,7 @@ The flow and the screen go on while it is dark.
 The tones (spec/device.md section 7.6) are the CoreS3 board's, note for note (`sg_ui_tone`), as sine waves on the I2S amplifier (`main/tone.c`).
 They play on a task of their own, whose stack is in PSRAM: the loop hands them over and goes on turning.
 They play only while sound is on (spec/device.md 7.8: not in the quiet time, not with `sound` off), the flow's and the board's own (the "stopped" sound) alike, and `low` and `high` scale every note to about a third and twice the normal loudness.
+The loop gives the tone task the loudness every turn: a change reaches the note that plays, and when sound goes off the sets waiting are dropped and the one playing stops at its next chunk (what the DMA buffers hold, at most 45 ms, still goes out).
 The I2S DMA buffers are internal (3 x 240 frames, about 3 KB); the log says at start how much internal memory the driver, the queue and the task took.
 
 ### Memory

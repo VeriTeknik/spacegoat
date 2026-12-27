@@ -56,14 +56,24 @@ static i2s_chan_handle_t tx;
 static QueueHandle_t queue;
 static bool ready;
 static EXT_RAM_BSS_ATTR int16_t chunk[CHUNK * 2];
-/* One set of tones and its loudness, as the loop handed them over: the level travels with the set. */
-typedef struct {
-  unsigned tones;
-  float amplitude;
-} tone_set;
+/* The loudness in force (sg_tone_loudness), written by the loop and read by the tone task before every chunk: a change
+ * reaches what is still to play, and off stops what plays. One aligned word: the write is atomic. */
+static volatile sg_loudness level = SG_LOUDNESS_NORMAL;
 
-/* `ms` milliseconds of `hz` (0: silence), written whole before returning. */
-static void note(unsigned hz, unsigned ms, float amplitude) {
+static float amplitude_of(sg_loudness l) {
+  switch (l) {
+    case SG_LOUDNESS_LOW: return AMPLITUDE_LOW;
+    case SG_LOUDNESS_HIGH: return AMPLITUDE_HIGH;
+    case SG_LOUDNESS_OFF: return 0.0f;
+    case SG_LOUDNESS_NORMAL:
+    default: return AMPLITUDE_NORMAL;
+  }
+}
+
+/* `ms` milliseconds of `hz` (0: silence) at the loudness in force, chunk by chunk. 0 when sound went off: the note is
+ * cut there, and what is left of its set is not played. What the DMA buffers already hold (at most 3 x 240 frames,
+ * 45 ms) still goes out. */
+static int note(unsigned hz, unsigned ms) {
   const unsigned total = RATE * ms / 1000u, ramp = RATE * RAMP_MS / 1000u;
   const float step = 2.0f * 3.14159265f * (float)hz / (float)RATE;
   float phase = 0;
@@ -71,6 +81,9 @@ static void note(unsigned hz, unsigned ms, float amplitude) {
   while (done < total) {
     unsigned n = total - done < CHUNK ? total - done : CHUNK, i;
     size_t written = 0;
+    const sg_loudness now = level;
+    const float amplitude = amplitude_of(now);
+    if (now == SG_LOUDNESS_OFF) return 0;
     for (i = 0; i < n; i++, done++) {
       int16_t v = 0;
       if (hz) {
@@ -83,24 +96,26 @@ static void note(unsigned hz, unsigned ms, float amplitude) {
       }
       chunk[2 * i] = chunk[2 * i + 1] = v;
     }
-    if (i2s_channel_write(tx, chunk, n * 2 * sizeof chunk[0], &written, portMAX_DELAY) != ESP_OK) return;
+    if (i2s_channel_write(tx, chunk, n * 2 * sizeof chunk[0], &written, portMAX_DELAY) != ESP_OK) return 0;
   }
+  return 1;
 }
 
 /* The CoreS3 board's sg_ui_tone, note for note: there a note starts and the next waits, so a wait longer than the note
  * is the note and then a gap. */
-static void play_one(unsigned bit, float a) {
+static int play_one(unsigned bit) {
   int i;
   switch (bit) {
-    case SG_FLOW_TONE_READY: note(880, 120, a); break;
-    case SG_FLOW_TONE_PAIRED: note(1175, 110, a); note(0, 20, a); note(1568, 180, a); break;
-    case SG_FLOW_TONE_ERROR: note(220, 250, a); break;
+    case SG_FLOW_TONE_READY: return note(880, 120);
+    case SG_FLOW_TONE_PAIRED: return note(1175, 110) && note(0, 20) && note(1568, 180);
+    case SG_FLOW_TONE_ERROR: return note(220, 250);
     case SG_FLOW_TONE_CRITICAL:
-      for (i = 0; i < 3; i++) { note(988, 160, a); note(0, 80, a); }
-      break;
-    case SG_FLOW_TONE_RECOVERED: note(784, 120, a); note(0, 20, a); note(1047, 200, a); break;
-    case SG_FLOW_TONE_REMINDER: note(988, 120, a); break;
-    default: break;
+      for (i = 0; i < 3; i++)
+        if (!note(988, 160) || !note(0, 80)) return 0;
+      return 1;
+    case SG_FLOW_TONE_RECOVERED: return note(784, 120) && note(0, 20) && note(1047, 200);
+    case SG_FLOW_TONE_REMINDER: return note(988, 120);
+    default: return 1;
   }
 }
 
@@ -108,16 +123,14 @@ static void tone_task(void *arg) {
   /* The CoreS3 board's order (play_tones in its app_main.c). */
   static const unsigned order[] = {SG_FLOW_TONE_READY, SG_FLOW_TONE_PAIRED, SG_FLOW_TONE_CRITICAL,
                                    SG_FLOW_TONE_RECOVERED, SG_FLOW_TONE_REMINDER, SG_FLOW_TONE_ERROR};
-  tone_set set;
-  unsigned i;
+  unsigned tones, i;
   (void)arg;
   for (;;) {
-    if (xQueueReceive(queue, &set, portMAX_DELAY) != pdTRUE) continue;
+    if (xQueueReceive(queue, &tones, portMAX_DELAY) != pdTRUE) continue;
     for (i = 0; i < sizeof order / sizeof order[0]; i++) {
-      if (!(set.tones & order[i])) continue;
-      play_one(order[i], set.amplitude);
-      /* Two tones of one set are told apart. */
-      note(0, 40, 0);
+      if (!(tones & order[i])) continue;
+      /* Two tones of one set are told apart. Sound gone off: the rest of the set is dropped, never played later. */
+      if (!play_one(order[i]) || !note(0, 40)) break;
     }
     /* After the last write the driver sends zeros by itself (auto_clear): the amplifier stays quiet. */
   }
@@ -151,7 +164,7 @@ void sg_tone_init(void) {
     tx = NULL;
     return;
   }
-  queue = xQueueCreate(QUEUE_LEN, sizeof(tone_set));
+  queue = xQueueCreate(QUEUE_LEN, sizeof(unsigned));
   if (!queue || xTaskCreatePinnedToCoreWithCaps(tone_task, "sg_tone", TASK_STACK, NULL, TASK_PRIORITY, NULL, 1,
                                                  MALLOC_CAP_SPIRAM) != pdPASS) {
     ESP_LOGE(TAG, "no memory for the tone task; no sound");
@@ -165,17 +178,14 @@ void sg_tone_init(void) {
            (unsigned)after, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 }
 
-void sg_tone_play(unsigned tones, sg_loudness loudness) {
-  tone_set set;
-  if (!ready || !tones) return;
-  switch (loudness) {
-    case SG_LOUDNESS_OFF: return; /* sound is off (7.8): not made, now or later */
-    case SG_LOUDNESS_LOW: set.amplitude = AMPLITUDE_LOW; break;
-    case SG_LOUDNESS_HIGH: set.amplitude = AMPLITUDE_HIGH; break;
-    case SG_LOUDNESS_NORMAL:
-    default: set.amplitude = AMPLITUDE_NORMAL; break;
-  }
-  set.tones = tones;
-  if (xQueueSend(queue, &set, 0) != pdTRUE)
+void sg_tone_loudness(sg_loudness loudness) {
+  level = loudness;
+  /* Sound off (7.8): what waits is dropped, never played later; what plays stops at its next chunk (note). */
+  if (loudness == SG_LOUDNESS_OFF && ready) xQueueReset(queue);
+}
+
+void sg_tone_play(unsigned tones) {
+  if (!ready || !tones || level == SG_LOUDNESS_OFF) return;
+  if (xQueueSend(queue, &tones, 0) != pdTRUE)
     ESP_LOGW(TAG, "tones 0x%x dropped: %d sets already wait", tones, QUEUE_LEN);
 }
