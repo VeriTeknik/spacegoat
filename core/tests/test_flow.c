@@ -3324,6 +3324,37 @@ static void test_reminders_run_while_muted(void) {
   CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 100 - 20), 0);
   CHECK_INT(held_for(&r, CRIT, 25), SG_FLOW_TONE_REMINDER);
 
+  /* A reminder that falls due while a request is out: muted from T0, a request starts at T0 + 599 and its answer,
+   * read at T0 + 602, turns sound on. The reminder of T0 + 600 fell while sound was off: it is held back, never made
+   * later, and the first sound is the next reminder at T0 + 1200. */
+  rig_reading(&r, crit_off);
+  sg_flow_take_tones(&r.f);
+  CHECK_INT(held_for(&r, crit_off, SG_STATUS_REMINDER_S - 1), 0);
+  r.f.status.next_at = r.t.now_s;
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  pass(&r, 3);
+  status_answer(&r, 200, CRIT);
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 2 - 5), 0);
+  CHECK_INT(held_for(&r, CRIT, 10), SG_FLOW_TONE_REMINDER);
+
+  /* The mirror: sound on from T0, the reminder of T0 + 600 falls due while a request is out, and the answer read at
+   * T0 + 602 turns the quiet time on. Ruling: the reminder was due under sound that was on, but it was not made
+   * before the answer was read, and from that answer on the settings say no sound at all (7.8: "no sound at all",
+   * "a sound held back is not made later"). So it is not played, now or when sound comes back; the clock runs on and
+   * the next sound is the reminder at T0 + 1200. */
+  rig_reading(&r, CRIT);
+  sg_flow_take_tones(&r.f);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 1), 0);
+  r.f.status.next_at = r.t.now_s;
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  pass(&r, 3);
+  status_answer(&r, 200, with(CRIT, QUIET_SET));
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 2 - 5), 0);
+  CHECK_INT(held_for(&r, CRIT, 10), SG_FLOW_TONE_REMINDER);
+
   /* A count that grows while sound is on sounds at once, before the next reminder. */
   rig_reading(&r, crit_off);
   sg_flow_take_tones(&r.f);
