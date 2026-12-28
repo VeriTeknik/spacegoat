@@ -201,13 +201,52 @@ static int read_update_hint(cursor *c, int64_t *out) {
   return 1;
 }
 
+/* The settings (spec/device.md 7.8): an object holding `sound`, `quiet` and `screenOff` once each and nothing else,
+ * with the values of the table. 1 and `out` set when it is of that shape. Reads a copy of the cursor: whether the
+ * body is a status is decided by skip_value alone, as for any field. */
+static int settings_shape(cursor probe, sg_device_settings *out) {
+  unsigned seen = 0;
+  int more = object_open(&probe);
+  sg_device_settings s;
+  memset(&s, 0, sizeof s);
+  while (more == 1) {
+    const char *key, *word;
+    size_t key_len, word_len;
+    if (!object_key(&probe, &key, &key_len)) return 0;
+    if (is_word(key, key_len, "sound")) {
+      ONCE(1u);
+      if (!raw_string(&probe, &word, &word_len)) return 0;
+      if (is_word(word, word_len, "off")) s.sound = SG_LOUDNESS_OFF;
+      else if (is_word(word, word_len, "low")) s.sound = SG_LOUDNESS_LOW;
+      else if (is_word(word, word_len, "normal")) s.sound = SG_LOUDNESS_NORMAL;
+      else if (is_word(word, word_len, "high")) s.sound = SG_LOUDNESS_HIGH;
+      else return 0;
+    } else if (is_word(key, key_len, "quiet")) {
+      ONCE(2u);
+      if (!read_bool(&probe, &s.quiet)) return 0;
+    } else if (is_word(key, key_len, "screenOff")) {
+      ONCE(4u);
+      if (!read_uint(&probe, &s.screen_off_s)) return 0;
+      if (s.screen_off_s != 0u && s.screen_off_s != 300u && s.screen_off_s != 600u && s.screen_off_s != 1800u) return 0;
+    } else {
+      return 0;
+    }
+    more = object_next(&probe);
+  }
+  if (more != 0 || seen != 7u) return 0;
+  *out = s;
+  return 1;
+}
+
 static int read_v1(const char *body, size_t len, sg_status_body *out) {
   cursor c;
-  unsigned seen = 0, hints = 0;
+  unsigned seen = 0, hints = 0, settings_seen = 0;
+  sg_device_settings settings;
   uint32_t version;
   uint64_t generated;
   int64_t hint = 0;
   int more;
+  memset(&settings, 0, sizeof settings);
   c.p = body;
   c.end = body + len;
   more = object_open(&c);
@@ -241,6 +280,10 @@ static int read_v1(const char *body, size_t len, sg_status_body *out) {
     } else if (is_word(key, key_len, "update")) {
       hints++;
       if (!read_update_hint(&c, &hint)) return 0;
+    } else if (is_word(key, key_len, "settings")) {
+      settings_seen++;
+      if (!settings_shape(c, &settings)) memset(&settings, 0, sizeof settings);
+      if (!skip_value(&c, 1)) return 0;
     } else if (!skip_value(&c, 1)) {
       return 0;
     }
@@ -250,6 +293,8 @@ static int read_v1(const char *body, size_t len, sg_status_body *out) {
   if (!is_pair(out->level, out->label)) return 0;
   out->update_counter = hints == 1 ? hint : 0;
   out->update_malformed = hints > 0 && out->update_counter == 0;
+  /* Twice is not of the shape, whatever each holds: the defaults hold. */
+  if (settings_seen == 1) out->settings = settings;
   /* A critical headline counts at least the services it lists, and at least one. */
   if (out->level == SG_LEVEL_CRITICAL && (out->count == 0 || out->count < out->item_count)) return 0;
   /* Stale monitoring data is never calm: a body that says both is not believed. */

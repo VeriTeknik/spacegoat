@@ -196,6 +196,15 @@ typedef struct {
   uint64_t since_unix;
 } sg_status_item;
 
+/* The device's settings from the hub service (spec/device.md 7.8). All zero is the defaults, which an answer without
+ * the field means: `normal`, not quiet, 0 (a calm screen never darkens by itself). */
+typedef enum { SG_LOUDNESS_NORMAL = 0, SG_LOUDNESS_OFF, SG_LOUDNESS_LOW, SG_LOUDNESS_HIGH } sg_loudness;
+typedef struct {
+  sg_loudness sound;
+  uint8_t quiet;         /* the device's quiet time is on: no sound, and a calm screen darkens 30 s after an input */
+  uint32_t screen_off_s; /* 300, 600 or 1800 seconds a calm screen stays lit outside the quiet time; 0: never dark */
+} sg_device_settings;
+
 typedef struct {
   char company[SG_COMPANY_NAME_POINTS * 4 + 1];
   sg_level level;
@@ -213,6 +222,10 @@ typedef struct {
   /* 1 when an `update` field was there and was skipped (not of that form, or there twice): a hint the device already
    * holds stays as it is, since a malformed field says nothing; 0 when the field was absent or read. */
   uint8_t update_malformed;
+  /* The settings field (spec/device.md 7.8): the defaults (all zero) when it is absent, and when it is not of its
+   * shape (a field missing, repeated or extra, a value of another type or outside its table, `settings` there twice):
+   * such a field is skipped whole and the body is still a status. They live and go with the body (sg_status). */
+  sg_device_settings settings;
 } sg_status_body;
 
 typedef enum {
@@ -538,8 +551,16 @@ void sg_flow_status_returned(sg_flow *f, uint64_t mono_ms);
  * until this call, and SG_FLOW_COMMIT_GUARD_MS after it, a committing button takes no press at all. A board that
  * never calls it gets no committing press: the guard fails closed. Nothing when no screen waits to be presented. */
 void sg_flow_presented(sg_flow *f, uint64_t now_ms);
-/* SG_FLOW_TONE_* bits to play; reading clears them. */
+/* SG_FLOW_TONE_* bits to play; reading clears them. None while sound is off (sg_flow_sound): a sound held back then is
+ * dropped, never made later (spec/device.md 7.8). */
 unsigned sg_flow_take_tones(sg_flow *f);
+/* The settings in force at `now_s` (spec/device.md 7.8): those of the status the device holds, read within its 60
+ * seconds, of a confirmed company; the defaults (all zero) otherwise: before confirmation, once the status is too old,
+ * after a refusal, a newer version, "pair again", a reset or a restart. */
+sg_device_settings sg_flow_settings(const sg_flow *f, uint64_t now_s);
+/* The loudness of every sound the board makes at `now_s`: SG_LOUDNESS_OFF while sound is off (`quiet`, or `sound` off),
+ * else the level of the settings in force (SG_LOUDNESS_NORMAL: the board's own sound). */
+sg_loudness sg_flow_sound(const sg_flow *f, uint64_t now_s);
 const char *sg_flow_code(const sg_flow *f);
 const char *sg_flow_device_id(const sg_flow *f);
 /*
@@ -587,6 +608,43 @@ void sg_flow_cover(sg_flow *f, int covered);
  * that shows a hub view uses this, not sg_flow_shown_until, which is the status's own time: one whose loop waits
  * inside a job takes the hub view down at this moment. */
 uint64_t sg_flow_hub_shown_until(const sg_flow *f);
+
+/* ---- the screen going dark (spec/device.md 8.5) ---- */
+
+/* In the quiet time a calm screen darkens this long after the last input. */
+#define SG_DARK_QUIET_MS 30000u
+
+/* What the rule is judged on; all times on one clock that only runs forward, in milliseconds. */
+typedef struct {
+  int calm;               /* the screen is calm (8.5): the status screen, a fresh calm status, nothing in front of it */
+  int quiet;              /* the settings' `quiet` */
+  uint32_t screen_off_s;  /* the settings' `screenOff`; 0: never, not "at once" */
+  int had_input;          /* an input since the device started; 0: none, and last_input_ms is not read */
+  uint64_t last_input_ms; /* when the last input began; the one that lit a dark screen counts */
+  uint64_t calm_since_ms; /* when the screen last became calm; a new calm answer does not move it */
+  uint64_t now_ms;
+} sg_dark_facts;
+
+/* 1 when the screen is dark (spec/device.md 8.5): calm, and either quiet and more than SG_DARK_QUIET_MS since the last
+ * input (or no input since the start), or not quiet, screen_off_s not 0, and more than screen_off_s seconds since the
+ * later of the last input and calm_since_ms. Strictly more: at exactly the limit the screen is still lit. A time
+ * after now_ms (a clock that went back) counts as no time passed. Pure: the settings can change between two calls
+ * and no count starts again. */
+int sg_dark_due(const sg_dark_facts *f);
+
+/* The same rule with the bookkeeping a board would otherwise keep: when the screen became calm, and the last input.
+ * calm_since moves only when the screen goes from not calm to calm, so views turning, a new calm answer or a change
+ * of settings start no count again. */
+typedef struct {
+  uint8_t calm, had_input;
+  uint64_t calm_since_ms, last_input_ms;
+} sg_dark;
+void sg_dark_init(sg_dark *d);
+/* An input that began at `began_ms`: any touch, key or press the board reads, the one that lights a dark screen
+ * included. An earlier time than one already given does not move the last input back. */
+void sg_dark_input(sg_dark *d, uint64_t began_ms);
+/* Judged again: whether the screen is dark now, for `calm` and the settings in force (sg_flow_settings). */
+int sg_dark_step(sg_dark *d, int calm, const sg_device_settings *settings, uint64_t now_ms);
 
 /* ---- views: what stands on the status screen (spec/device.md, "Views") ---- */
 

@@ -192,7 +192,10 @@ uint64_t sg_status_shown_until(const sg_status *s) { return s->have ? s->last_ok
 int sg_status_reminder_due(sg_status *s, uint64_t now_s) {
   age(s, now_s);
   if (!s->confirmed || !s->have || !s->alert_critical || s->muted || now_s < s->reminder_at) return 0;
-  s->reminder_at = now_s + SG_STATUS_REMINDER_S;
+  /* Every 10 minutes from the alert, counted from when the reminder fell due, not from when it was asked for: a loop
+   * held up for a few seconds does not move the next one. One asked for a whole interval late starts over from now. */
+  s->reminder_at += SG_STATUS_REMINDER_S;
+  if (s->reminder_at <= now_s) s->reminder_at = now_s + SG_STATUS_REMINDER_S;
   return 1;
 }
 

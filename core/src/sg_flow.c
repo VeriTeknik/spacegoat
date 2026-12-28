@@ -11,12 +11,14 @@
 #include "sg/core.h"
 
 static void views_drop(sg_flow *f);
+static void tone(sg_flow *f, unsigned bits, uint64_t now_s);
 
-static void halt(sg_flow *f, sg_reason reason) {
+static void halt(sg_flow *f, sg_reason reason, uint64_t now_s) {
   if (f->halted) return;
+  /* Under the settings that hold as it stops: they go with the status below. */
+  tone(f, SG_FLOW_TONE_ERROR, now_s);
   f->halted = 1;
   f->halt_reason = reason;
-  f->tones |= SG_FLOW_TONE_ERROR;
   /* Nothing of the company is kept behind a screen that never leaves. */
   sg_wipe(&f->status, sizeof f->status);
   sg_wipe(f->shown_company, sizeof f->shown_company);
@@ -33,6 +35,25 @@ static int paired(const sg_flow *f) { return f->enroll.device_id[0] != 0; }
 /* Whether what the status machine holds may still stand on a screen at `now_s`. */
 static int fresh(const sg_flow *f, uint64_t now_s) {
   return f->status_ready && f->status.have && now_s < sg_status_shown_until(&f->status);
+}
+
+/* The settings of the status held (spec/device.md 7.8): only of a confirmed company, and only while that status is
+ * held: within its 60 seconds at `now_s` when `timed`, else as held, aged or not (every sound is raised after the
+ * status was aged, so the two agree wherever a sound is concerned). */
+static sg_device_settings settings_of(const sg_flow *f, uint64_t now_s, int timed) {
+  static const sg_device_settings defaults;
+  if (f->halted || f->finished || !f->status_ready || !f->status.confirmed || !f->status.have) return defaults;
+  if (timed && !fresh(f, now_s)) return defaults;
+  return f->status.body.settings;
+}
+
+/* Sound is on exactly when `quiet` is false and `sound` is not off. */
+static int sound_allowed(const sg_device_settings *s) { return !s->quiet && s->sound != SG_LOUDNESS_OFF; }
+
+/* The one gate of every sound: one held back is dropped, never made later. */
+static void tone(sg_flow *f, unsigned bits, uint64_t now_s) {
+  const sg_device_settings s = settings_of(f, now_s, 1);
+  if (sound_allowed(&s)) f->tones |= bits;
 }
 
 static sg_reason enroll_reason(sg_enroll_view view) {
@@ -331,9 +352,18 @@ static int commits(sg_screen screen, sg_input input) {
 }
 
 unsigned sg_flow_take_tones(sg_flow *f) {
+  const sg_device_settings s = settings_of(f, 0, 0);
   unsigned tones = f->tones;
   f->tones = 0;
-  return tones;
+  /* Raised while sound was on, and sound went off before the board took it: not made, now or later. */
+  return sound_allowed(&s) ? tones : 0;
+}
+
+sg_device_settings sg_flow_settings(const sg_flow *f, uint64_t now_s) { return settings_of(f, now_s, 1); }
+
+sg_loudness sg_flow_sound(const sg_flow *f, uint64_t now_s) {
+  const sg_device_settings s = settings_of(f, now_s, 1);
+  return sound_allowed(&s) ? s.sound : SG_LOUDNESS_OFF;
 }
 
 static void clock_failed(sg_flow *f, uint64_t now_s) {
@@ -441,7 +471,7 @@ static sg_job next_job(sg_flow *f, const sg_flow_tick *t) {
     case SG_ENROLL_NEED_CODE:
       if (!f->random_byte || sg_pairing_code(f->random_byte, f->random_ctx, f->fresh_code) != 0) {
         sg_wipe(f->fresh_code, sizeof f->fresh_code);
-        halt(f, SG_REASON_RNG);
+        halt(f, SG_REASON_RNG, t->now_s);
         return SG_JOB_NONE;
       }
       return give(f, SG_JOB_STORE_CODE);
@@ -465,7 +495,9 @@ sg_job sg_flow_step(sg_flow *f, const sg_flow_tick *t) {
   lapse(f, t);
 
   /* Asked on every step, whether or not a request is out: it also drops what is held once it is too old. */
-  if (f->status_ready && sg_status_reminder_due(&f->status, t->now_s)) f->tones |= SG_FLOW_TONE_REMINDER;
+  /* The reminder clock runs whether or not sound is on: asking counts as the reminder made, heard or not, so the first
+   * sound after sound comes back is the next reminder, never one held back (spec/device.md 7.8). */
+  if (f->status_ready && sg_status_reminder_due(&f->status, t->now_s)) tone(f, SG_FLOW_TONE_REMINDER, t->now_s);
   views_age(f, t);
   if (f->out == SG_JOB_NONE) job = next_job(f, t);
 
@@ -494,11 +526,11 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
     case SG_JOB_STORE_CODE:
       if (!r->ok || sg_enroll_set_code(&f->enroll, f->fresh_code) != 0) {
         sg_wipe(f->fresh_code, sizeof f->fresh_code);
-        halt(f, SG_REASON_STORAGE);
+        halt(f, SG_REASON_STORAGE, t->now_s);
         break;
       }
       sg_wipe(f->fresh_code, sizeof f->fresh_code);
-      f->tones |= SG_FLOW_TONE_READY;
+      tone(f, SG_FLOW_TONE_READY, t->now_s);
       break;
     case SG_JOB_ENROLL: {
       sg_enroll_reply lost = {0};
@@ -519,19 +551,19 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       /* A new pairing is never taken as confirmed, now or after a restart: what storage held goes before the
        * new id is stored, and the id is not stored if that failed. */
       if (!r->ok) {
-        halt(f, SG_REASON_STORAGE);
+        halt(f, SG_REASON_STORAGE, t->now_s);
         break;
       }
       sg_wipe(f->confirmed_id, sizeof f->confirmed_id);
       break;
     case SG_JOB_STORE_DEVICE_ID:
       if (!r->ok) {
-        halt(f, SG_REASON_STORAGE);
+        halt(f, SG_REASON_STORAGE, t->now_s);
         break;
       }
       f->status_ready = 0;
       f->want_erase_code = 1;
-      f->tones |= SG_FLOW_TONE_PAIRED;
+      tone(f, SG_FLOW_TONE_PAIRED, t->now_s);
       break;
     case SG_JOB_ERASE_CODE:
       break;
@@ -541,13 +573,29 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       lost.transport = SG_TRANSPORT_NETWORK;
       if (!f->status_ready) break;
       const uint32_t reads = f->status.reads;
+      {
+        /* A reminder that fell due while the request was out, under settings that held sound off: it was held back,
+         * so it counts as made and is never played later, whatever this answer says; the clock runs on to the next
+         * one (spec/device.md 7.8). Under sound that was on it is left to the next step, which decides it after this
+         * answer: made only if the level is still critical and sound still on. */
+        const sg_device_settings before = settings_of(f, t->now_s, 1);
+        if (!sound_allowed(&before)) (void)sg_status_reminder_due(&f->status, t->now_s);
+      }
       events = sg_status_on_reply(&f->status, r->ok && r->status ? r->status : &lost, t->now_s, t->jitter);
+      /* Under the settings of this very answer: they apply before the sounds it leads to (spec/device.md 7.8). Only
+       * the sound is held back: the flash, the count of alerts and a new screen are as without the settings. */
       if (events & SG_EV_ALERT_CRITICAL) {
-        f->tones |= SG_FLOW_TONE_CRITICAL;
+        tone(f, SG_FLOW_TONE_CRITICAL, t->now_s);
         f->flash_until_s = t->now_s + SG_FLOW_FLASH_S;
         f->alerts++;
       }
-      if (events & SG_EV_ALERT_RECOVERED) f->tones |= SG_FLOW_TONE_RECOVERED;
+      if (events & SG_EV_ALERT_RECOVERED) tone(f, SG_FLOW_TONE_RECOVERED, t->now_s);
+      {
+        /* An answer that turns sound off drops what the board has not taken yet: an answer after it that turns sound
+         * on again must not bring it back. */
+        const sg_device_settings held = settings_of(f, t->now_s, 1);
+        if (!sound_allowed(&held)) f->tones = 0;
+      }
       /* A new or grown critical alert makes the status screen new at once: an input ending in this turn, before the
        * alert is drawn, answers nothing (it would silence an alert nobody has seen, or open a menu over it). Not while
        * the reset question stands: it is still the screen on the glass, and its "cancel" is taken; an alert that
@@ -570,7 +618,7 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
     }
     case SG_JOB_STORE_CONFIRMED:
       if (!r->ok) {
-        halt(f, SG_REASON_STORAGE);
+        halt(f, SG_REASON_STORAGE, t->now_s);
         break;
       }
       memcpy(f->confirmed_id, f->enroll.device_id, sizeof f->confirmed_id);
@@ -586,7 +634,7 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
       break;
     case SG_JOB_ERASE_PAIRING:
       if (!r->ok) {
-        halt(f, SG_REASON_STORAGE);
+        halt(f, SG_REASON_STORAGE, t->now_s);
         break;
       }
       /* Pair again, by the person's hand: the key stays, the pairing goes. */
@@ -603,7 +651,7 @@ void sg_flow_done(sg_flow *f, sg_job job, const sg_flow_result *r, const sg_flow
     case SG_JOB_WIPE_ALL:
       if (!r->ok) {
         /* "Erased" is said only when it was. */
-        halt(f, SG_REASON_STORAGE);
+        halt(f, SG_REASON_STORAGE, t->now_s);
         break;
       }
       sg_wipe(&f->status, sizeof f->status);

@@ -3105,6 +3105,299 @@ static void test_status_path_unchanged_by_views(void) {
   CHECK(screens > 10);
 }
 
+/* ---- settings from the hub service (spec/device.md 7.8) ---- */
+
+#define QUIET_SET ",\"settings\":{\"sound\":\"normal\",\"quiet\":true,\"screenOff\":0}"
+#define OFF_SET ",\"settings\":{\"sound\":\"off\",\"quiet\":false,\"screenOff\":0}"
+#define LOW_SET ",\"settings\":{\"sound\":\"low\",\"quiet\":false,\"screenOff\":600}"
+
+/* `body` with the settings field `field` added at its end. Four buffers in turn: a test may hold that many at once. */
+static const char *with(const char *body, const char *field) {
+  static char bufs[4][2048];
+  static unsigned next;
+  char *b = bufs[next++ % 4u];
+  size_t n = strlen(body);
+  memcpy(b, body, n - 1);
+  b[n - 1] = 0;
+  strcat(b, field);
+  strcat(b, "}");
+  return b;
+}
+static int settings_default(const rig *r) {
+  sg_device_settings s = sg_flow_settings(&r->f, r->t.now_s);
+  return s.sound == SG_LOUDNESS_NORMAL && !s.quiet && s.screen_off_s == 0 && sg_flow_sound(&r->f, r->t.now_s) == SG_LOUDNESS_NORMAL;
+}
+/* The next status read, at once, answered with `body`; then a turn. */
+static void read_now(rig *r, const char *body) {
+  r->f.status.next_at = r->t.now_s;
+  CHECK_INT(step(r), SG_JOB_STATUS);
+  status_answer(r, 200, body);
+  step(r);
+}
+/* Keeps the status `body` read for `seconds`; returns the tones heard. */
+static unsigned held_for(rig *r, const char *body, unsigned seconds) {
+  unsigned heard = 0, i;
+  for (i = 0; i < seconds; i++) {
+    sg_job job = step(r);
+    if (job == SG_JOB_STATUS) status_answer(r, 200, body);
+    heard |= sg_flow_take_tones(&r->f);
+    pass(r, 1);
+  }
+  return heard;
+}
+
+static void test_settings_live_with_the_status(void) {
+  rig r;
+  sg_device_settings s;
+  /* Read with the status, and given to the board. */
+  rig_reading(&r, with(CALM, LOW_SET));
+  s = sg_flow_settings(&r.f, r.t.now_s);
+  CHECK_INT(s.sound, SG_LOUDNESS_LOW);
+  CHECK_INT(s.quiet, 0);
+  CHECK_INT(s.screen_off_s, 600);
+  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_LOUDNESS_LOW);
+  /* An answer without the field means the defaults. */
+  read_now(&r, CALM);
+  CHECK(settings_default(&r));
+  read_now(&r, with(CALM, QUIET_SET));
+  CHECK_INT(sg_flow_settings(&r.f, r.t.now_s).quiet, 1);
+  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_LOUDNESS_OFF);
+  /* A field not of its shape is the defaults too, not the settings held before. */
+  read_now(&r, with(CALM, ",\"settings\":{\"sound\":\"low\",\"quiet\":true}"));
+  CHECK(settings_default(&r));
+
+  /* They go when the status is older than its 60 seconds, without a step in between. */
+  rig_reading(&r, with(CALM, QUIET_SET));
+  r.t.now_s += SG_STATUS_STALE_S - 1;
+  CHECK_INT(sg_flow_settings(&r.f, r.t.now_s).quiet, 1);
+  r.t.now_s += 1;
+  CHECK(settings_default(&r));
+  step(&r);
+  CHECK_INT(view(&r).screen, SG_SCREEN_OFFLINE);
+  CHECK(settings_default(&r));
+
+  /* After a refusal. */
+  rig_reading(&r, with(CALM, QUIET_SET));
+  refuse(&r);
+  CHECK_INT(view(&r).screen, SG_SCREEN_REFUSED);
+  CHECK(settings_default(&r));
+  /* After "pair again". */
+  CHECK_INT(press(&r, SG_IN_PRIMARY), SG_JOB_ERASE_PAIRING);
+  done_ok(&r, SG_JOB_ERASE_PAIRING, 1);
+  CHECK(settings_default(&r));
+
+  /* After a newer version. */
+  rig_reading(&r, with(CALM, QUIET_SET));
+  read_now(&r, V2);
+  CHECK_INT(view(&r).screen, SG_SCREEN_UPDATE_NEEDED);
+  CHECK(settings_default(&r));
+
+  /* After a reset. */
+  rig_reading(&r, with(CALM, QUIET_SET));
+  press(&r, SG_IN_HOLD);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_WIPE_ALL);
+  done_ok(&r, SG_JOB_WIPE_ALL, 1);
+  CHECK(settings_default(&r));
+
+  /* After a restart: nothing of them is stored, so a new flow has the defaults until it reads a status. */
+  rig_init(&r, NULL, ID, ID, 1);
+  step(&r);
+  CHECK(settings_default(&r));
+
+  /* Before the company is confirmed they are ignored, and the name is all that is kept of the answer. */
+  rig_init(&r, NULL, ID, NULL, 1);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, with(CRIT, QUIET_SET));
+  step(&r);
+  CHECK_INT(view(&r).screen, SG_SCREEN_CONFIRM);
+  CHECK(settings_default(&r));
+  CHECK_INT(r.f.status.body.settings.quiet, 0);
+  /* Confirmed: the next answer's settings hold, and decide its sound. */
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_STORE_CONFIRMED);
+  done_ok(&r, SG_JOB_STORE_CONFIRMED, 1);
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  status_answer(&r, 200, with(CRIT, QUIET_SET));
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  CHECK_INT(sg_flow_settings(&r.f, r.t.now_s).quiet, 1);
+
+  /* Equal revisions with other settings are the same screen: only the settings move. */
+  rig_reading(&r, CALM);
+  read_now(&r, with(CALM, LOW_SET));
+  CHECK_INT(view(&r).screen, SG_SCREEN_STATUS);
+  CHECK_STR(view(&r).status->revision, "0000000000000001");
+  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_LOUDNESS_LOW);
+}
+
+static void test_sound_gate(void) {
+  rig r;
+  sg_flow_view v;
+  uint32_t alerts;
+  /* Sound is on exactly when quiet is false and sound is not off; the level is given as it is. */
+  rig_reading(&r, with(CALM, ",\"settings\":{\"sound\":\"high\",\"quiet\":false,\"screenOff\":0}"));
+  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_LOUDNESS_HIGH);
+  read_now(&r, with(CALM, ",\"settings\":{\"sound\":\"high\",\"quiet\":true,\"screenOff\":0}"));
+  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_LOUDNESS_OFF);
+  read_now(&r, with(CALM, OFF_SET));
+  CHECK_INT(sg_flow_sound(&r.f, r.t.now_s), SG_LOUDNESS_OFF);
+
+  /* An answer that turns critical while sound is off makes no sound. Only the sound is held back: the frame flashes,
+   * the alert counts and the status screen is new as ever. */
+  rig_reading(&r, CALM);
+  alerts = view(&r).alerts;
+  read_now(&r, with(CRIT, OFF_SET));
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  r.t.mono_ms = 0;
+  v = view(&r);
+  CHECK_INT(v.flash_on, 1);
+  CHECK_INT(v.alerts, alerts + 1u);
+  /* A count that grows while quiet sounds neither. */
+  read_now(&r, with(CRIT_THREE, QUIET_SET));
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  CHECK_INT(view(&r).alerts, alerts + 2u);
+  /* Recovery under the quiet time is silent too. */
+  read_now(&r, with(CALM, QUIET_SET));
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+
+  /* One that turns critical and turns sound on makes the sound: the settings apply before the sound. */
+  rig_reading(&r, with(CALM, QUIET_SET));
+  read_now(&r, CRIT);
+  CHECK_INT(sg_flow_take_tones(&r.f), SG_FLOW_TONE_CRITICAL);
+  /* One that turns critical and turns sound off makes none. */
+  rig_reading(&r, CALM);
+  read_now(&r, with(CRIT, QUIET_SET));
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+
+  /* A sound raised while sound was on and not yet taken when an answer turns it off is not made, then or later. */
+  rig_reading(&r, CALM);
+  read_now(&r, CRIT);
+  read_now(&r, with(CRIT, OFF_SET));
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  read_now(&r, CRIT);
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+
+  /* Nor when sound is off for one answer only and on again at the next, the board having taken nothing between. */
+  rig_reading(&r, CALM);
+  read_now(&r, CRIT);
+  read_now(&r, with(CRIT, QUIET_SET));
+  read_now(&r, CRIT);
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+
+  /* Nor one that fell while sound was off, when an answer turns it on before the board takes its sounds. */
+  rig_reading(&r, CALM);
+  read_now(&r, with(CRIT, OFF_SET));
+  read_now(&r, CRIT);
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+
+  /* The stop sound of 8.4 is held back under the quiet time too. */
+  rig_reading(&r, with(CALM, QUIET_SET));
+  press(&r, SG_IN_HOLD);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_WIPE_ALL);
+  done_ok(&r, SG_JOB_WIPE_ALL, 0);
+  CHECK_INT(view(&r).screen, SG_SCREEN_HALT);
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  /* And made without settings. */
+  rig_reading(&r, CALM);
+  press(&r, SG_IN_HOLD);
+  CHECK_INT(press(&r, SG_IN_SECONDARY), SG_JOB_WIPE_ALL);
+  done_ok(&r, SG_JOB_WIPE_ALL, 0);
+  CHECK_INT(sg_flow_take_tones(&r.f), SG_FLOW_TONE_ERROR);
+}
+
+static void test_reminders_run_while_muted(void) {
+  rig r;
+  const char *crit_off = with(CRIT, OFF_SET);
+  /* Critical at T0 with sound off: no sound, and the reminder clock starts as ever. */
+  rig_reading(&r, crit_off);
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  CHECK_INT(held_for(&r, crit_off, 300), 0);
+  /* Sound comes back at T0 + 300, the count as it was: nothing at once; the first sound is the next reminder, at
+   * T0 + 600, not one held back and not one 10 minutes from now. */
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 300), 0); /* T0 + 300 to T0 + 599 */
+  CHECK_INT(held_for(&r, CRIT, 1), SG_FLOW_TONE_REMINDER);       /* T0 + 600 */
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 1), 0);
+  CHECK_INT(held_for(&r, CRIT, 1), SG_FLOW_TONE_REMINDER);       /* T0 + 1200 */
+
+  /* A reminder that fell while sound was off is dropped, not made when sound comes back. */
+  rig_reading(&r, crit_off);
+  sg_flow_take_tones(&r.f);
+  CHECK_INT(held_for(&r, crit_off, SG_STATUS_REMINDER_S + 100), 0);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 100), 0); /* T0 + 700 to T0 + 1199 */
+  CHECK_INT(held_for(&r, CRIT, 1), SG_FLOW_TONE_REMINDER);       /* T0 + 1200 */
+
+  /* A reminder that falls due while a request is out: muted from T0, a request starts at T0 + 599 and its answer,
+   * read at T0 + 602, turns sound on. The reminder of T0 + 600 fell while sound was off: it is held back, never made
+   * later, and the first sound is the next reminder, at T0 + 1200 (the clock counts from when a reminder fell due). */
+  rig_reading(&r, crit_off);
+  sg_flow_take_tones(&r.f);
+  CHECK_INT(held_for(&r, crit_off, SG_STATUS_REMINDER_S - 1), 0);
+  r.f.status.next_at = r.t.now_s;
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  pass(&r, 3);
+  status_answer(&r, 200, CRIT);
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 2), 0); /* T0 + 602 to T0 + 1199 */
+  CHECK_INT(held_for(&r, CRIT, 1), SG_FLOW_TONE_REMINDER);   /* T0 + 1200 */
+
+  /* The mirror: sound on from T0, the reminder of T0 + 600 falls due while a request is out, and the answer read at
+   * T0 + 602 turns the quiet time on. Ruling: the reminder was not made before the answer was read, and the settings
+   * of an answer apply before what follows it; from that answer on they say no sound at all (7.8). So it is not
+   * played, now or when sound comes back; the clock runs on and the next sound is the reminder at T0 + 1200. */
+  rig_reading(&r, CRIT);
+  sg_flow_take_tones(&r.f);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 1), 0);
+  r.f.status.next_at = r.t.now_s;
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  pass(&r, 3);
+  status_answer(&r, 200, with(CRIT, QUIET_SET));
+  CHECK_INT(sg_flow_take_tones(&r.f), 0);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 2), 0);
+  CHECK_INT(held_for(&r, CRIT, 1), SG_FLOW_TONE_REMINDER);
+
+  /* Sound on, the reminder of T0 + 600 due while a request is out, and the answer read at T0 + 602 says calm: the
+   * recovery sounds, and no critical reminder after it. */
+  rig_reading(&r, CRIT);
+  sg_flow_take_tones(&r.f);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 1), 0);
+  r.f.status.next_at = r.t.now_s;
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  pass(&r, 3);
+  status_answer(&r, 200, CALM);
+  CHECK_INT(held_for(&r, CALM, SG_STATUS_REMINDER_S + 10), SG_FLOW_TONE_RECOVERED);
+  /* The same answer `unknown`: no sound at all, neither recovery nor reminder. */
+  rig_reading(&r, CRIT);
+  sg_flow_take_tones(&r.f);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S - 1), 0);
+  r.f.status.next_at = r.t.now_s;
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  pass(&r, 3);
+  status_answer(&r, 200, STALE);
+  CHECK_INT(held_for(&r, STALE, SG_STATUS_REMINDER_S + 10), 0);
+  /* Muted before, and the answer says calm: the held-back reminder stays held back; the recovery sounds. */
+  rig_reading(&r, crit_off);
+  sg_flow_take_tones(&r.f);
+  CHECK_INT(held_for(&r, crit_off, SG_STATUS_REMINDER_S - 1), 0);
+  r.f.status.next_at = r.t.now_s;
+  CHECK_INT(step(&r), SG_JOB_STATUS);
+  pass(&r, 3);
+  status_answer(&r, 200, CALM);
+  CHECK_INT(held_for(&r, CALM, SG_STATUS_REMINDER_S + 10), SG_FLOW_TONE_RECOVERED);
+
+  /* A count that grows while sound is on sounds at once, before the next reminder. */
+  rig_reading(&r, crit_off);
+  sg_flow_take_tones(&r.f);
+  CHECK_INT(held_for(&r, crit_off, 100), 0);
+  CHECK_INT(held_for(&r, CRIT, 100), 0);
+  CHECK_INT(held_for(&r, CRIT_THREE, 16), SG_FLOW_TONE_CRITICAL);
+
+  /* Reminders a touch silenced stay silent when sound comes back. */
+  rig_reading(&r, CRIT);
+  sg_flow_take_tones(&r.f);
+  CHECK_INT(press(&r, SG_IN_TAP), SG_JOB_NONE);
+  CHECK_INT(held_for(&r, crit_off, 100), 0);
+  CHECK_INT(held_for(&r, CRIT, SG_STATUS_REMINDER_S * 2), 0);
+}
+
 void test_flow(void) {
   test_unpaired_without_network();
   test_code_is_stored_first();
@@ -3170,6 +3463,9 @@ void test_flow(void) {
   test_erase_pairing_that_failed_halts();
   test_tones_flash_and_turns();
   test_reminder_and_mute();
+  test_settings_live_with_the_status();
+  test_sound_gate();
+  test_reminders_run_while_muted();
   test_erased_means_nothing_is_left();
   test_only_a_tap_silences();
   test_clock_wait_on_a_paired_device();

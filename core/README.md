@@ -13,6 +13,8 @@ That is what lets all of it run on a host, against the vectors published in [`sp
 | `sg_identity_from_seed`, `sg_sign_request` | The device key and the request signature |
 | `sg_pairing_code`, `sg_fingerprint` | The code a device shows and the fingerprint of its key |
 | `sg_enroll_*` | Asking to be paired: when to ask, what each answer means, what the screen should say |
+| `sg_flow_settings`, `sg_flow_sound` | The settings of [`spec/device.md`](../spec/device.md) 7.8, read with the status and gone with it; every sound of the flow passes one gate, and a sound held back is never made later |
+| `sg_dark_due`, `sg_dark_*` | When a calm screen goes dark (section 8.5): one rule for every board that can turn its screen's light off; `screenOff` 0 is never |
 | `sg_release_check`, `sg_release_artifact_ok`, `sg_release_key_set` | The release check of [`spec/update.md`](../spec/update.md): a release envelope judged as its section 4 says, the downloaded file after `ok`, and an embedded key built from its text (a text that does not decode keeps its id and is `bad_signature`) |
 
 Everything is declared in [`include/sg/core.h`](include/sg/core.h), the release check in [`include/sg/release.h`](include/sg/release.h).
