@@ -1219,9 +1219,12 @@ void sg_app_turn(const sg_raw_input *input) {
     sg_loudness loudness = sg_flow_sound(&app.flow, tick.now_s);
     tones = sg_flow_take_tones(&app.flow);
     if (app.view.screen == SG_SCREEN_HALT && !app.sound_halted) {
-      /* The halt's own sound plays; with none, sound stays as the turn began, off included. */
-      loudness = tones ? (turn_loudness != SG_LOUDNESS_OFF ? turn_loudness : SG_LOUDNESS_NORMAL) : turn_loudness;
-      if (app.config.loudness) app.config.loudness(loudness);
+      /* The halt's own sound plays; with none, the sound thread keeps the loudness last told to it (an answer of this
+       * very turn that turned sound off included): nothing is told. */
+      if (tones) {
+        loudness = turn_loudness != SG_LOUDNESS_OFF ? turn_loudness : SG_LOUDNESS_NORMAL;
+        if (app.config.loudness) app.config.loudness(loudness);
+      }
       app.sound_halted = 1;
     } else {
       tell_loudness();
