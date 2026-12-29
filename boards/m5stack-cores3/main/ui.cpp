@@ -88,6 +88,22 @@ struct {
 sg_status view_status;
 sg_view status_view;
 
+/* The backlight of a lit screen; 0 is a dark one (spec/device.md 8.5). */
+const uint8_t LIT_BRIGHTNESS = 160;
+bool lit = false;
+
+/* The speaker's volume for a loudness of the settings (spec/device.md 7.8). `normal` is the board's sound as it always
+ * was; `low` a third of it and `high` twice it, as on the DFR1221 (its tone.c). */
+uint8_t volume_of(sg_loudness loudness) {
+  switch (loudness) {
+    case SG_LOUDNESS_LOW: return 30;
+    case SG_LOUDNESS_HIGH: return 180;
+    case SG_LOUDNESS_OFF: return 0;
+    case SG_LOUDNESS_NORMAL:
+    default: return 90;
+  }
+}
+
 void clear() {
   pairing_drawn = false;
   status_drawn = false;
@@ -376,8 +392,9 @@ extern "C" void sg_ui_init(bool dev, sg_lang l) {
   M5.begin(cfg);
   dev_mode = dev;
   lang = l;
-  M5.Display.setBrightness(160);
-  M5.Speaker.setVolume(90);
+  M5.Display.setBrightness(LIT_BRIGHTNESS);
+  lit = true;
+  M5.Speaker.setVolume(volume_of(SG_LOUDNESS_NORMAL));
   M5.Touch.setHoldThresh(5000);
   clear();
 }
@@ -458,7 +475,23 @@ extern "C" void sg_ui_pairing(const char *code, const char *fingerprint, int32_t
   }
 }
 
-extern "C" void sg_ui_tone(sg_sound tone) {
+extern "C" void sg_ui_light(bool on) {
+  if (on == lit) return;
+  M5.Display.setBrightness(on ? LIT_BRIGHTNESS : 0);
+  lit = on;
+}
+
+extern "C" void sg_ui_forget(void) {
+  status_drawn = false;
+  status_flash = -1;
+  pairing_drawn = false;
+  face_drawn.valid = false;
+}
+
+extern "C" void sg_ui_tone(sg_sound tone, sg_loudness loudness) {
+  /* Sound is off (the quiet time, or `sound` off): this sound is not made, now or later. */
+  if (loudness == SG_LOUDNESS_OFF) return;
+  M5.Speaker.setVolume(volume_of(loudness));
   switch (tone) {
     case SG_SOUND_READY: M5.Speaker.tone(880, 120); break;
     case SG_SOUND_PAIRED: M5.Speaker.tone(1175, 110); vTaskDelay(pdMS_TO_TICKS(130)); M5.Speaker.tone(1568, 180); break;
@@ -673,15 +706,35 @@ extern "C" void sg_ui_drop_held_touch(void) { held_over = true; }
 static int64_t began_us = 0;
 static bool began_seen = false;
 static uint64_t last_down_ms = 0;
+/* A press that began and was not taken yet by sg_ui_take_press, and whether a finger was down at the last poll. */
+static bool press_new = false, finger_down = false;
+static uint64_t press_ms = 0;
 
 extern "C" uint64_t sg_ui_last_down_ms(void) { return last_down_ms; }
+
+extern "C" bool sg_ui_take_press(uint64_t *began_ms) {
+  if (!press_new) return false;
+  press_new = false;
+  if (began_ms) *began_ms = press_ms;
+  return true;
+}
+
+extern "C" bool sg_ui_finger_down(void) { return finger_down; }
+
+/* A press began at `us` (an input of spec/device.md 8.5, whatever it answers). */
+static void note_press(int64_t us) {
+  press_new = true;
+  press_ms = (uint64_t)(us / 1000);
+}
 
 extern "C" sg_touch sg_ui_poll(void) {
   M5.update();
   auto t = M5.Touch.getDetail();
+  finger_down = t.isPressed();
   if (t.wasPressed()) {
     began_us = esp_timer_get_time();
     began_seen = true;
+    note_press(began_us);
   }
   if (held_over) {
     /* Its release (a click) or its five seconds (a hold) answer a screen that is not there any more. */
@@ -689,6 +742,7 @@ extern "C" sg_touch sg_ui_poll(void) {
     began_seen = false;
     return SG_TOUCH_NONE;
   }
+  if ((t.wasHold() || t.wasClicked()) && !began_seen) note_press(esp_timer_get_time());
   if (t.wasHold()) {
     /* As for a click: a beginning this loop did not see is taken as now. */
     last_down_ms = (uint64_t)((began_seen ? began_us : esp_timer_get_time()) / 1000);

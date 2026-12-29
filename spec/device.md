@@ -498,7 +498,7 @@ What each board can do today:
 
 | Board | Turning the screen's light off | Does |
 |---|---|---|
-| M5Stack CoreS3 | Yes: the backlight is set through M5Unified (`M5.Display.setBrightness`, `boards/m5stack-cores3/main/ui.cpp`) | Darkens once its software implements this section; until then it never darkens |
+| M5Stack CoreS3 | Yes: the backlight is set through M5Unified (`M5.Display.setBrightness`, `boards/m5stack-cores3/main/ui.cpp`) | Darkens by this section, under the settings (7.8): never by default (`main/screen_light.h` over the core's `sg_dark`) |
 | Linux, HDMI screen | No: the DRM backend can only draw black (`sg_backend_drm_blank`), the signal and the screen's light stay on | Ignores `quiet` and `screenOff` for the screen |
 | Linux, SPI screen | No backend for an SPI screen exists | |
 | DFRobot DFR1221 | Yes: the backlight is switched off (`boards/dfrobot-dfr1221/main/app_main.c`, the step in `main/sleep_rule.c`) | Darkens by this section, under the settings (7.8): never by default (`main/sleep_rule.c` over the core's `sg_dark`) |

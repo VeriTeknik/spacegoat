@@ -19,7 +19,16 @@ void sg_ui_message(sg_text title, sg_text body);
 /* The pairing screen: the code in two groups of four, the whole fingerprint, the time left (-1: unknown), and a
  * status line (SG_T_COUNT: none). Nothing here is ever printed to the console. */
 void sg_ui_pairing(const char *code, const char *fingerprint, int32_t remaining_s, sg_text status);
-void sg_ui_tone(sg_sound tone);
+/* A sound, at `loudness` (spec/device.md 7.8): SG_LOUDNESS_OFF makes none, the others set the speaker's volume first
+ * (low 30, normal 90, high 180 of M5Unified's 0..255). Every sound of the board passes the gate this way: the flow's
+ * (sg_flow_take_tones) and the board's own, with the loudness sg_flow_sound gives. */
+void sg_ui_tone(sg_sound tone, sg_loudness loudness);
+/* The screen's light (spec/device.md 8.5): on is the backlight at 160, off is 0 and the picture is not seen. Changes
+ * the backlight only when it is not already so. Draw the frame of a lit screen before turning the light on. */
+void sg_ui_light(bool on);
+/* What is on the glass is not what the status and pairing screens last drew (the screen was dark): their next call
+ * draws them whole. */
+void sg_ui_forget(void);
 /* SG_TOUCH_TAP: a tap that is on no button. */
 typedef enum { SG_TOUCH_NONE, SG_TOUCH_HOLD, SG_TOUCH_PRIMARY, SG_TOUCH_SECONDARY, SG_TOUCH_TAP } sg_touch;
 /* The setup network screen: its name and password as text and as a QR code a phone can scan, and the reset button
@@ -51,6 +60,12 @@ uint64_t sg_ui_last_down_ms(void);
 /* What is on the glass was replaced under a finger that may still be on it: whatever that finger does (its release,
  * its hold) is not taken; sg_ui_poll returns nothing until the panel reports no finger at all. */
 void sg_ui_drop_held_touch(void);
+/* Whether a press began since the last call, and when, in milliseconds on esp_timer's clock: every touch, also one
+ * sg_ui_poll drops or that answers nothing, and one whose beginning the loop did not see (taken as when it was first
+ * seen). An input of spec/device.md 8.5. */
+bool sg_ui_take_press(uint64_t *began_ms);
+/* Whether a finger was on the glass at the last sg_ui_poll. */
+bool sg_ui_finger_down(void);
 #ifdef __cplusplus
 }
 #endif

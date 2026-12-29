@@ -34,7 +34,9 @@ static void on_click(lv_event_t *e) {
   pending.y = p.y;
 }
 
-static void tone(unsigned tones) { fprintf(stderr, "sg: tone bits %u\n", tones); }
+static void tone(unsigned tones, sg_loudness loudness) {
+  fprintf(stderr, "sg: tone bits %u, loudness %d\n", tones, (int)loudness);
+}
 
 int main(int argc, char **argv) {
   sg_app_config config;

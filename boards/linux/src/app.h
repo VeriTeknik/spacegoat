@@ -28,7 +28,12 @@ typedef struct {
   char views[SG_ROTATION_LINE_MAX + 1];
   int have_views;
   int dev_mode;
-  void (*tone)(unsigned tones); /* SG_FLOW_TONE_* bits; may be NULL */
+  /* SG_FLOW_TONE_* bits, at a loudness of the settings (spec/device.md 7.8); may be NULL. Never called while sound is
+   * off: every sound passes the core's gate (sg_flow_take_tones, sg_flow_sound) first. */
+  void (*tone)(unsigned tones, sg_loudness loudness);
+  /* The loudness in force, said on every turn: a backend that still holds or plays a sound drops it when it is off,
+   * and plays what is left at another level (7.8). May be NULL. */
+  void (*loudness)(sg_loudness loudness);
 } sg_app_config;
 
 /* After the display exists (sg_ui_create). Never fails: what cannot start is said on the screen. */

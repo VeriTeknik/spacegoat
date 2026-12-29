@@ -153,6 +153,13 @@ jobs:
           set -eu
           cc -Wall -Wextra -Werror -I main -I ../common -I ../../core/include tests/touch_pick_test.c -o /tmp/touch_pick_test
           /tmp/touch_pick_test
+      - name: The screen goes dark by the core's rule, never by default, and a touch on a dark screen only lights it
+        working-directory: boards/m5stack-cores3
+        shell: bash
+        run: |
+          set -eu
+          cc -Wall -Wextra -Werror -fsanitize=address,undefined -I main -I ../../core/include tests/screen_light_test.c ../../core/src/sg_dark.c -o /tmp/screen_light_test
+          /tmp/screen_light_test
       - name: Storage erases an unreadable partition and on reset, and a build that keeps NVS never does
         working-directory: boards/esp-common/sg_esp
         shell: bash

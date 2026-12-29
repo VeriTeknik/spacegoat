@@ -143,6 +143,7 @@ int main(int argc, char **argv) {
 
   memset(&config, 0, sizeof config);
   config.tone = sg_tone_play;
+  config.loudness = sg_tone_loudness;
   /* A missing or wrong configuration leaves the address empty: the program still starts, and says so on its
    * screen, where the person who set it up is looking. */
   {
