@@ -60,8 +60,6 @@ static const char *TAG = "sg";
 #define FLICK_QUICK_PX 8
 /* How long the setup network waits for a saved network, says how a session ended and waits for a late views call:
  * turn_rule.h. */
-/* The screen goes dark after this long with nothing to say and nobody touching it (design 6a; Maylo's 10 minutes). */
-#define SLEEP_AFTER_MS (10u * 60u * 1000u)
 /* How long the boot screen stands (Maylo's splash). */
 #define BOOT_MS 950u
 
@@ -105,6 +103,7 @@ static struct {
   bool backlight_off;
   /* The turn's one sleep decision (sleep_decide): taken once per turn, by the turn or after it, never twice. */
   bool sleep_decided, dark_now;
+  uint64_t turn_ms; /* the turn's clock (tick.mono_ms): the view and the sleep decision are read at the same moment */
   char screen_key[SG_VIEW_ID_MAX + 16 + SG_COMPANY_NAME_POINTS * 4 + 32];
 } app;
 
@@ -510,7 +509,10 @@ static int draw_views(const sg_flow_tick *tick, bool setup_on, int turn) {
  * once (spec/device.md 8.4), whichever way it stopped. Nothing of the setup network or the views stays in memory. */
 static void draw_halt(sg_ui_frame *frame) {
   if (!app.fatal_said) {
+    /* Said once, even when held back: a sound not made while sound is off is never made later (7.8). */
     app.fatal_said = true;
+    /* The board's own sound, under the loudness the last turn gave (sg_tone_loudness): nothing while quiet or with
+     * `sound` off (spec/device.md 7.8); before any settings, the defaults. */
     sg_tone_play(SG_FLOW_TONE_ERROR);
   }
   sg_wipe(app.setup.password, sizeof app.setup.password);
@@ -533,8 +535,9 @@ static int sleep_decide(void);
 
 static void turn(const sg_raw_input *input) {
   sg_ui_frame frame;
-  /* A new turn: its sleep decision is still to be taken (sleep_decide). */
+  /* A new turn: its sleep decision is still to be taken (sleep_decide), at the turn's clock (set again from the tick). */
   app.sleep_decided = false;
+  app.turn_ms = mono_ms();
   sg_flow_tick tick;
   sg_job job;
   bool setup_on, setup_seen, did = input->kind != SG_RAW_NONE;
@@ -552,6 +555,10 @@ static void turn(const sg_raw_input *input) {
   }
 
   fill_tick(&tick);
+  /* The turn's one clock: the view, the settings and the sleep decision are all read at it (sleep_decide). */
+  app.turn_ms = tick.mono_ms;
+  /* The loudness before anything this turn leads to: off stops a sound that plays (sg_tone_loudness). */
+  if (!app.flow.halted) sg_tone_loudness(sg_flow_sound(&app.flow, tick.now_s));
   /* When the press began, on the same clock (the press reading is timed with mono_ms): a committing button takes
    * none that began within its guard (spec/device.md 8.1). */
   if (did) tick.input_down_ms = input->down_ms;
@@ -644,7 +651,11 @@ static void turn(const sg_raw_input *input) {
   /* While the setup network has the screen the flow stands still: no request leaves, no job is done. */
   job = setup_on ? SG_JOB_NONE : sg_flow_step(&app.flow, &tick);
   do_job(job);
-  /* Played on the tone task: the loop does not wait for them. */
+  /* The loudness of this turn's status, after the step (an answer's settings apply before its sounds, 7.8). A step that
+   * stopped the flow raised its sound under the settings that held as it stopped and then let the status go: the
+   * loudness taken before the step stays for that sound. Then the sounds, played on the tone task: the loop does not
+   * wait for them. */
+  if (!app.flow.halted) sg_tone_loudness(sg_flow_sound(&app.flow, tick.now_s));
   sg_tone_play(sg_flow_take_tones(&app.flow));
 
   sg_flow_view_get(&app.flow, &tick, &app.view);
@@ -820,6 +831,9 @@ static void read_finger(bool touch_ok) {
  * turn returns early on a few), so a level that leaves calm lights the screen at once (plan Review Focus 2). */
 static int sleep_decide(void) {
   sg_sleep_facts facts = {0};
+  sg_device_settings settings;
+  const uint64_t now = app.turn_ms;
+  bool was_dark;
   if (app.sleep_decided) return app.dark_now;
   facts.calm = app.fatal == SG_REASON_NONE && !app.setup_shown && app.view.screen == SG_SCREEN_STATUS &&
                app.view.status && app.view.status->level == SG_LEVEL_CALM;
@@ -827,16 +841,23 @@ static int sleep_decide(void) {
   facts.pairing = app.view.screen == SG_SCREEN_PAIRING;
   facts.setup_or_menu = app.setup_shown || app.gate.wanted || app.setup.running;
   facts.confirm = app.view.screen == SG_SCREEN_CONFIRM || app.view.screen == SG_SCREEN_RESET_CONFIRM;
-  sg_sleep_turn(&app.sleep, &facts, mono_ms(), SLEEP_AFTER_MS);
+  /* The settings of the status the flow holds now, after this turn stepped it: an answer's settings apply to the screen
+   * that answer leads to (7.8). On the "stopped" screen nothing is calm, and the defaults are given. */
+  settings = sg_flow_settings(&app.flow, now / 1000u);
+  was_dark = sg_sleep_dark(&app.sleep) != 0;
+  sg_sleep_turn(&app.sleep, &facts, app.fatal == SG_REASON_NONE ? &settings : NULL, now);
   app.sleep_decided = true;
   app.dark_now = sg_sleep_dark(&app.sleep) != 0;
+  /* Lit again without a touch while still calm (the quiet time ended, a period no longer holds): the views start from
+   * the status view, as after a waking touch (sg_turn_lit_again; the touch's own wake already did it). */
+  if (was_dark && !app.dark_now) sg_turn_lit_again(&app.rotation, now);
   return app.dark_now;
 }
 
 /* After the turn: the turn's decision (taken by the turn, or here when the turn returned before it), applied. */
 static bool sleep_turn(void) {
   const bool dark = sleep_decide() != 0;
-  apply_backlight(dark, dark ? "dark: calm and untouched" : "lit: it has something to say");
+  apply_backlight(dark, dark ? "dark: calm, and the quiet time or the period of the settings" : "lit");
   return dark;
 }
 
@@ -863,6 +884,7 @@ void app_main(void) {
   sg_dial_boot(disp, BOOT_MS);
   sg_tone_init();
 #if CONFIG_SG_DEV_BOOT_TONE
+  /* Before the flow holds any settings: the defaults, sound on (7.8). */
   sg_tone_play(SG_FLOW_TONE_READY);
 #endif
 

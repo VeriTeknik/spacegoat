@@ -3,10 +3,9 @@
 
 #include <stddef.h>
 
-int sg_sleep_due(const sg_sleep_facts *f, uint64_t idle_ms, uint64_t limit_ms) {
+int sg_sleep_calm(const sg_sleep_facts *f) {
   if (!f || !f->calm) return 0;
-  if (f->alert_frame || f->pairing || f->setup_or_menu || f->confirm) return 0;
-  return idle_ms >= limit_ms;
+  return !(f->alert_frame || f->pairing || f->setup_or_menu || f->confirm);
 }
 
 int sg_sleep_wake_eats_touch(int was_dark) { return was_dark != 0; }
@@ -17,13 +16,39 @@ void sg_sleep_init(sg_sleep *s, uint64_t now_ms) {
   s->lift_unheard = 0;
   s->light_off = 0;
   s->just_lit = 0;
-  s->quiet_since_ms = now_ms;
+  s->just_lit_timed = 0;
+  s->just_lit_ms = 0;
+  s->finger_down = 0;
+  sg_dark_init(&s->rule);
+  (void)now_ms;
 }
 
 int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke) {
   const int down = reading == SG_FINGER_DOWN;
+  /* An input begins at the reading that first finds the finger, and that is its time (8.5). A reading that was not
+   * answered is no lift: the finger read after it is the same one until a reading finds the glass free (8.1), as the
+   * press reading's await_up has it, so it starts no count again. */
+  const int began = down && !s->finger_down;
   if (woke) *woke = 0;
-  if (down) s->quiet_since_ms = now_ms;
+  if (began) sg_dark_input(&s->rule, now_ms);
+  if (reading != SG_FINGER_UNKNOWN) {
+    s->finger_down = down;
+  } else if (s->dark || s->light_off) {
+    /* Dark, the controller sleeps by itself (sg_touch_keeper), and it sleeps only when nothing touches it: its silence
+     * there is no finger, so the next touch is a new one and lights the screen. Lit, it is kept awake and a silence is
+     * a fault that says nothing about the finger. */
+    s->finger_down = 0;
+  }
+  /* Only near the light coming on: a lit screen a controller left silent for longer (a wake without a touch, the
+   * controller asleep since nothing touched it) takes its first touch as an ordinary one. */
+  if (s->just_lit) {
+    if (!s->just_lit_timed) {
+      s->just_lit_timed = 1;
+      s->just_lit_ms = now_ms;
+    } else if (now_ms >= s->just_lit_ms && now_ms - s->just_lit_ms > SG_SLEEP_JUST_LIT_MS) {
+      s->just_lit = 0;
+    }
+  }
   /* The first reading that works since the light came on: a finger it finds down came down on a dark glass. */
   if (s->just_lit && reading != SG_FINGER_UNKNOWN) {
     s->just_lit = 0;
@@ -48,6 +73,14 @@ int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke) {
   }
   /* Dark by the decision, or still dark on the glass: a wake whose frame the panel has not taken yet. */
   if (down && sg_sleep_wake_eats_touch(s->dark || s->light_off)) {
+    if (!began) {
+      /* A finger that was already down when the screen went dark is no new input: it lights nothing, and it answers
+       * nothing until it lifts (taken as the waking touch's, without the wake). Only a new touch lights the screen. */
+      s->waking = 1;
+      return 0;
+    }
+    /* A new touch on the dark glass: an input, timed above, which keeps the quiet time from darkening it again in
+     * this very turn. */
     s->dark = 0;
     s->waking = 1;
     if (woke) *woke = 1;
@@ -56,17 +89,19 @@ int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke) {
   return 1;
 }
 
-void sg_sleep_turn(sg_sleep *s, const sg_sleep_facts *f, uint64_t now_ms, uint64_t limit_ms) {
-  /* The limit counts only while the screen has nothing to say: whatever the time, a turn that is not quiet starts it
-   * again, so a level back to calm after an hour of alerts gets its own limit. */
-  if (!sg_sleep_due(f, UINT64_MAX, 0)) s->quiet_since_ms = now_ms;
-  s->dark = sg_sleep_due(f, now_ms >= s->quiet_since_ms ? now_ms - s->quiet_since_ms : 0, limit_ms);
+void sg_sleep_turn(sg_sleep *s, const sg_sleep_facts *f, const sg_device_settings *settings, uint64_t now_ms) {
+  /* The period counts from the later of the last input and the moment the screen became calm (the core keeps both):
+   * a level back to calm after an hour of alerts gets its own period. */
+  s->dark = sg_dark_step(&s->rule, sg_sleep_calm(f), settings, now_ms);
 }
 
 int sg_sleep_dark(const sg_sleep *s) { return s->dark; }
 
 void sg_sleep_backlight(sg_sleep *s, int off) {
-  if (s->light_off && !off) s->just_lit = 1;
+  if (s->light_off && !off) {
+    s->just_lit = 1;
+    s->just_lit_timed = 0;
+  }
   if (off) s->just_lit = 0;
   s->light_off = off ? 1 : 0;
 }

@@ -1,14 +1,17 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * When the screen goes dark (design 6a): only while the status is calm and none of the screens that must stay lit is
- * up, and only once nobody has touched the glass for the limit. Pure: the loop gives it the facts and the times, so it
- * is checked on the host (tests/sleep_rule_test.c).
+ * When the screen goes dark (spec/device.md 8.5). The rule itself is the core's (sg_dark, sg/core.h): the settings'
+ * period (`screenOff`, 0 never) and quiet time, the last input and the moment the screen became calm. What is this
+ * board's stays here: which of its screens are calm, the touch that lights a dark screen, the backlight step, the panel
+ * wait, and the touch controller kept awake and opened. Pure: the loop gives it the facts and the times, so it is
+ * checked on the host (tests/sleep_rule_test.c).
  */
 #ifndef SG_SLEEP_RULE_H
 #define SG_SLEEP_RULE_H
 #include <stdint.h>
 
 #include "press.h"
+#include "sg/core.h"
 
 /* What is true on the glass this turn; 0 false, anything else true. */
 typedef struct {
@@ -19,9 +22,9 @@ typedef struct {
   int confirm;       /* a question waits: the company, or the reset */
 } sg_sleep_facts;
 
-/* True only when `calm` and none of the others, and nothing touched the glass for `limit_ms` (`idle_ms`). Asked every
- * turn: once it is false the screen is lit again, so a level that leaves calm lights it without a touch. */
-int sg_sleep_due(const sg_sleep_facts *f, uint64_t idle_ms, uint64_t limit_ms);
+/* Whether the screen is calm in the sense of 8.5: `calm` and none of the others. The core's rule (sg_dark) is judged on
+ * this; anything that is not calm lights the screen in the turn that learns it. */
+int sg_sleep_calm(const sg_sleep_facts *f);
 /* True when the screen was dark (`was_dark`): the touch that lights it does nothing else, from the moment it comes
  * down until it lifts. Not a tap, not a swipe, not a part of a five-second hold. */
 int sg_sleep_wake_eats_touch(int was_dark);
@@ -36,13 +39,23 @@ int sg_sleep_wake_eats_touch(int was_dark);
 typedef struct {
   int dark;                  /* the backlight is off */
   int waking;                /* the finger that lit the screen is still on the glass */
-  uint64_t quiet_since_ms;   /* since when the screen has had nothing to say and nobody touched it */
+  sg_dark rule;              /* the core's rule and its bookkeeping: when the screen became calm, the last input */
+  int finger_down;           /* the last answered reading found a finger: a DOWN after it, an unanswered reading
+                              * between them or not, is that same finger and no new input */
   int lift_unheard;          /* the waking touch ended on an unanswered reading, not on one that found the glass free */
   int light_off;             /* the backlight is physically off (sg_sleep_backlight): lit by the decision, it may
                               * still be off while the panel has not taken the wake frame */
   int just_lit;              /* the light came on after the last reading that worked: a finger that reading finds
                               * down came down while the glass was dark (the panel wait) and is the waking touch */
+  int just_lit_timed;        /* just_lit has its first reading's time (just_lit_ms): it holds SG_SLEEP_JUST_LIT_MS */
+  uint64_t just_lit_ms;
 } sg_sleep;
+
+/* How long after the light came on a finger first read down is still the one that came on the dark glass. A finger
+ * that comes down during the panel wait wakes a sleeping controller, which answers at the next poll; past this, a
+ * controller that has not answered since a wake without a touch (it sleeps while nothing touches it) is no sign of a
+ * finger, and its first touch is an ordinary one on a lit screen, not a waking one (8.5). */
+#define SG_SLEEP_JUST_LIT_MS 200u
 
 /* What one reading of the touch controller said: the finger is off the glass, on it, or nothing (the reading failed:
  * a bus error, or a controller that sleeps and does not answer). */
@@ -50,8 +63,12 @@ typedef struct {
 #define SG_FINGER_DOWN 1
 #define SG_FINGER_UNKNOWN (-1)
 
+/* Lit, and no input since the device started (in the quiet time a calm screen is then dark at once). */
 void sg_sleep_init(sg_sleep *s, uint64_t now_ms);
-/* One reading of the finger (`reading`: SG_FINGER_UP, SG_FINGER_DOWN or SG_FINGER_UNKNOWN). Returns 1 when the reading
+/* One reading of the finger (`reading`: SG_FINGER_UP, SG_FINGER_DOWN or SG_FINGER_UNKNOWN). A finger that comes down
+ * is an input of 8.5, timed when it began (the reading that first finds it); the waking touch is one too. A finger
+ * still down from before the screen went dark is no new input: it lights nothing and answers nothing until it lifts,
+ * and only a new touch lights the screen. Returns 1 when the reading
  * goes on to the press reading (sg_finger_reading, below), 0 when it is the waking touch's: from the reading that
  * lights a dark screen until one that finds the finger lifted, so that the touch is no tap, no swipe, no long press and
  * no part of a hold. `woke` (may be NULL) is set to 1 on the reading that lit the screen, else 0. A reading the
@@ -59,9 +76,11 @@ void sg_sleep_init(sg_sleep *s, uint64_t now_ms);
  * down, and until a reading finds the glass free it answers nothing (sg_finger_swallowed sets the press reading's
  * `await_up`). */
 int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke);
-/* After every turn: dark when sg_sleep_due says so for the time the screen has been quiet, lit at once otherwise (a
- * level that leaves calm lights it without a touch). The limit counts only while the facts are all quiet. */
-void sg_sleep_turn(sg_sleep *s, const sg_sleep_facts *f, uint64_t now_ms, uint64_t limit_ms);
+/* After every turn: dark exactly when the core's rule says so (sg_dark_step) for whether the screen is calm
+ * (sg_sleep_calm) and the settings in force (`settings`, sg_flow_settings; NULL: the defaults, which never darken a
+ * screen outside the quiet time). Lit at once otherwise: a level that leaves calm, the quiet time ending, or a period
+ * that no longer holds lights it without a touch. No change of settings and no new calm answer starts a count again. */
+void sg_sleep_turn(sg_sleep *s, const sg_sleep_facts *f, const sg_device_settings *settings, uint64_t now_ms);
 int sg_sleep_dark(const sg_sleep *s);
 /* What the loop did to the backlight (`off`: it is off now). Until it is on, the screen is dark to the finger as well:
  * a touch is the waking one (sg_sleep_finger) even when the turn has decided on light, so a finger that comes while a
