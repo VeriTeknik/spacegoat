@@ -47,7 +47,15 @@ typedef struct {
                               * still be off while the panel has not taken the wake frame */
   int just_lit;              /* the light came on after the last reading that worked: a finger that reading finds
                               * down came down while the glass was dark (the panel wait) and is the waking touch */
+  int just_lit_timed;        /* just_lit has its first reading's time (just_lit_ms): it holds SG_SLEEP_JUST_LIT_MS */
+  uint64_t just_lit_ms;
 } sg_sleep;
+
+/* How long after the light came on a finger first read down is still the one that came on the dark glass. A finger
+ * that comes down during the panel wait wakes a sleeping controller, which answers at the next poll; past this, a
+ * controller that has not answered since a wake without a touch (it sleeps while nothing touches it) is no sign of a
+ * finger, and its first touch is an ordinary one on a lit screen, not a waking one (8.5). */
+#define SG_SLEEP_JUST_LIT_MS 200u
 
 /* What one reading of the touch controller said: the finger is off the glass, on it, or nothing (the reading failed:
  * a bus error, or a controller that sleeps and does not answer). */

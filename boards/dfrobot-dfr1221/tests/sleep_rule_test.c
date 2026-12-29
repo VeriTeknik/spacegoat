@@ -1180,7 +1180,27 @@ static void unanswered_reading_starts_no_count_again(void) {
   CHECK("fault under the finger: dark 30 s after it came down", sg_sleep_dark(&r.sleep));
 }
 
+/* Gemini review of #48: a calm screen dark in the quiet time lights at its end without a touch, and the controller,
+ * asleep since nothing touched it, answers no reading for hours. The first touch on that lit screen is an ordinary
+ * one, not the waking touch of the panel wait. */
+static void first_touch_long_after_a_wake_without_one_acts(void) {
+  rig r;
+  rig_init(&r);
+  sg_sleep_backlight(&r.sleep, 0);
+  go_dark(&r);
+  sg_sleep_backlight(&r.sleep, 1);
+  r.facts.calm = 0; /* lit by the decision, no finger */
+  step(&r, SG_FINGER_UNKNOWN, 0, 0);
+  sg_sleep_backlight(&r.sleep, 0);
+  CHECK("wake without a touch: lit", !sg_sleep_dark(&r.sleep));
+  run(&r, 2u * 60u * 60u * 1000u, SG_FINGER_UNKNOWN); /* the controller sleeps on */
+  step(&r, SG_FINGER_DOWN, 100, 100);
+  step(&r, SG_FINGER_UP, 100, 100);
+  CHECK("wake without a touch: a touch hours later is one tap", r.taken == 1 && r.inputs[SG_RAW_TOUCH] == 1);
+}
+
 int main(void) {
+  first_touch_long_after_a_wake_without_one_acts();
   sg_sleep_facts calm = {1, 0, 0, 0, 0};
   assert(sg_sleep_calm(&calm));
   sg_sleep_facts f = calm; f.calm = 0;          assert(!sg_sleep_calm(&f)); /* Review Focus 2 */

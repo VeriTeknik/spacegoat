@@ -16,6 +16,8 @@ void sg_sleep_init(sg_sleep *s, uint64_t now_ms) {
   s->lift_unheard = 0;
   s->light_off = 0;
   s->just_lit = 0;
+  s->just_lit_timed = 0;
+  s->just_lit_ms = 0;
   s->finger_down = 0;
   sg_dark_init(&s->rule);
   (void)now_ms;
@@ -36,6 +38,16 @@ int sg_sleep_finger(sg_sleep *s, int reading, uint64_t now_ms, int *woke) {
      * there is no finger, so the next touch is a new one and lights the screen. Lit, it is kept awake and a silence is
      * a fault that says nothing about the finger. */
     s->finger_down = 0;
+  }
+  /* Only near the light coming on: a lit screen a controller left silent for longer (a wake without a touch, the
+   * controller asleep since nothing touched it) takes its first touch as an ordinary one. */
+  if (s->just_lit) {
+    if (!s->just_lit_timed) {
+      s->just_lit_timed = 1;
+      s->just_lit_ms = now_ms;
+    } else if (now_ms >= s->just_lit_ms && now_ms - s->just_lit_ms > SG_SLEEP_JUST_LIT_MS) {
+      s->just_lit = 0;
+    }
   }
   /* The first reading that works since the light came on: a finger it finds down came down on a dark glass. */
   if (s->just_lit && reading != SG_FINGER_UNKNOWN) {
@@ -86,7 +98,10 @@ void sg_sleep_turn(sg_sleep *s, const sg_sleep_facts *f, const sg_device_setting
 int sg_sleep_dark(const sg_sleep *s) { return s->dark; }
 
 void sg_sleep_backlight(sg_sleep *s, int off) {
-  if (s->light_off && !off) s->just_lit = 1;
+  if (s->light_off && !off) {
+    s->just_lit = 1;
+    s->just_lit_timed = 0;
+  }
   if (off) s->just_lit = 0;
   s->light_off = off ? 1 : 0;
 }
