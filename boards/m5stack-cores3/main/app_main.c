@@ -366,10 +366,14 @@ static void draw(const sg_flow_view *view, const char *fingerprint, uint64_t wal
  * on; the frame that stood when it went dark is never shown. The screen is new to the person (sg_flow_shown_anew).
  * This board shows only the status view (it reads no hub views and no cards), so the turning of views has nothing
  * to start again from: the status view is the only one. */
-static void light_up(const sg_flow_view *view, const char *fingerprint) {
+static void light_up(const sg_flow_tick *tick, sg_flow_view *view, const char *fingerprint) {
   forget_drawn();
   sg_ui_forget();
+  /* New to the person in this very turn: the view is handed out again with it, so the flow's new screen is the one on
+   * the glass when the light comes on and presented with it, not a turn later (which would drop an input begun on the
+   * lit screen in between). */
   sg_flow_shown_anew(&flow);
+  sg_flow_view_get(&flow, tick, view);
   draw(view, fingerprint, sg_net_clock_known() ? (uint64_t)time(NULL) : 0);
   sg_ui_light(true);
 }
@@ -551,6 +555,9 @@ void app_main(void) {
        * new to the person when it comes back (sg_flow_cover; spec/device.md 8.2). */
       sg_flow_cover(&flow, 1);
       if (!run_setup(fingerprint, &lang)) join_saved_network();
+      /* A touch on the setup screens is an input too (8.5): the last one counts, so the quiet time does not darken the
+       * status screen the moment it is back, nor does that touch light it again on the next turn as a waking one. */
+      if (sg_ui_take_press(&began)) (void)sg_light_touch(&light, began);
       sg_flow_cover(&flow, 0);
       forget_drawn();
       /* The flow still holds the screen it showed before the hold, and the glass holds a setup screen. This turn
@@ -587,7 +594,7 @@ void app_main(void) {
         /* Whatever lit it, a finger that came down while it was dark (perhaps while a request waited and no touch was
          * read) is the waking touch: nothing it does is taken until it lifts (8.5). */
         sg_ui_drop_held_touch();
-        light_up(&view, fingerprint);
+        light_up(&tick, &view, fingerprint);
         /* The panel is read once now that the light is on, before a sound of this turn (a critical one plays for most
          * of a second, and no touch is read meanwhile): a finger that came down in the dark is found down and stays
          * the waking touch, and with none on the glass the drop ends here, so a tap made during the sound is a real

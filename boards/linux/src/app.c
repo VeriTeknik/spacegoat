@@ -930,7 +930,9 @@ static sg_input to_flow_input(const sg_raw_input *raw) {
  * answer's settings, its age), before any other work of the turn: a sound it still holds is dropped when sound turns
  * off, and plays at another level from its next note (spec/device.md 7.8). */
 static void tell_loudness(void) {
-  if (app.sound_halted || !app.config.loudness) return;
+  /* A stopped flow holds no status, so its loudness is the default: never told, or a sound turned off would play
+   * again (the halt branch of the turn tells the loudness the turn began with). */
+  if (app.sound_halted || app.flow.halted || !app.config.loudness) return;
   app.config.loudness(sg_flow_sound(&app.flow, monotonic_ms() / 1000u));
 }
 
@@ -1217,7 +1219,8 @@ void sg_app_turn(const sg_raw_input *input) {
     sg_loudness loudness = sg_flow_sound(&app.flow, tick.now_s);
     tones = sg_flow_take_tones(&app.flow);
     if (app.view.screen == SG_SCREEN_HALT && !app.sound_halted) {
-      if (tones) loudness = turn_loudness != SG_LOUDNESS_OFF ? turn_loudness : SG_LOUDNESS_NORMAL;
+      /* The halt's own sound plays; with none, sound stays as the turn began, off included. */
+      loudness = tones ? (turn_loudness != SG_LOUDNESS_OFF ? turn_loudness : SG_LOUDNESS_NORMAL) : turn_loudness;
       if (app.config.loudness) app.config.loudness(loudness);
       app.sound_halted = 1;
     } else {
